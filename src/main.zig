@@ -1,6 +1,15 @@
+const std = @import("std");
 const rl = @import("raylib");
+const gb = @import("./gameboy.zig");
 
 pub fn main() anyerror!void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    defer _ = gpa.deinit();
+
+    const allocator = gpa.allocator();
+    var gameboy = try gb.Gameboy.init(allocator);
+    defer gameboy.deinit();
+
     const screenWidth = 800;
     const screenHeight = 450;
 
@@ -16,22 +25,6 @@ pub fn main() anyerror!void {
         rl.clearBackground(rl.Color.white);
         rl.drawText("Hello World", 190, 200, 30, rl.Color.light_gray);
     }
-}
-
-pub fn notmain() !void {
-    // Prints to stderr (it's a shortcut based on `std.io.getStdErr()`)
-    std.debug.print("All your {s} are belong to us.\n", .{"codebase"});
-
-    // stdout is for the actual output of your application, for example if you
-    // are implementing gzip, then only the compressed bytes should be sent to
-    // stdout, not any debugging messages.
-    const stdout_file = std.io.getStdOut().writer();
-    var bw = std.io.bufferedWriter(stdout_file);
-    const stdout = bw.writer();
-
-    try stdout.print("Run `zig build test` to run the tests.\n", .{});
-
-    try bw.flush(); // Don't forget to flush!
 }
 
 test "simple test" {
@@ -51,5 +44,3 @@ test "fuzz example" {
     };
     try std.testing.fuzz(Context{}, Context.testOne, .{});
 }
-
-const std = @import("std");

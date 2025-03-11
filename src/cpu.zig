@@ -1,12 +1,18 @@
 const std = @import("std");
-const cart = @import("./cart.zig");
+const testing = std.testing;
+
+const memory = @import("./memory.zig");
 
 pub const Register = struct {
     value: u16,
 
+    // only used for af register where the lower bits of F cannot be set
+    mask: u16,
+
     pub fn init(value: u16) Register {
         return Register{
             .value = value,
+            .mask = 0x00,
         };
     }
 
@@ -16,12 +22,35 @@ pub const Register = struct {
 
     pub fn set(self: *Register, value: u16) void {
         self.value = value;
+        self.masked();
+    }
+
+    pub fn lo(self: *Register) u8 {
+        return @intCast(self.value & 0x00FF);
+    }
+
+    pub fn setLo(self: *Register, value: u8) void {
+        self.value = @as(u16, value) | (@as(u16, value) & 0xFF00);
+        self.masked();
+    }
+
+    pub fn hi(self: *Register) u8 {
+        return @intCast(self.value << 8);
+    }
+
+    pub fn setHi(self: *Register, value: u8) void {
+        self.value = @as(u16, value) << 8 | (@as(u16, value) & 0x00FF);
+    }
+
+    fn masked(self: *Register) void {
+        if (self.mask != 0) {
+            self.value &= self.mask;
+        }
     }
 };
 
 pub const Registers = struct {
-    // accumulator & flags
-    af: Register,
+    af: Register, // accumulator & flags
     bc: Register,
     de: Register,
     hl: Register,
@@ -36,30 +65,20 @@ pub const Registers = struct {
     }
 };
 
-pub const Memory = struct {
-    // we have an 8 bit processor with a 16 bit bus
-    // for a total of 0xffff of 65,536 bits
-    const memsize = 0xffff;
+test "Register" {
+    var reg = Register.init(0xFF11);
+    try testing.expectEqual(reg.hi(), 0xFF);
+    try testing.expectEqual(reg.lo(), 0x11);
+    reg.setHi(0x11);
+    reg.setLo(0xFF);
+    try testing.expectEqual(reg.hi(), 0x11);
+    try testing.expectEqual(reg.lo(), 0xFF);
+}
 
-    allocator: std.mem.Allocator,
-    memory: []u8,
-
-    pub fn init(allocator: std.mem.Allocator) !Memory {
-        const block = try allocator.alloc(u8, memsize);
-        var m = Memory{
-            .allocator = allocator,
-            .memory = block,
-        };
-
-        m.memory[0x04] = 0x1e;
-
-        return m;
-    }
-};
-
-pub const clock_speed = 4194304; // Mhz
+pub const clock_speed = 4194304; // 4.194304Mhz
 
 pub const Cpu = struct {
+    // general purpose registers
     registers: Registers,
 
     // stack pointer
@@ -67,24 +86,20 @@ pub const Cpu = struct {
     // program counter
     pc: u16,
 
-    memory: Memory,
+    mmu: *memory.Mmu,
 
-    cart: cart.Cart,
-
-    pub fn init(allocator: std.mem.Allocator) !Cpu {
-        var cpu = Cpu{
-            .registers = Registers,
+    pub fn init(mmu: *memory.Mmu) !Cpu {
+        return Cpu{
+            .registers = Registers.init(),
             .sp = 0x00,
             .pc = 0x00,
-            .memory = try Memory.init(allocator),
-            .cart = try cart.Cart.init(allocator),
+            .mmu = mmu,
         };
-        return cpu;
     }
 
     pub fn tick(self: *Cpu) void {
         std.debug.print("Tick with pc {}\n", .{self.pc});
-        const opcode: u8 = self.memory.read(self.pc);
+        const opcode: u8 = self.mmu.read(self.pc);
         std.debug.print("Read opcode {}\n", .{opcode});
     }
 };
