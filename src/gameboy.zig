@@ -5,10 +5,7 @@ const memory = @import("./memory.zig");
 const cart = @import("./cart.zig");
 
 pub const Gameboy = struct {
-    // mem: []u8,
-
     mmu: memory.Mmu,
-
     cpu: cpu.Cpu,
     // ppu: ppu.Ppu,
     // apu: apu.Apu,
@@ -32,7 +29,19 @@ pub const Gameboy = struct {
         // todo: load cart
     }
 
-    pub fn run() void {
-        // todo: tick cpu
+    pub fn run(self: *Gameboy) void {
+        // todo: boot sequence
+
+        // todo: register and mmu setup
+        self.cpu.reg.af.set(0x01B0);
+
+        // note: shouldn't echo memory block be copied on each cpu tick?
+        // @memcpy(self.mmu.echo, self.mmu.wram0);
+
+        // todo: run loop and tick cpu
+        while (true) {
+            _ = self.cpu.tick();
+            // self.ppu.tick();
+        }
     }
 };
