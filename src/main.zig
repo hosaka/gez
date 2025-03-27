@@ -7,7 +7,36 @@ pub fn main() anyerror!void {
     defer _ = gpa.deinit();
 
     const allocator = gpa.allocator();
-    var gameboy = try gb.Gameboy.init(allocator);
+
+    const args = try std.process.argsAlloc(allocator);
+    defer std.process.argsFree(allocator, args);
+
+    if (args.len < 2) {
+        std.debug.print("usage: gez rom\n", .{});
+        return error.MissingArgument;
+    }
+
+    // const filepath = try std.fs.realpath(args[1], out_buffer: *[max_path_bytes]u8)
+    const filename = args[1];
+    var file = std.fs.cwd().openFile(filename, .{ .mode = .read_only }) catch |err| switch (err) {
+        error.FileNotFound => {
+            std.debug.print("File not found: {s}", .{@errorName(err)});
+            return;
+        },
+        else => {
+            std.debug.print("Failed to read file: {s}", .{@errorName(err)});
+            return;
+        },
+    };
+    defer file.close();
+
+    const rom_size = try file.getEndPos();
+    const rom_buffer = try allocator.alloc(u8, rom_size);
+    defer allocator.free(rom_buffer);
+    const rom_bytes = try file.readAll(rom_buffer);
+    std.debug.print("Loaded {} bytes from the ROM\n", .{rom_bytes});
+
+    var gameboy = try gb.Gameboy.init(allocator, rom_buffer);
     defer gameboy.deinit();
 
     const screenWidth = 800;
