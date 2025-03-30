@@ -1,20 +1,25 @@
+const Cart = @import("./cart.zig").Cart;
+
 pub const Mbc = union(enum) {
     None: MbcNone,
     Boot: MbcBoot,
 
-    // pub fn init(rom: *Rom) Mbc {}
-
-    pub fn read(mbc: *Mbc, addr: u16) u8 {
-        return switch (mbc.*) {
-            Mbc.None => |*m| m.read(addr),
-            Mbc.Boot => |*m| m.read(addr),
+    pub fn init(cart: *Cart) Mbc {
+        // switch (cart.header.type)
+        return Mbc{
+            .None = MbcNone.init(cart.rom),
         };
     }
 
-    pub fn write(mbc: *Mbc, addr: u16, value: u8) void {
-        return switch (mbc.*) {
-            Mbc.None => |*m| m.write(addr, value),
-            Mbc.Boot => |*m| m.write(addr, value),
+    pub fn read(self: *Mbc, addr: u16) u8 {
+        return switch (self.*) {
+            inline else => |*m| return m.read(addr),
+        };
+    }
+
+    pub fn write(self: *Mbc, addr: u16, value: u8) void {
+        return switch (self.*) {
+            inline else => |*m| return m.write(addr, value),
         };
     }
 };
@@ -33,7 +38,7 @@ pub const MbcNone = struct {
                 return mbc.rom[addr];
             },
             // 8Kb RAM
-            0xA000...0xBFF => {
+            0xA000...0xBFFF => {
                 return mbc.rom[addr];
             },
             else => {
@@ -49,7 +54,7 @@ pub const MbcNone = struct {
                 // read-only
             },
             // 8Kb RAM
-            0xA000...0xBFF => {
+            0xA000...0xBFFF => {
                 mbc.rom[addr] = value;
             },
             else => {
@@ -81,14 +86,15 @@ pub const MbcBoot = struct {
     };
 
     pub fn init() MbcBoot {
-        return MbcBoot{ .rom = boot };
+        return MbcBoot{};
     }
 
-    pub fn read(mbc: *MbcNone, addr: u16) u8 {
+    pub fn read(self: *MbcBoot, addr: u16) u8 {
+        _ = self;
         switch (addr) {
             // 2Kb boot ROM
             0x0000...0x0100 => {
-                return mbc.rom[addr];
+                return boot[addr];
             },
             else => {
                 unreachable;
@@ -96,12 +102,12 @@ pub const MbcBoot = struct {
         }
     }
 
-    pub fn write(mbc: *MbcNone, addr: u16, value: u8) void {
+    pub fn write(self: *MbcBoot, addr: u16, value: u8) void {
         switch (addr) {
             // 2Kb boot ROM
             0x0000...0x0100 => {
                 // read-only
-                _ = mbc;
+                _ = self;
                 _ = value;
             },
             else => {

@@ -2,21 +2,23 @@ const std = @import("std");
 
 const cpu = @import("./cpu.zig");
 const memory = @import("./memory.zig");
-const cart = @import("./cart.zig");
+const Cart = @import("./cart.zig").Cart;
+const mbc = @import("./mbc.zig");
 
 pub const Gameboy = struct {
     mmu: memory.Mmu,
     cpu: cpu.Cpu,
     // ppu: ppu.Ppu,
     // apu: apu.Apu,
-    cart: cart.Cart,
+    cart: Cart,
 
     pub fn init(allocator: std.mem.Allocator, rom: []u8) !Gameboy {
-        var mmu = try memory.Mmu.init(allocator);
+        var new_cart = try Cart.init(rom);
+        var mmu = try memory.Mmu.init(allocator, &new_cart);
         return Gameboy{
             .mmu = mmu,
             .cpu = try cpu.Cpu.init(&mmu),
-            .cart = try cart.Cart.init(rom),
+            .cart = new_cart,
         };
     }
 
@@ -29,11 +31,16 @@ pub const Gameboy = struct {
     }
 
     pub fn run(self: *Gameboy) void {
+        const rom_mbc = self.mmu.mbc;
+        self.mmu.mbc = mbc.Mbc{ .Boot = mbc.MbcBoot.init() };
+
+        // todo: boot sequence loading the bootrom
         while (self.cpu.reg.pc != 0x0100) {
-            // todo: boot sequence loading the bootrom
+            _ = self.cpu.tick();
+            // self.ppu.tick(cycles);
         }
 
-        return;
+        self.mmu.mbc = rom_mbc;
 
         // cpu registers
         // self.cpu.reg.af.set(0x01B0);

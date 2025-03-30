@@ -185,6 +185,8 @@ pub const Cpu = struct {
                 // todo: flags
                 assert(self.ticks == 4);
             },
+            // todo: implement the rest of the instructions
+            else => unreachable,
         };
     }
 };
@@ -225,7 +227,8 @@ const Condition = enum {
     }
 };
 
-const Instructions = [256]Instruction{
+// todo: should be full 256 instructions
+const Instructions = [6]Instruction{
     // x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, xA, xB, xC, xD, xE, xF
     .nop, .ld16_bc, .ld8_bc_a, .inc_bc, .inc_b, .dec_b,
 };

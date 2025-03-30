@@ -1,5 +1,6 @@
 const std = @import("std");
 const mbc = @import("./mbc.zig");
+const Cart = @import("./cart.zig").Cart;
 
 pub const Mmu = struct {
     // 65,536 bits can be accessed by the 8 bit cpu with a 16 bit bus
@@ -8,8 +9,7 @@ pub const Mmu = struct {
     mem: []u8,
     allocator: std.mem.Allocator,
 
-    // mbc: mbc.Mbc,
-
+    mbc: mbc.Mbc,
     rom0: []u8,
     rom1: []u8,
     vram: []u8,
@@ -22,12 +22,13 @@ pub const Mmu = struct {
     mmio: []u8,
     hram: []u8,
 
-    pub fn init(allocator: std.mem.Allocator) !Mmu {
+    pub fn init(allocator: std.mem.Allocator, cart: *Cart) !Mmu {
         const block = try allocator.alloc(u8, memsize);
         errdefer allocator.free(block);
 
         return Mmu{
             .mem = block,
+            .mbc = mbc.Mbc.init(cart),
             .allocator = allocator,
             .rom0 = block[0x0000..0x3FFF], // from cart, fixed bank
             .rom1 = block[0x4000..0x7FFF], // from cart, switchable via mapper
@@ -51,10 +52,10 @@ pub const Mmu = struct {
         return switch (addr) {
             // ROM/RAM
             0x0000...0x7FFF, 0xA000...0xBFFF => {
-                self.mbc.read(addr);
+                return self.mbc.read(addr);
             },
             else => {
-                self.mem[addr];
+                return self.mem[addr];
             },
         };
     }
