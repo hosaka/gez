@@ -157,30 +157,30 @@ pub const Cpu = struct {
     // https://gbdev.io/gb-opcodes/optables/
     fn execute(self: *Cpu, instruction: Instruction) void {
         return switch (instruction) {
-            .nop => {
+            .NOP => {
                 // do nothing
                 assert(self.ticks == 4);
             },
-            .ld16_bc => {
+            .LD_BC_n16 => {
                 self.reg.bc.set(self.read16(self.reg.pc));
                 self.reg.pc += 2;
                 assert(self.ticks == 12);
             },
-            .ld8_bc_a => {
+            .LD_BC_A => {
                 self.write8(self.reg.bc.get(), self.reg.af.hi());
                 assert(self.ticks == 8);
             },
-            .inc_bc => {
+            .INC_BC => {
                 self.reg.bc.set(self.reg.bc.get() +% 1);
                 self.cycle();
                 assert(self.ticks == 8);
             },
-            .inc_b => {
+            .INC_B => {
                 self.reg.bc.setHi(self.reg.bc.hi() +% 1);
                 // todo: flags
                 assert(self.ticks == 4);
             },
-            .dec_b => {
+            .DEC_B => {
                 self.reg.bc.setHi(self.reg.bc.hi() -% 1);
                 // todo: flags
                 assert(self.ticks == 4);
@@ -191,25 +191,83 @@ pub const Cpu = struct {
     }
 };
 
-const Instruction = union(enum) {
-    nop,
-    ld16_bc,
-    ld8_bc_a,
-    inc_bc,
-    inc_b,
-    dec_b,
-    ld8_b,
-    rlca,
-    ld_a16_sp,
-    add_hl_bc,
-    ld_a_bc,
-    dec_bc,
-    inc_c,
-    dec_c,
-    ld_c_n8,
-};
+const Inst = fn (cpu: *Cpu) void;
 
-// const Instruction = fn (cpu: *Cpu) void;
+fn ld16(comptime reg: u16) Inst {
+    _ = reg;
+    return fn (cpu: *Cpu) void{};
+}
+
+const Instruction = union(enum) {
+    // 0x
+    NOP,
+    LD_BC_n16,
+    LD_BC_A,
+    INC_BC,
+    INC_B,
+    DEC_B,
+    LD_B_n8,
+    RLCA,
+    LD_a16_SP,
+    ADD_HL_BC,
+    LD_A_BC,
+    DEC_BC,
+    INC_C,
+    DEC_C,
+    LD_C_n8,
+    RRCA,
+    // 1x
+    STOP_n8,
+    LD_DE_n16,
+    LD_DE_A,
+    INC_DE,
+    INC_D,
+    DEC_D,
+    LD_D_n8,
+    RLA,
+    JR_e8,
+    ADD_HL_DE,
+    LD_A_DE,
+    DEC_DE,
+    INC_E,
+    DEC_E,
+    LD_E_n8,
+    RRA,
+    // 2x
+    JR_NZ_e8,
+    LD_HL_n16,
+    LD_HLI_A,
+    INC_HL,
+    INC_H,
+    DEC_H,
+    LD_H_n8,
+    DAA,
+    JR_Z_e8,
+    ADD_HL_HL,
+    LD_A_HLI,
+    DEC_HL,
+    INC_L,
+    DEC_L,
+    LD_L_n8,
+    CPL,
+    // 3x
+    JR_NC_e8,
+    LD_SP_n16,
+    LD_HLD_A,
+    INC_SP,
+    INC_HL,
+    DEC_HL,
+    LD_HL_n8,
+    SCF,
+    JR_C_e8,
+    ADD_HL_SP,
+    LD_A_HLD,
+    DEC_SP,
+    INC_A,
+    DEC_A,
+    LD_A_n8,
+    CCF,
+};
 
 const Condition = enum {
     nz,
@@ -227,8 +285,12 @@ const Condition = enum {
     }
 };
 
-// todo: should be full 256 instructions
-const Instructions = [6]Instruction{
+const Instructions = [256]Instruction{
     // x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, xA, xB, xC, xD, xE, xF
-    .nop, .ld16_bc, .ld8_bc_a, .inc_bc, .inc_b, .dec_b,
+    .NOP,       .LD_BC_n16, .LD_BC_A, .INC_BC, .INC_B, .DEC_B, .LD_B_n8, .RLCA, // 0x
+    .LD_a16_SP, .ADD_HL_BC, .LD_A_BC, .DEC_BC, .INC_C, .DEC_C, .LD_C_n8, .RRCA,
+    .STOP_n8, .LD_DE_n16, .LD_DE_A, .INC_DE, .INC_D, .DEC_D, .LD_D_n8, .RLA, // 1x
+    .JR_e8,   .ADD_HL_DE, .LD_A_DE, .DEC_DE, .INC_E, .DEC_E, .LD_E_n8, .RRA,
+    .JR_NZ_e8, .LD_HL_n16, .LD_HLI_A, .INC_HL, .INC_H, .DEC_H, .LD_H_n8, .DAA, // 2x
+    .JR_Z_e8,  .ADD_HL_HL, .LD_A_HLI, .DEC_HL, .INC_L, .DEC_L, .LD_L_n8, .CPL,
 };
