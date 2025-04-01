@@ -1,5 +1,9 @@
 const memory = @import("./memory.zig");
 
+const ScreenWidth = 160;
+const ScreenHeight = 144;
+const PixelsPerByte = 4;
+
 pub const Ppu = struct {
     mem: []u8,
 

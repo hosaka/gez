@@ -43,11 +43,11 @@ pub const Gameboy = struct {
         self.mmu.mbc = rom_mbc;
 
         // cpu registers
-        // self.cpu.reg.af.set(0x01B0);
-        // self.cpu.reg.bc.set(0x0013);
-        // self.cpu.reg.de.set(0x00D8);
-        // self.cpu.reg.hl.set(0x014D);
-        // self.cpu.reg.sp.set(0xFFFE);
+        // self.cpu.reg.write(.AF, 0x01B0);
+        // self.cpu.reg.write(.BC, 0x0013);
+        // self.cpu.reg.write(.DE, 0x00D8);
+        // self.cpu.reg.write(.HL, 0x014D);
+        // self.cpu.reg.sp = 0xFFFE;
         //
         // // hardware registers
         // self.mmu.mem[0xFF05] = 0x00; // TIMA
