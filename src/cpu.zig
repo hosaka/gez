@@ -8,6 +8,14 @@ pub const clock_speed = 4194304; // 4.194304Mhz
 
 pub const Reg = enum(u8) { AF, DE, BC, HL, SP, PC, A, F, B, C, D, E, H, L };
 
+// need to use @enumToInt to get these to work with bitwise ops
+// pub const Flag = enum(u8) { FlagZ = 0x80, FlagN = 0x40, FlagH = 0x20, FlagC = 0x10 };
+
+pub const FlagZ: u8 = 0x80;
+pub const FlagN: u8 = 0x40;
+pub const FlagH: u8 = 0x20;
+pub const FlagC: u8 = 0x10;
+
 pub const Register = packed union {
     full: u16,
 
@@ -200,6 +208,7 @@ pub const Cpu = struct {
 
 const Instruction = *const fn (cpu: *Cpu) void;
 
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#NOP
 fn nop(cpu: *Cpu) void {
     // do nothing
     assert(cpu.ticks == 4);
@@ -207,6 +216,8 @@ fn nop(cpu: *Cpu) void {
 
 // no closures in zig, but we can generate anon struct and return a function
 // see https://github.com/ziglang/zig/blob/master/lib/std/hash_map.zig
+
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#LD_r16,n16
 fn ld16(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
@@ -217,81 +228,165 @@ fn ld16(comptime reg: Reg) Instruction {
     }.exec;
 }
 
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#LD__n16_,A
 fn ldXa(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
-            cpu.write8(cpu.reg.read(reg), cpu.reg.af.half.hi);
+            cpu.write8(cpu.reg.read(reg), @truncate(cpu.reg.read(.A)));
             assert(cpu.ticks == 8);
         }
     }.exec;
 }
 
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#INC_r16
 fn inc16(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
-            cpu.reg.write(reg, cpu.reg.read(reg) +% 1);
+            const old = cpu.reg.read(reg);
+            const new = old +% 1;
+            cpu.reg.write(reg, new);
             cpu.cycle();
             assert(cpu.ticks == 8);
         }
     }.exec;
 }
 
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#INC_r8
 fn inc8(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
-            _ = reg;
-            // todo: impl & flags
-            // cpu.reg.setHi(reg, cpu.reg.hi(reg) +% 1);
+            const old = cpu.reg.read(reg);
+            const new = old +% 1;
+            cpu.reg.write(reg, new);
+
+            var flags = cpu.reg.read(.F);
+            flags &= ~(FlagZ | FlagN | FlagH);
+            if (new & 0x0F == 0) {
+                flags |= FlagH;
+            }
+            if (new == 0) {
+                flags |= FlagZ;
+            }
+            cpu.reg.write(.F, flags);
+
             assert(cpu.ticks == 4);
         }
     }.exec;
 }
 
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#DEC_r8
 fn dec8(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
-            _ = reg;
-            // todo: impl & flags
-            // cpu.reg.setHi(reg, cpu.reg.hi(reg) -% 1);
+            const old = cpu.reg.read(reg);
+            const new = old -% 1;
+            cpu.reg.write(reg, new);
+
+            var flags = cpu.reg.read(.F);
+            flags &= ~(FlagZ | FlagH);
+            if (new & 0x0F == 0) {
+                flags |= FlagH;
+            }
+            if (new == 0) {
+                flags |= FlagZ;
+            }
+            cpu.reg.write(.F, flags);
+
             assert(cpu.ticks == 4);
         }
     }.exec;
 }
 
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#LD_r8,n8
 fn ld8(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
-            _ = reg;
-            // todo:
-            // cpu.reg.setHi(reg, cpu.read8(cpu.reg.pc));
+            cpu.reg.write(reg, cpu.read8(cpu.reg.pc));
             cpu.reg.pc += 1;
             assert(cpu.ticks == 8);
         }
     }.exec;
 }
 
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#RLCA
 fn rlca(cpu: *Cpu) void {
     _ = cpu;
+    // todo:
 }
 
-// // https://gbdev.io/gb-opcodes/optables/
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#LD__n16_,SP
+fn lda16sp(cpu: *Cpu) void {
+    const address = cpu.read16(cpu.reg.pc);
+    cpu.reg.pc += 2;
+    cpu.write16(address, cpu.reg.pc);
+    assert(cpu.ticks == 20);
+}
+
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#ADD_HL,r16
+fn adhl(comptime reg: Reg) Instruction {
+    return struct {
+        fn exec(cpu: *Cpu) void {
+            cpu.cycle();
+            const old = cpu.reg.read(.HL);
+            const val = cpu.reg.read(reg);
+            // const new = old +% val;
+            // wider int to easily handle overflow checks
+            const new = @as(u32, @intCast(old)) + @as(u32, @intCast(val));
+            cpu.reg.write(.HL, @intCast(new));
+
+            var flags = cpu.reg.read(.F);
+            flags &= ~(FlagZ | FlagN | FlagH);
+
+            // half-carry, overflow from bit 11
+            if ((new & 0x1000) != 0) {
+                flags |= FlagH;
+            }
+            // full-carry, overflow from bit 15
+            if ((new & 0x10000) != 0) {
+                flags |= FlagC;
+            }
+            cpu.reg.write(.F, flags);
+
+            assert(cpu.ticks == 8);
+        }
+    }.exec;
+}
+
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#LD_A,_r16_
+fn ldaX(comptime reg: Reg) Instruction {
+    return struct {
+        fn exec(cpu: *Cpu) void {
+            cpu.reg.write(.A, cpu.read8(cpu.reg.read(reg)));
+            assert(cpu.ticks == 8);
+        }
+    }.exec;
+}
+
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#INC_r16
+fn dec16(comptime reg: Reg) Instruction {
+    return struct {
+        fn exec(cpu: *Cpu) void {
+            const old = cpu.reg.read(reg);
+            const new = old -% 1;
+            cpu.reg.write(reg, new);
+            cpu.cycle();
+            assert(cpu.ticks == 8);
+        }
+    }.exec;
+}
+
+fn rrca(cpu: *Cpu) void {
+    _ = cpu;
+    // todo:
+}
+
+// https://gbdev.io/gb-opcodes/optables/
 const Instructions = [_]Instruction{
     // x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, xA, xB, xC, xD, xE, xF
-    nop, ld16(.BC), ldXa(.BC), inc16(.BC), inc8(.B), dec8(.B), ld8(.B), rlca, // 0x
+    nop,     ld16(.BC), ldXa(.BC), inc16(.BC), inc8(.B), dec8(.B), ld8(.B), rlca, // 0x
+    lda16sp, adhl(.BC), ldaX(.BC), dec16(.BC), inc8(.C), dec8(.C), ld8(.C), rrca,
 };
 
-const Condition = enum {
-    nz,
-    z,
-    nc,
-    c,
-
-    pub fn decode(value: u2) Condition {
-        return switch (value) {
-            0 => Condition.nz,
-            1 => Condition.z,
-            2 => Condition.nc,
-            3 => Condition.c,
-        };
-    }
-};
+// comptime {
+//     assert(Instructions.len == 256);
+// }
