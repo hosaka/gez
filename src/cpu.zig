@@ -10,9 +10,11 @@ pub const Reg = enum(u8) { AF, DE, BC, HL, SP, PC, A, F, B, C, D, E, H, L };
 
 pub const Register = packed union {
     full: u16,
+
+    // todo: handle endianness with @import("builtin").target.cpu.arch.endian()
     half: packed struct {
-        hi: u8,
         lo: u8,
+        hi: u8,
     },
 
     pub fn init(value: u16) Register {
@@ -50,7 +52,14 @@ pub const Registers = struct {
             .HL => self.hl.full,
             .SP => self.sp,
             .PC => self.pc,
-            else => unreachable,
+            .A => self.af.half.hi,
+            .F => self.af.half.lo,
+            .B => self.bc.half.hi,
+            .C => self.bc.half.lo,
+            .D => self.de.half.hi,
+            .E => self.de.half.lo,
+            .H => self.hl.half.hi,
+            .L => self.hl.half.lo,
         };
     }
 
@@ -62,7 +71,14 @@ pub const Registers = struct {
             .HL => self.hl.full = value,
             .SP => self.sp = value,
             .PC => self.pc = value,
-            else => unreachable,
+            .A => self.af.half.hi = @truncate(value),
+            .F => self.af.half.lo = @truncate(value),
+            .B => self.bc.half.hi = @truncate(value),
+            .C => self.bc.half.lo = @truncate(value),
+            .D => self.de.half.hi = @truncate(value),
+            .E => self.de.half.lo = @truncate(value),
+            .H => self.hl.half.hi = @truncate(value),
+            .L => self.hl.half.lo = @truncate(value),
         };
     }
 
@@ -84,27 +100,32 @@ pub const Registers = struct {
     // }
 };
 
-// test "Register" {
-//     var reg = Register.init(0xFFFF);
-//     try testing.expectEqual(0xFFFF, reg.get());
-//
-//     reg.set(0xFF11);
-//     try testing.expectEqual(0xFF11, reg.get());
-//     try testing.expectEqual(0xFF, reg.hi());
-//     try testing.expectEqual(0x11, reg.lo());
-//
-//     reg.setHi(0x11);
-//     reg.setLo(0xFF);
-//     try testing.expectEqual(0x11, reg.hi());
-//     try testing.expectEqual(0xFF, reg.lo());
-// }
+test "Register endianness" {
+    const reg = Register.init(0xFF11);
+    try testing.expectEqual(@as(u16, 0xFF11), reg.full);
+    try testing.expectEqual(@as(u8, 0xFF), reg.half.hi);
+    try testing.expectEqual(@as(u8, 0x11), reg.half.lo);
+}
 
-pub const Flags = packed struct(u4) {
-    carry: bool = false,
-    half_carry: bool = false,
-    sub: bool = false,
-    zero: bool = false,
-};
+test "Register flags" {
+    // const reg = Register.init(0x00);
+}
+
+test "Registers read/write" {
+    const af = .AF;
+    const a = .A;
+    const f = .F;
+    var regs = Registers.init();
+    try testing.expectEqual(0x00, regs.read(af));
+    regs.write(af, 0xFF11);
+    try testing.expectEqual(0xFF11, regs.read(af));
+    try testing.expectEqual(0xFF, regs.read(a));
+    try testing.expectEqual(0x11, regs.read(f));
+    regs.write(a, 0x11);
+    try testing.expectEqual(0x11, regs.read(a));
+    regs.write(f, 0xFF);
+    try testing.expectEqual(0xFF, regs.read(f));
+}
 
 test "ALU" {}
 
