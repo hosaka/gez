@@ -72,3 +72,73 @@ pub const Mmu = struct {
         }
     }
 };
+
+pub const IO = struct {
+    /// Joypad
+    pub const P1 = 0xFF00;
+    /// Joypad
+    pub const JOYP = P1;
+    /// Serial transfer data
+    pub const SB = 0xFF01;
+    /// Serial transfer control
+    pub const SC = 0xFF02;
+    /// Divider register
+    pub const DIV = 0xFF04;
+    /// Timer counter
+    pub const TIMA = 0xFF05;
+    /// Timer modulo
+    pub const TMA = 0xFF06;
+    /// Timer control
+    pub const TAC = 0xFF07;
+    /// Interrupt flag
+    pub const IF = 0xFF0F;
+    /// Channel 1 sweep
+    pub const NR10 = 0xFF10;
+    /// Channel 1 length timer & duty cycle
+    pub const NR11 = 0xFF11;
+    pub const NR12 = 0xFF12;
+    pub const NR13 = 0xFF13;
+    pub const NR14 = 0xFF14;
+    pub const NR21 = 0xFF16;
+    pub const NR22 = 0xFF17;
+    pub const NR23 = 0xFF18;
+    pub const NR24 = 0xFF19;
+    pub const NR30 = 0xFF1A;
+    pub const NR31 = 0xFF1B;
+    pub const NR32 = 0xFF1C;
+    pub const NR33 = 0xFF1D;
+    pub const NR34 = 0xFF1E;
+    pub const NR41 = 0xFF20;
+    pub const NR42 = 0xFF21;
+    pub const NR43 = 0xFF22;
+    pub const NR44 = 0xFF23;
+    pub const NR50 = 0xFF24;
+    pub const NR51 = 0xFF25;
+    pub const NR52 = 0xFF26;
+    pub const LCDC = 0xFF40;
+    pub const STAT = 0xFF41;
+    pub const SCY = 0xFF42;
+    pub const SCX = 0xFF43;
+    pub const LY = 0xFF44;
+    pub const LYC = 0xFF45;
+    pub const DMA = 0xFF46;
+    pub const BGP = 0xFF47;
+    pub const OBP0 = 0xFF48;
+    pub const OBP1 = 0xFF49;
+    pub const WY = 0xFF4A;
+    pub const WX = 0xFF4B;
+    pub const KEY1 = 0xFF4D;
+    pub const VBK = 0xFF4F;
+    pub const HDMA1 = 0xFF51;
+    pub const HDMA2 = 0xFF52;
+    pub const HDMA3 = 0xFF53;
+    pub const HDMA4 = 0xFF54;
+    pub const HDMA5 = 0xFF55;
+    pub const RP = 0xFF56;
+    pub const BCPS = 0xFF68;
+    pub const BCPD = 0xFF69;
+    pub const OCPS = 0xFF6A;
+    pub const OCPD = 0xFF6B;
+    pub const SVBK = 0xFF70;
+    pub const IE = 0xFFFF;
+};

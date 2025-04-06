@@ -157,13 +157,13 @@ pub const Cpu = struct {
     }
 
     pub fn tick(self: *Cpu) usize {
-        std.debug.print("Tick with pc {}\n", .{self.reg.pc});
+        std.debug.print("Tick with pc {x}\n", .{self.reg.pc});
         // todo: check interrupts
 
         // fetch
         const opcode: u8 = self.read8(self.reg.pc);
         self.reg.pc +%= 1;
-        std.debug.print("Read opcode {}\n", .{opcode});
+        std.debug.print("Read opcode {x}\n", .{opcode});
 
         // decode
         const instruction: Instruction = Instructions[opcode];
@@ -203,6 +203,12 @@ pub const Cpu = struct {
 
     fn execute(self: *Cpu, instruction: Instruction) void {
         instruction(self);
+    }
+
+    fn dump(self: *Cpu) void {
+        std.debug.print(
+            \\ SP {x}
+        , .{self.reg.sp});
     }
 };
 
@@ -310,8 +316,15 @@ fn ld8(comptime reg: Reg) Instruction {
 
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#RLCA
 fn rlca(cpu: *Cpu) void {
-    _ = cpu;
-    // todo:
+    const old = cpu.reg.read(.A);
+    const carry = old & 0x80;
+    const new = (old << 1) | carry;
+    cpu.reg.write(.A, new);
+    cpu.reg.write(.F, 0);
+    if (carry != 0) {
+        cpu.reg.write(.F, FlagC);
+    }
+    assert(cpu.ticks == 4);
 }
 
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#LD__n16_,SP
@@ -375,9 +388,166 @@ fn dec16(comptime reg: Reg) Instruction {
     }.exec;
 }
 
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#RRCA
 fn rrca(cpu: *Cpu) void {
-    _ = cpu;
-    // todo:
+    const old = cpu.reg.read(.A);
+    const carry = old & 1;
+    const new = (old >> 1) | (carry << 7);
+    cpu.reg.write(.A, new);
+    cpu.reg.write(.F, 0);
+    if (carry != 0) {
+        cpu.reg.write(.F, FlagC);
+    }
+    assert(cpu.ticks == 4);
+}
+
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#STOP
+fn stop(cpu: *Cpu) void {
+    assert(cpu.ticks == 4);
+}
+
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#RLA
+fn rla(cpu: *Cpu) void {
+    const old = cpu.reg.read(.A);
+    const carry = old & 0x80;
+    const new = (old << 1) | carry;
+    const flag = cpu.reg.read(.F) & FlagC != 0;
+    cpu.reg.write(.A, new);
+    cpu.reg.write(.F, 0);
+    if (flag) {
+        cpu.reg.write(.F, FlagC);
+    }
+    assert(cpu.ticks == 4);
+}
+
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#JR_n16
+fn jr(cpu: *Cpu) void {
+    const offset = cpu.read8(cpu.reg.pc);
+    cpu.reg.pc += 1;
+    cpu.cycle();
+    cpu.reg.pc += offset;
+    assert(cpu.ticks == 12);
+}
+
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#RRA
+fn rra(cpu: *Cpu) void {
+    const old = cpu.reg.read(.A);
+    const carry = old & 1;
+    const new = (old >> 1) | (carry << 7);
+    const flag = cpu.reg.read(.F) & FlagC != 0;
+    cpu.reg.write(.A, new);
+    cpu.reg.write(.F, 0);
+    if (flag) {
+        cpu.reg.write(.F, FlagC);
+    }
+    assert(cpu.ticks == 4);
+}
+
+fn is_flag(cpu: *Cpu, comptime flag: u8, comptime invert: bool) bool {
+    const val = (cpu.reg.read(.F) & flag) != 0;
+    return if (invert) !val else val;
+}
+
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#JR_cc,n16
+fn jr_cc(comptime flag: u8, comptime invert: bool) Instruction {
+    return struct {
+        fn exec(cpu: *Cpu) void {
+            const offset = cpu.read8(cpu.reg.pc);
+            cpu.reg.pc += 1;
+            if (is_flag(cpu, flag, invert)) {
+                cpu.cycle();
+                cpu.reg.pc += offset;
+                assert(cpu.ticks == 12);
+            } else {
+                assert(cpu.ticks == 8);
+            }
+        }
+    }.exec;
+}
+
+const jrnz = jr_cc(FlagZ, false);
+const jrnc = jr_cc(FlagC, false);
+const jrz = jr_cc(FlagZ, true);
+const jrc = jr_cc(FlagC, true);
+
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#LD__HLI_,A
+fn ldhlia(cpu: *Cpu) void {
+    const old = cpu.reg.read(.HL);
+    cpu.write8(old, @truncate(cpu.reg.read(.A)));
+    const new = old +% 1;
+    cpu.reg.write(.HL, new);
+    assert(cpu.ticks == 8);
+}
+
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#LD_A,_HLI_
+fn ldahli(cpu: *Cpu) void {
+    const old = cpu.reg.read(.HL);
+    cpu.reg.write(.A, cpu.read8(old));
+    const new = old +% 1;
+    cpu.reg.write(.HL, new);
+    assert(cpu.ticks == 8);
+}
+
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#LD__HLD_,A
+fn ldhlda(cpu: *Cpu) void {
+    const old = cpu.reg.read(.HL);
+    cpu.write8(old, @truncate(cpu.reg.read(.A)));
+    const new = old -% 1;
+    cpu.reg.write(.HL, new);
+}
+
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#INC__HL_
+fn inchl(cpu: *Cpu) void {
+    const hl = cpu.reg.read(.HL);
+    const val = cpu.read8(hl) +% 1;
+    cpu.write8(hl, val);
+
+    var flags = cpu.reg.read(.F);
+    flags &= ~(FlagZ | FlagN | FlagH);
+    if (val & 0x0F == 0) {
+        flags |= FlagH;
+    }
+    if (val == 0) {
+        flags |= FlagZ;
+    }
+    cpu.reg.write(.F, flags);
+    assert(cpu.ticks == 12);
+}
+
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#DEC__HL_
+fn dechl(cpu: *Cpu) void {
+    const hl = cpu.reg.read(.HL);
+    const val = cpu.read8(hl) -% 1;
+    cpu.write8(hl, val);
+
+    var flags = cpu.reg.read(.F);
+    flags &= ~(FlagZ | FlagH);
+    flags |= FlagN;
+    if (val & 0x0F == 0x0F) {
+        flags |= FlagH;
+    }
+    if (val == 0) {
+        flags |= FlagZ;
+    }
+    cpu.reg.write(.F, flags);
+    assert(cpu.ticks == 12);
+}
+
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#LD__HL_,n8
+fn ldhl8(cpu: *Cpu) void {
+    const hl = cpu.reg.read(.HL);
+    const val = cpu.read8(cpu.reg.pc);
+    cpu.reg.pc += 1;
+    cpu.write8(hl, val);
+    assert(cpu.ticks == 12);
+}
+
+fn notyet(cpu: *Cpu) void {
+    const opcode = cpu.mmu.read(cpu.reg.pc -% 1);
+    std.debug.print(
+        \\ Unimplemented opcode: [{x}]
+    , .{opcode});
+    cpu.dump();
 }
 
 // https://gbdev.io/gb-opcodes/optables/
@@ -385,6 +555,11 @@ const Instructions = [_]Instruction{
     // x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, xA, xB, xC, xD, xE, xF
     nop,     ld16(.BC), ldXa(.BC), inc16(.BC), inc8(.B), dec8(.B), ld8(.B), rlca, // 0x
     lda16sp, adhl(.BC), ldaX(.BC), dec16(.BC), inc8(.C), dec8(.C), ld8(.C), rrca,
+    stop, ld16(.DE), ldXa(.DE), inc16(.DE), inc8(.D), dec8(.D), ld8(.D), rla, // 1x
+    jr,   adhl(.DE), ldaX(.DE), dec16(.DE), inc8(.E), dec8(.E), ld8(.D), rra,
+    jrnz, ld16(.HL), ldhlia, inc16(.HL), inc8(.H), dec8(.H), ld8(.H), notyet, // 2x
+    jrz,  adhl(.HL), ldahli, dec16(.HL), inc8(.L), dec8(.L), ld8(.L), notyet,
+    jrnc, ld16(.SP), ldhlda, inc16(.SP), inchl, dechl, ldhl8, notyet, // 3x
 };
 
 // comptime {
