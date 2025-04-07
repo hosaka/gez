@@ -472,28 +472,25 @@ const jrc = jr_cc(FlagC, true);
 
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#LD__HLI_,A
 fn ldhlia(cpu: *Cpu) void {
-    const old = cpu.reg.read(.HL);
-    cpu.write8(old, @truncate(cpu.reg.read(.A)));
-    const new = old +% 1;
-    cpu.reg.write(.HL, new);
+    const hl = cpu.reg.read(.HL);
+    cpu.write8(hl, @truncate(cpu.reg.read(.A)));
+    cpu.reg.write(.HL, hl +% 1);
     assert(cpu.ticks == 8);
 }
 
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#LD_A,_HLI_
 fn ldahli(cpu: *Cpu) void {
-    const old = cpu.reg.read(.HL);
-    cpu.reg.write(.A, cpu.read8(old));
-    const new = old +% 1;
-    cpu.reg.write(.HL, new);
+    const hl = cpu.reg.read(.HL);
+    cpu.reg.write(.A, cpu.read8(hl));
+    cpu.reg.write(.HL, hl +% 1);
     assert(cpu.ticks == 8);
 }
 
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#LD__HLD_,A
 fn ldhlda(cpu: *Cpu) void {
-    const old = cpu.reg.read(.HL);
-    cpu.write8(old, @truncate(cpu.reg.read(.A)));
-    const new = old -% 1;
-    cpu.reg.write(.HL, new);
+    const hl = cpu.reg.read(.HL);
+    cpu.write8(hl, @truncate(cpu.reg.read(.A)));
+    cpu.reg.write(.HL, hl -% 1);
 }
 
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#INC__HL_
@@ -542,6 +539,129 @@ fn ldhl8(cpu: *Cpu) void {
     assert(cpu.ticks == 12);
 }
 
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#LD_A,_HLD_
+fn ldahld(cpu: *Cpu) void {
+    const hl = cpu.reg.read(.HL);
+    const val = cpu.read8(hl);
+    cpu.reg.write(.A, val);
+    cpu.reg.write(.HL, hl -% 1);
+    assert(cpu.ticks == 8);
+}
+
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#LD_r8,r8
+fn ld(comptime dst: Reg, comptime src: Reg) Instruction {
+    return struct {
+        fn exec(cpu: *Cpu) void {
+            if (dst != src) {
+                cpu.reg.write(dst, cpu.reg.read(src));
+            }
+            assert(cpu.ticks == 4);
+        }
+    }.exec;
+}
+
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#LD_r8,_HL_
+fn ldXhl(comptime reg: Reg) Instruction {
+    return struct {
+        fn exec(cpu: *Cpu) void {
+            const hl = cpu.reg.read(.HL);
+            cpu.reg.write(reg, cpu.read8(hl));
+            assert(cpu.ticks == 8);
+        }
+    }.exec;
+}
+
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#LD__HL_,r8
+fn ldhlX(comptime reg: Reg) Instruction {
+    return struct {
+        fn exec(cpu: *Cpu) void {
+            const hl = cpu.reg.read(.HL);
+            cpu.write8(hl, @truncate(cpu.reg.read(reg)));
+            assert(cpu.ticks == 8);
+        }
+    }.exec;
+}
+
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#HALT
+fn halt(cpu: *Cpu) void {
+    // todo: test IME flag
+    _ = cpu;
+}
+
+fn adda(cpu: *Cpu, val: u8) void {
+    const old = cpu.reg.read(.A);
+    const new = @as(u32, @intCast(old)) + @as(u32, @intCast(val));
+    // wider int to easily handler overflow checks
+    cpu.reg.write(.A, @intCast(new));
+
+    var flags = cpu.reg.read(.F);
+    if (new == 0) {
+        flags |= FlagZ;
+    }
+    // half-carry, overflow from bit 3
+    if ((new & 0x10) != 0) {
+        flags |= FlagH;
+    }
+    // full-carry, overflow from bit 7
+    if ((new & 0x100) != 0) {
+        flags |= FlagC;
+    }
+    cpu.reg.write(.F, flags);
+}
+
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#ADC_A,r8
+fn add(comptime reg: Reg) Instruction {
+    return struct {
+        fn exec(cpu: *Cpu) void {
+            const val = cpu.reg.read(reg);
+            adda(cpu, @truncate(val));
+            assert(cpu.ticks == 4);
+        }
+    }.exec;
+}
+
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#ADD_A,_HL_
+fn addhl(cpu: *Cpu) void {
+    const hl = cpu.reg.read(.HL);
+    adda(cpu, @truncate(hl));
+    assert(cpu.ticks == 8);
+}
+
+fn adca(cpu: *Cpu, val: u8) void {
+    const old = cpu.reg.read(.A);
+
+    var flags = cpu.reg.read(.F);
+    const carry = @intFromBool((flags & FlagC) != 0);
+    const new = @as(u32, @intCast(old)) + @as(u32, @intCast(val)) + @as(u32, @intCast(carry));
+
+    cpu.reg.write(.A, @intCast(new));
+    if (new == 0) {
+        flags |= FlagZ;
+    }
+    if ((new & 0x10) != 0) {
+        flags |= FlagH;
+    }
+    if ((new & 0x100) != 0) {
+        flags |= FlagC;
+    }
+    cpu.reg.write(.F, flags);
+}
+
+fn adc(comptime reg: Reg) Instruction {
+    return struct {
+        fn exec(cpu: *Cpu) void {
+            const val = cpu.reg.read(reg);
+            adca(cpu, @truncate(val));
+            assert(cpu.ticks == 4);
+        }
+    }.exec;
+}
+fn adchl(cpu: *Cpu) void {
+    const hl = cpu.reg.read(.HL);
+    adca(cpu, @truncate(hl));
+    assert(cpu.ticks == 8);
+}
+
 fn notyet(cpu: *Cpu) void {
     const opcode = cpu.mmu.read(cpu.reg.pc -% 1);
     std.debug.print(
@@ -559,7 +679,18 @@ const Instructions = [_]Instruction{
     jr,   adhl(.DE), ldaX(.DE), dec16(.DE), inc8(.E), dec8(.E), ld8(.D), rra,
     jrnz, ld16(.HL), ldhlia, inc16(.HL), inc8(.H), dec8(.H), ld8(.H), notyet, // 2x
     jrz,  adhl(.HL), ldahli, dec16(.HL), inc8(.L), dec8(.L), ld8(.L), notyet,
-    jrnc, ld16(.SP), ldhlda, inc16(.SP), inchl, dechl, ldhl8, notyet, // 3x
+    jrnc, ld16(.SP), ldhlda, inc16(.SP), inchl,    dechl,    ldhl8,   notyet, // 3x
+    jrc,  adhl(.SP), ldahld, dec16(.SP), inc8(.A), dec8(.A), ld8(.A), notyet,
+    ld(.B, .B), ld(.B, .C), ld(.B, .D), ld(.B, .E), ld(.B, .H), ld(.B, .L), ldXhl(.B), ld(.B, .A), // 4x
+    ld(.C, .B), ld(.C, .C), ld(.C, .D), ld(.C, .E), ld(.C, .H), ld(.C, .L), ldXhl(.C), ld(.C, .A),
+    ld(.D, .B), ld(.D, .C), ld(.D, .D), ld(.D, .E), ld(.D, .H), ld(.D, .L), ldXhl(.D), ld(.D, .A), // 5x
+    ld(.E, .B), ld(.E, .C), ld(.E, .D), ld(.E, .E), ld(.E, .H), ld(.E, .L), ldXhl(.E), ld(.E, .A),
+    ld(.H, .B), ld(.H, .C), ld(.H, .D), ld(.H, .E), ld(.H, .H), ld(.H, .L), ldXhl(.H), ld(.H, .A), // 6x
+    ld(.L, .B), ld(.L, .C), ld(.L, .D), ld(.L, .E), ld(.L, .H), ld(.L, .L), ldXhl(.L), ld(.L, .A),
+    ldhlX(.B),  ldhlX(.C),  ldhlX(.D),  ldhlX(.E),  ldhlX(.H),  ldhlX(.L),  halt,      ldhlX(.A), // 7x
+    ld(.A, .B), ld(.A, .C), ld(.A, .D), ld(.A, .E), ld(.A, .H), ld(.A, .L), ldXhl(.A), ld(.A, .A),
+    add(.B), add(.C), add(.D), add(.E), add(.H), add(.L), addhl, add(.A), // 8x
+    adc(.B), adc(.C), adc(.D), adc(.E), adc(.H), adc(.L), adchl, adc(.A),
 };
 
 // comptime {
