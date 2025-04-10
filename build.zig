@@ -51,6 +51,18 @@ pub fn build(b: *std.Build) void {
     // step when running `zig build`).
     b.installArtifact(exe);
 
+    // ZLS Build-On-Save. Re-defining the same executable but
+    // we're binding it to a dedicated build step. There is no installArtifact.
+    const exe_check = b.addExecutable(.{
+        .name = "gez",
+        .root_module = exe_mod,
+    });
+
+    // Add the "check" step which will be detected by ZLS and automatically
+    // enable Build-On-Save.
+    const check = b.step("check", "Check if gez compiles");
+    check.dependOn(&exe_check.step);
+
     // This *creates* a Run step in the build graph, to be executed when another
     // step is evaluated that depends on it. The next line below will establish
     // such a dependency.
