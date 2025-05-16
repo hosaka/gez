@@ -22,8 +22,9 @@ pub const Mmu = struct {
     mmio: []u8,
     hram: []u8,
 
-    pub fn init(allocator: std.mem.Allocator, cart: *Cart) !Mmu {
+    pub fn init(allocator: std.mem.Allocator, cart: *const Cart) !Mmu {
         const block = try allocator.alloc(u8, memsize);
+        std.debug.print("Allocated {} bytes to MMU\n", .{block.len});
         errdefer allocator.free(block);
 
         return Mmu{
@@ -65,6 +66,16 @@ pub const Mmu = struct {
             // ROM/RAM
             0x0000...0x7FFF, 0xA000...0xBFFF => {
                 self.mbc.write(addr, value);
+            },
+            // VRAM
+            0x8000...0x9FFF => {
+                const mode: u2 = @truncate(self.mem[IO.STAT]);
+                switch (mode) {
+                    0, 1, 2 => {
+                        self.mem[addr] = value;
+                    },
+                    3 => {},
+                }
             },
             else => {
                 self.mem[addr] = value;
@@ -116,6 +127,7 @@ pub const IO = struct {
     pub const NR51 = 0xFF25;
     pub const NR52 = 0xFF26;
     pub const LCDC = 0xFF40;
+    /// LCD status register
     pub const STAT = 0xFF41;
     pub const SCY = 0xFF42;
     pub const SCX = 0xFF43;

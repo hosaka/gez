@@ -1,10 +1,11 @@
+const std = @import("std");
 const Cart = @import("./cart.zig").Cart;
 
 pub const Mbc = union(enum) {
     None: MbcNone,
     Boot: MbcBoot,
 
-    pub fn init(cart: *Cart) Mbc {
+    pub fn init(cart: *const Cart) Mbc {
         // switch (cart.header.type)
         return Mbc{
             .None = MbcNone.init(cart.rom),
@@ -12,6 +13,7 @@ pub const Mbc = union(enum) {
     }
 
     pub fn read(self: *Mbc, addr: u16) u8 {
+        // std.debug.print("MBC.read() dispatched to: {s}\n", .{@tagName(self.*)});
         return switch (self.*) {
             inline else => |*m| return m.read(addr),
         };
@@ -91,6 +93,7 @@ pub const MbcBoot = struct {
 
     pub fn read(self: *MbcBoot, addr: u16) u8 {
         _ = self;
+        std.debug.print("Boot read {x}\n", .{addr});
         switch (addr) {
             // 2Kb boot ROM
             0x0000...0x0100 => {
@@ -103,12 +106,12 @@ pub const MbcBoot = struct {
     }
 
     pub fn write(self: *MbcBoot, addr: u16, value: u8) void {
+        _ = self;
+        _ = value;
         switch (addr) {
             // 2Kb boot ROM
             0x0000...0x0100 => {
                 // read-only
-                _ = self;
-                _ = value;
             },
             else => {
                 unreachable;

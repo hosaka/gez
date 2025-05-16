@@ -2,6 +2,8 @@ const std = @import("std");
 const rl = @import("raylib");
 const gb = @import("./gameboy.zig");
 
+var gameboy: gb.Gameboy = undefined;
+
 pub fn main() anyerror!void {
     var gpa = std.heap.DebugAllocator(.{}){};
     defer _ = gpa.deinit();
@@ -16,7 +18,6 @@ pub fn main() anyerror!void {
         return error.MissingArgument;
     }
 
-    // const filepath = try std.fs.realpath(args[1], out_buffer: *[max_path_bytes]u8)
     const filename = args[1];
     var file = std.fs.cwd().openFile(filename, .{ .mode = .read_only }) catch |err| switch (err) {
         error.FileNotFound => {
@@ -36,7 +37,8 @@ pub fn main() anyerror!void {
     const rom_bytes = try file.readAll(rom_buffer);
     std.debug.print("Loaded {} bytes from the ROM\n", .{rom_bytes});
 
-    var gameboy = try gb.Gameboy.init(allocator, rom_buffer);
+    // const rom_buffer = try allocator.alloc(u8, 255);
+    try gameboy.init(allocator, rom_buffer);
     defer gameboy.deinit();
 
     // ignore ppu for now

@@ -140,11 +140,8 @@ test "ALU" {}
 pub const Cpu = struct {
     // general purpose registers
     reg: Registers,
-
     mmu: *memory.Mmu,
-
     ticks: usize,
-
     ticker: usize,
 
     pub fn init(mmu: *memory.Mmu) !Cpu {
@@ -157,13 +154,12 @@ pub const Cpu = struct {
     }
 
     pub fn tick(self: *Cpu) usize {
-        std.debug.print("Tick with pc {x}\n", .{self.reg.pc});
         // todo: check interrupts
 
         // fetch
         const opcode: u8 = self.read8(self.reg.pc);
+        std.debug.print("PC {x} OP {x} SP {x}\n", .{ self.reg.pc, opcode, self.reg.sp });
         self.reg.pc +%= 1;
-        std.debug.print("Read opcode {x}\n", .{opcode});
 
         // decode
         const instruction: Instruction = Instructions[opcode];
@@ -331,7 +327,7 @@ fn rlca(cpu: *Cpu) void {
 fn lda16sp(cpu: *Cpu) void {
     const address = cpu.read16(cpu.reg.pc);
     cpu.reg.pc +%= 2;
-    cpu.write16(address, cpu.reg.pc);
+    cpu.write16(address, cpu.reg.sp);
     assert(cpu.ticks == 20);
 }
 
@@ -685,7 +681,6 @@ fn adchl(cpu: *Cpu) void {
     assert(cpu.ticks == 8);
 }
 
-// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#SUB_A,n8
 fn suba(cpu: *Cpu, val: u8) void {
     const old = cpu.reg.read(.A);
     const new = @as(u32, @intCast(old)) - @as(u32, @intCast(val));
@@ -702,6 +697,14 @@ fn suba(cpu: *Cpu, val: u8) void {
         flags |= FlagC;
     }
     cpu.reg.write(.F, flags);
+}
+
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#SUB_A,n8
+fn suba8(cpu: *Cpu) void {
+    const val = cpu.read8(cpu.reg.pc);
+    cpu.reg.pc +%= 1;
+    suba(cpu, val);
+    assert(cpu.ticks == 8);
 }
 
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#SUB_A,r8
@@ -723,7 +726,6 @@ fn subhl(cpu: *Cpu) void {
     assert(cpu.ticks == 8);
 }
 
-// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#SBC_A,n8
 fn sbca(cpu: *Cpu, val: u8) void {
     const old = cpu.reg.read(.A);
     var flags = cpu.reg.read(.F);
@@ -743,6 +745,14 @@ fn sbca(cpu: *Cpu, val: u8) void {
         flags |= FlagC;
     }
     cpu.reg.write(.F, flags);
+}
+
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#SBC_A,n8
+fn sbca8(cpu: *Cpu) void {
+    const val = cpu.read8(cpu.reg.pc);
+    cpu.reg.pc +%= 1;
+    sbca(cpu, val);
+    assert(cpu.ticks == 8);
 }
 
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#SBC_A,r8
@@ -974,12 +984,17 @@ fn pop(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
             const address = cpu.read16(cpu.reg.sp);
-            cpu.reg.write(reg, address);
             cpu.reg.sp +%= 2;
-            // todo: pop(.AF) should set flags
-            // if (reg == .AF) {
-            //     cpu.reg.write(.F, 0xF0);
-            // }
+            // pop(.AF) should set flags
+            if (reg == .AF) {
+                // split A and F, then mask F's low nibble
+                const a = @as(u8, @truncate(address >> 8));
+                const f = @as(u8, @truncate(address)) & 0xF0;
+                cpu.reg.write(.A, a);
+                cpu.reg.write(.F, f);
+            } else {
+                cpu.reg.write(reg, address);
+            }
             assert(cpu.ticks == 12);
         }
     }.exec;
@@ -990,8 +1005,16 @@ fn push(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
             cpu.cycle();
-            cpu.write16(cpu.reg.sp - 2, cpu.reg.read(reg));
             cpu.reg.sp -%= 2;
+
+            if (reg == .AF) {
+                // combine A<<8 | (F & 0xF0)
+                const address = (@as(u16, cpu.reg.read(.A)) << 8) | (@as(u16, cpu.reg.read(.F)) & 0xF0);
+                cpu.write16(cpu.reg.sp, address);
+            } else {
+                cpu.write16(cpu.reg.sp, cpu.reg.read(reg));
+            }
+
             assert(cpu.ticks == 16);
         }
     }.exec;
@@ -1014,8 +1037,8 @@ fn ret(cpu: *Cpu) void {
     // this is basically pop(.SP)
     const address = cpu.read16(cpu.reg.sp);
     cpu.cycle();
-    cpu.reg.write(.SP, address);
     cpu.reg.sp +%= 2;
+    cpu.reg.write(.PC, address);
     assert(cpu.ticks == 16);
 }
 
@@ -1026,6 +1049,14 @@ fn cbprefix(cpu: *Cpu) void {
     _ = opcode;
     // const instruction: CBInstruction = CBInstructions[opcode];
     // instruction(cpu);
+}
+
+fn illegal(cpu: *Cpu) void {
+    const opcode = cpu.mmu.read(cpu.reg.pc -% 1);
+    std.debug.print(
+        \\ Illegal opcode: [{x}]
+    , .{opcode});
+    cpu.dump();
 }
 
 fn notyet(cpu: *Cpu) void {
@@ -1065,6 +1096,8 @@ const Instructions = [_]Instruction{
     cp_(.B), cp_(.C), cp_(.D), cp_(.E), cp_(.H), cp_(.L), cphl, cp_(.A),
     retnz, pop(.BC), jpnz, jpa16,    callnz, push(.BC), adda8, rst(0), // Cx
     retz,  ret,      jpz,  cbprefix, callz,  call,      adca8, rst(8),
+    retnc, pop(.DE), jpnc, illegal, callnc, push(.DE), suba8, rst(16), // Dx
+    retc,  notyet,   jpc,  illegal, callc,  illegal,   sbca8, rst(24),
 };
 
 // comptime {
