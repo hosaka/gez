@@ -157,8 +157,9 @@ pub const Cpu = struct {
         // todo: check interrupts
 
         // fetch
+        std.debug.print("Tick PC 0x{X} SP 0x{X}\n", .{ self.reg.pc, self.reg.sp });
         const opcode: u8 = self.read8(self.reg.pc);
-        std.debug.print("PC {x} OP {x} SP {x}\n", .{ self.reg.pc, opcode, self.reg.sp });
+        std.debug.print("    OP 0x{X}\n", .{opcode});
         self.reg.pc +%= 1;
 
         // decode
@@ -421,7 +422,8 @@ fn jr(cpu: *Cpu) void {
     const offset = cpu.read8(cpu.reg.pc);
     cpu.reg.pc +%= 1;
     cpu.cycle();
-    cpu.reg.pc +%= offset;
+    const offset_signed: i8 = @bitCast(offset);
+    cpu.reg.pc = @intCast(@as(i16, @intCast(cpu.reg.pc)) + @as(i16, @intCast(offset_signed)));
     assert(cpu.ticks == 12);
 }
 
@@ -452,7 +454,8 @@ fn jr_cc(comptime flag: u8, comptime invert: bool) Instruction {
             cpu.reg.pc +%= 1;
             if (is_flag(cpu, flag, invert)) {
                 cpu.cycle();
-                cpu.reg.pc +%= offset;
+                const offset_signed: i8 = @bitCast(offset);
+                cpu.reg.pc = @intCast(@as(i16, @intCast(cpu.reg.pc)) + @as(i16, @intCast(offset_signed)));
                 assert(cpu.ticks == 12);
             } else {
                 assert(cpu.ticks == 8);
