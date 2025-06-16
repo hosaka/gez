@@ -93,7 +93,7 @@ pub const MbcBoot = struct {
 
     pub fn read(self: *MbcBoot, addr: u16) u8 {
         _ = self;
-        std.debug.print("Boot read {x}\n", .{addr});
+        std.debug.print("Boot read 0x{X}\n", .{addr});
         switch (addr) {
             // 2Kb boot ROM
             0x0000...0x0100 => {

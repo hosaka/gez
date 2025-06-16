@@ -21,6 +21,7 @@ pub const Mmu = struct {
     unused: []u8,
     mmio: []u8,
     hram: []u8,
+    ie: []u8,
 
     pub fn init(allocator: std.mem.Allocator, cart: *const Cart) !Mmu {
         const block = try allocator.alloc(u8, memsize);
@@ -31,17 +32,18 @@ pub const Mmu = struct {
             .mem = block,
             .mbc = mbc.Mbc.init(cart),
             .allocator = allocator,
-            .rom0 = block[0x0000..0x3FFF], // from cart, fixed bank
-            .rom1 = block[0x4000..0x7FFF], // from cart, switchable via mapper
-            .vram = block[0x8000..0x9FFF],
-            .ram = block[0xA000..0xBFFF], // from cart, switchable  if any
-            .wram0 = block[0xC000..0xCFFF],
-            .wram1 = block[0xD000..0xDFFF],
-            .echo = block[0xE000..0xFDFF],
-            .oam = block[0xFE00..0xFE9F],
-            .unused = block[0xFEA0..0xFEFF],
-            .mmio = block[0xFF00..0xFF7F],
-            .hram = block[0xFF80..0xFFFE],
+            .rom0 = block[0x0000..0x3FFF], // 16 KiB ROM (from cart, fixed bank)
+            .rom1 = block[0x4000..0x7FFF], // 16 KiB ROM (from cart, switchable via mapper)
+            .vram = block[0x8000..0x9FFF], // 8 KiB Video RAM
+            .ram = block[0xA000..0xBFFF], // 8 KiB External RAM (from cart, switchable if any)
+            .wram0 = block[0xC000..0xCFFF], // 4 KiB Work RAM
+            .wram1 = block[0xD000..0xDFFF], // 4 KiB Work RAM
+            .echo = block[0xE000..0xFDFF], // Echo RAM (mirror of C000..DDFF)
+            .oam = block[0xFE00..0xFE9F], // Object Attribute Memory (OAM)
+            .unused = block[0xFEA0..0xFEFF], // Not Usable
+            .mmio = block[0xFF00..0xFF7F], // IO Registers
+            .hram = block[0xFF80..0xFFFE], // High RAM (HRAM)
+            .ie = block[0xFFFF..0xFFFF], // Interrupt Enable register (IE)
         };
     }
 
