@@ -1,17 +1,21 @@
-const memory = @import("./memory.zig");
+const Mmu = @import("./memory.zig").Mmu;
 
 const ScreenWidth = 160;
 const ScreenHeight = 144;
 const PixelsPerByte = 4;
 
-pub const Ppu = struct {
-    mem: []u8,
+pub const Ppu = @This();
 
-    ticks: usize,
+mmu: *Mmu,
+ticks: usize,
 
-    pub fn init(mmu: *memory.Mmu) Ppu {}
+pub fn init(mmu: *Mmu) !Ppu {
+    return Ppu{
+        .mmu = mmu,
+        .ticks = 0,
+    };
+}
 
-    pub fn tick(self: *Ppu) void {
-        _ = self;
-    }
-};
+pub fn tick(self: *Ppu) usize {
+    return self.ticks;
+}

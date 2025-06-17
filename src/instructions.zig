@@ -294,13 +294,15 @@ fn ldhlda(cpu: *Cpu) void {
     const hl = cpu.reg.read(.HL);
     cpu.write8(hl, @truncate(cpu.reg.read(.A)));
     cpu.reg.write(.HL, hl -% 1);
+    assert(cpu.ticks == 8);
 }
 
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#INC__HL_
 fn inchl(cpu: *Cpu) void {
-    const old = cpu.reg.read(.HL);
-    const new = cpu.read8(old) +% 1;
-    cpu.write8(old, new);
+    const hl = cpu.reg.read(.HL);
+    const old = cpu.read8(hl);
+    const new = old +% 1;
+    cpu.write8(hl, new);
 
     var flags = cpu.reg.read(.F);
     flags &= ~(FlagZ | FlagN | FlagH);
@@ -316,9 +318,10 @@ fn inchl(cpu: *Cpu) void {
 
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#DEC__HL_
 fn dechl(cpu: *Cpu) void {
-    const old = cpu.reg.read(.HL);
-    const new = cpu.read8(old) -% 1;
-    cpu.write8(old, new);
+    const hl = cpu.reg.read(.HL);
+    const old = cpu.read8(hl);
+    const new = old -% 1;
+    cpu.write8(hl, new);
 
     var flags = cpu.reg.read(.F);
     flags &= ~(FlagZ | FlagH);
@@ -456,7 +459,7 @@ fn adca(cpu: *Cpu, val: u8) void {
     if (new == 0) {
         flags |= FlagZ;
     }
-    if ((old & 0xF) + (val & 0xF) > 0xF) {
+    if ((old & 0xF) + (val & 0xF) + carry > 0xF) {
         flags |= FlagH;
     }
     if (result > 0xFF) {
@@ -555,7 +558,7 @@ fn sbca(cpu: *Cpu, val: u8) void {
     if ((old & 0x0F) < ((val & 0x0F) + carry)) {
         flags |= FlagH;
     }
-    if (old < (val + carry)) {
+    if (@as(u16, old) < (@as(u16, val) + @as(u16, carry))) {
         flags |= FlagC;
     }
     cpu.reg.write(.F, flags);
@@ -708,15 +711,14 @@ fn cphl(cpu: *Cpu) void {
     assert(cpu.ticks == 8);
 }
 
-// todo: cycles should be 20/8
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#RET_cc
 fn ret_cc(comptime flag: u8, comptime invert: bool) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
-            const address = cpu.read16(cpu.reg.sp);
             cpu.cycle();
-            cpu.reg.pc +%= 2;
             if (is_flag(cpu, flag, invert)) {
+                const address = cpu.read16(cpu.reg.sp);
+                cpu.reg.sp +%= 2;
                 cpu.reg.pc = address;
                 assert(cpu.ticks == 20);
             } else {
@@ -1349,11 +1351,11 @@ pub const Instructions = [_]Instruction{
     nop,     ld16(.BC), ldXa(.BC), inc16(.BC), inc8(.B), dec8(.B), ld8(.B), rlca, // 0x
     lda16sp, adhl(.BC), ldaX(.BC), dec16(.BC), inc8(.C), dec8(.C), ld8(.C), rrca,
     stop, ld16(.DE), ldXa(.DE), inc16(.DE), inc8(.D), dec8(.D), ld8(.D), rla, // 1x
-    jr,   adhl(.DE), ldaX(.DE), dec16(.DE), inc8(.E), dec8(.E), ld8(.D), rra,
-    jrnz, ld16(.HL), ldhlia, inc16(.HL), inc8(.H), dec8(.H), ld8(.H), notyet, // 2x
-    jrz,  adhl(.HL), ldahli, dec16(.HL), inc8(.L), dec8(.L), ld8(.L), notyet,
-    jrnc, ld16(.SP), ldhlda, inc16(.SP), inchl,    dechl,    ldhl8,   notyet, // 3x
-    jrc,  adhl(.SP), ldahld, dec16(.SP), inc8(.A), dec8(.A), ld8(.A), notyet,
+    jr,   adhl(.DE), ldaX(.DE), dec16(.DE), inc8(.E), dec8(.E), ld8(.E), rra,
+    jrnz, ld16(.HL), ldhlia, inc16(.HL), inc8(.H), dec8(.H), ld8(.H), daa, // 2x
+    jrz,  adhl(.HL), ldahli, dec16(.HL), inc8(.L), dec8(.L), ld8(.L), cpl,
+    jrnc, ld16(.SP), ldhlda, inc16(.SP), inchl,    dechl,    ldhl8,   scf, // 3x
+    jrc,  adhl(.SP), ldahld, dec16(.SP), inc8(.A), dec8(.A), ld8(.A), ccf,
     ld(.B, .B), ld(.B, .C), ld(.B, .D), ld(.B, .E), ld(.B, .H), ld(.B, .L), ldXhl(.B), ld(.B, .A), // 4x
     ld(.C, .B), ld(.C, .C), ld(.C, .D), ld(.C, .E), ld(.C, .H), ld(.C, .L), ldXhl(.C), ld(.C, .A),
     ld(.D, .B), ld(.D, .C), ld(.D, .D), ld(.D, .E), ld(.D, .H), ld(.D, .L), ldXhl(.D), ld(.D, .A), // 5x
@@ -1380,8 +1382,45 @@ pub const Instructions = [_]Instruction{
     ldhlsp8, ldsphl,   lda16, ei, illegal, illegal,   cpa8, rst(56),
 };
 
+pub const InstructionNames = [256]*const [11]u8{
+    // x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, xA, xB, xC, xD, xE, xF
+    "NOP        ", "LD BC,n16  ", "LD [BC],A  ", "INC BC     ", "INC B      ", "DEC B      ", "LD B,n8    ", "RLCA       ", // 0x
+    "LD [a16],SP", "ADD HL,BC  ", "LD A,[BC]  ", "DEC BC     ", "INC C      ", "DEC C      ", "LD C,n8    ", "RRCA       ",
+    "STOP n8    ", "LD DE,n16  ", "LD [DE],A  ", "INC DE     ", "INC D      ", "DEC D      ", "LD D,n8    ", "RLA        ", // 1x
+    "JR e8      ", "ADD HL,DE  ", "LD A,[DE]  ", "DEC DE     ", "INC E      ", "DEC E      ", "LD E,n8    ", "RRA        ",
+    "JR NZ,e8   ", "LD HL,n16  ", "LD [HL+],A ", "INC HL     ", "INC H      ", "DEC H      ", "LD H,n8    ", "DAA        ", // 2x
+    "JR Z,e8    ", "ADD HL,HL  ", "LD A,[HL+] ", "DEC HL     ", "INC L      ", "DEC L      ", "LD L,n8    ", "CPL        ",
+    "JR NC,e8   ", "LD SP,n16  ", "LD [HL-],A ", "INC SP     ", "INC [HL]   ", "DEC [HL]   ", "LD [HL],n8 ", "SCF        ", // 3x
+    "JR C,e8    ", "ADD HL,SP  ", "LD A,[HL-] ", "DEC SP     ", "INC A      ", "DEC A      ", "LD A,n8    ", "CCF        ",
+    "LD B,B     ", "LD B,C     ", "LD B,D     ", "LD B,E     ", "LD B,H     ", "LD B,L     ", "LD B,[HL]  ", "LD B,A     ", // 4x
+    "LD C,B     ", "LD C,C     ", "LD C,D     ", "LD C,E     ", "LD C,H     ", "LD C,L     ", "LD C,[HL]  ", "LD C,A     ",
+    "LD D,B     ", "LD D,C     ", "LD D,D     ", "LD D,E     ", "LD D,H     ", "LD D,L     ", "LD D,[HL]  ", "LD D,A     ", // 5x
+    "LD E,B     ", "LD E,C     ", "LD E,D     ", "LD E,E     ", "LD E,H     ", "LD E,L     ", "LD E,[HL]  ", "LD E,A     ",
+    "LD H,B     ", "LD H,C     ", "LD H,D     ", "LD H,E     ", "LD H,H     ", "LD H,L     ", "LD H,[HL]  ", "LD H,A     ", // 6x
+    "LD L,B     ", "LD L,C     ", "LD L,D     ", "LD L,E     ", "LD L,H     ", "LD L,L     ", "LD L,[HL]  ", "LD L,A     ",
+    "LD [HL],B  ", "LD [HL],C  ", "LD [HL],D  ", "LD [HL],E  ", "LD [HL],H  ", "LD [HL],L  ", "HALT       ", "LD [HL],A  ", // 7x
+    "LD A,B     ", "LD A,C     ", "LD A,D     ", "LD A,E     ", "LD A,H     ", "LD A,L     ", "LD A,[HL]  ", "LD A,A     ",
+    "ADD A,B    ", "ADD A,C    ", "ADD A,D    ", "ADD A,E    ", "ADD A,H    ", "ADD A,L    ", "ADD A,[HL] ", "ADD A,A    ", // 8x
+    "ADC A,B    ", "ADC A,C    ", "ADC A,D    ", "ADC A,E    ", "ADC A,H    ", "ADC A,L    ", "ADC A,[HL] ", "ADC A,A    ",
+    "SUB A,B    ", "SUB A,C    ", "SUB A,D    ", "SUB A,E    ", "SUB A,H    ", "SUB A,L    ", "SUB A,[HL] ", "SUB A,A    ", // 9x
+    "SBC A,B    ", "SBC A,C    ", "SBC A,D    ", "SBC A,E    ", "SBC A,H    ", "SBC A,L    ", "SBC A,[HL] ", "SBC A,A    ",
+    "AND A,B    ", "AND A,C    ", "AND A,D    ", "AND A,E    ", "AND A,H    ", "AND A,L    ", "AND A,[HL] ", "AND A,A    ", // Ax
+    "XOR A,B    ", "XOR A,C    ", "XOR A,D    ", "XOR A,E    ", "XOR A,H    ", "XOR A,L    ", "XOR A,[HL] ", "XOR A,A    ",
+    "OR A,B     ", "OR A,C     ", "OR A,D     ", "OR A,E     ", "OR A,H     ", "OR A,L     ", "OR A,[HL]  ", "OR A,A     ", // Bx
+    "CP A,B     ", "CP A,C     ", "CP A,D     ", "CP A,E     ", "CP A,H     ", "CP A,L     ", "CP A,[HL]  ", "CP A,A     ",
+    "RET NZ     ", "POP BC     ", "JP NZ,a16  ", "JP a16     ", "CALL NZ,a16", "PUSH BC    ", "ADD A,n8   ", "RST $00    ", // Cx
+    "RET Z      ", "RET        ", "JP Z,a16   ", "PREFIX     ", "CALL Z,a16 ", "CALL a16   ", "ADC A,n8   ", "RST $08    ",
+    "RET NC     ", "POP DE     ", "JP NC,a16  ", "ILLEGAL    ", "CALL NC,a16", "PUSH DE    ", "SUB A,n8   ", "RST $10    ", // Dx
+    "RET C      ", "RETI       ", "JP C,a16   ", "ILLEGAL    ", "CALL C,a16 ", "ILLEGAL    ", "SBC A,n8   ", "RST $18    ",
+    "LDH [a8],A ", "POP HL     ", "LDH [C],A  ", "ILLEGAL    ", "ILLEGAL    ", "PUSH HL    ", "AND A,n8   ", "RST $20    ", // Ex
+    "ADD SP,e8  ", "JP HL      ", "LD [a16],A ", "ILLEGAL    ", "ILLEGAL    ", "ILLEGAL    ", "XOR A,n8   ", "RST $28    ",
+    "LDH A,[a8] ", "POP AF     ", "LDH A,[C]  ", "DI         ", "ILLEGAL    ", "PUSH AF    ", "OR A,n8    ", "RST $30    ", // Fx
+    "LD HL,SP+e8", "LD SP,HL   ", "LD A,[a16] ", "EI         ", "ILLEGAL    ", "ILLEGAL    ", "CP A,n8    ", "RST $38    ",
+};
+
 comptime {
     assert(Instructions.len == 256);
+    assert(InstructionNames.len == 256);
 }
 
 const CBInstructions = [_]Instruction{
@@ -1420,6 +1459,43 @@ const CBInstructions = [_]Instruction{
     set(7, .B), set(7, .C), set(7, .D), set(7, .E), set(7, .H), set(7, .L), set(7, .HL), set(7, .A),
 };
 
+pub const CBInstructionNames = [256]*const [11]u8{
+    // x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, xA, xB, xC, xD, xE, xF
+    "RLC B      ", "RLC C      ", "RLC D      ", "RLC E      ", "RLC H      ", "RLC L      ", "RLC [HL]   ", "RLC A      ", // 0x
+    "RRC B      ", "RRC C      ", "RRC D      ", "RRC E      ", "RRC H      ", "RRC L      ", "RRC [HL]   ", "RRC A      ",
+    "RL B       ", "RL C       ", "RL D       ", "RL E       ", "RL H       ", "RL L       ", "RL [HL]    ", "RL A       ", // 1x
+    "RR B       ", "RR C       ", "RR D       ", "RR E       ", "RR H       ", "RR L       ", "RR [HL]    ", "RR A       ",
+    "SLA B      ", "SLA C      ", "SLA D      ", "SLA E      ", "SLA H      ", "SLA L      ", "SLA [HL]   ", "SLA A      ", // 2x
+    "SRA B      ", "SRA C      ", "SRA D      ", "SRA E      ", "SRA H      ", "SRA L      ", "SRA [HL]   ", "SRA A      ",
+    "SWAP B     ", "SWAP C     ", "SWAP D     ", "SWAP E     ", "SWAP H     ", "SWAP L     ", "SWAP [HL]  ", "SWAP A     ", // 3x
+    "SRL B      ", "SRL C      ", "SRL D      ", "SRL E      ", "SRL H      ", "SRL L      ", "SRL [HL]   ", "SRL A      ",
+    "BIT 0,B    ", "BIT 0,C    ", "BIT 0,D    ", "BIT 0,E    ", "BIT 0,H    ", "BIT 0,L    ", "BIT 0,[HL] ", "BIT 0,A    ", // 4x
+    "BIT 1,B    ", "BIT 1,C    ", "BIT 1,D    ", "BIT 1,E    ", "BIT 1,H    ", "BIT 1,L    ", "BIT 1,[HL] ", "BIT 1,A    ",
+    "BIT 2,B    ", "BIT 2,C    ", "BIT 2,D    ", "BIT 2,E    ", "BIT 2,H    ", "BIT 2,L    ", "BIT 2,[HL] ", "BIT 2,A    ", // 5x
+    "BIT 3,B    ", "BIT 3,C    ", "BIT 3,D    ", "BIT 3,E    ", "BIT 3,H    ", "BIT 3,L    ", "BIT 3,[HL] ", "BIT 3,A    ",
+    "BIT 4,B    ", "BIT 4,C    ", "BIT 4,D    ", "BIT 4,E    ", "BIT 4,H    ", "BIT 4,L    ", "BIT 4,[HL] ", "BIT 4,A    ", // 6x
+    "BIT 5,B    ", "BIT 5,C    ", "BIT 5,D    ", "BIT 5,E    ", "BIT 5,H    ", "BIT 5,L    ", "BIT 5,[HL] ", "BIT 5,A    ",
+    "BIT 6,B    ", "BIT 6,C    ", "BIT 6,D    ", "BIT 6,E    ", "BIT 6,H    ", "BIT 6,L    ", "BIT 6,[HL] ", "BIT 6,A    ", // 7x
+    "BIT 7,B    ", "BIT 7,C    ", "BIT 7,D    ", "BIT 7,E    ", "BIT 7,H    ", "BIT 7,L    ", "BIT 7,[HL] ", "BIT 7,A    ",
+    "RES 0,B    ", "RES 0,C    ", "RES 0,D    ", "RES 0,E    ", "RES 0,H    ", "RES 0,L    ", "RES 0,[HL] ", "RES 0,A    ", // 8x
+    "RES 1,B    ", "RES 1,C    ", "RES 1,D    ", "RES 1,E    ", "RES 1,H    ", "RES 1,L    ", "RES 1,[HL] ", "RES 1,A    ",
+    "RES 2,B    ", "RES 2,C    ", "RES 2,D    ", "RES 2,E    ", "RES 2,H    ", "RES 2,L    ", "RES 2,[HL] ", "RES 2,A    ", // 9x
+    "RES 3,B    ", "RES 3,C    ", "RES 3,D    ", "RES 3,E    ", "RES 3,H    ", "RES 3,L    ", "RES 3,[HL] ", "RES 3,A    ",
+    "RES 4,B    ", "RES 4,C    ", "RES 4,D    ", "RES 4,E    ", "RES 4,H    ", "RES 4,L    ", "RES 4,[HL] ", "RES 4,A    ", // Ax
+    "RES 5,B    ", "RES 5,C    ", "RES 5,D    ", "RES 5,E    ", "RES 5,H    ", "RES 5,L    ", "RES 5,[HL] ", "RES 5,A    ",
+    "RES 6,B    ", "RES 6,C    ", "RES 6,D    ", "RES 6,E    ", "RES 6,H    ", "RES 6,L    ", "RES 6,[HL] ", "RES 6,A    ", // Bx
+    "RES 7,B    ", "RES 7,C    ", "RES 7,D    ", "RES 7,E    ", "RES 7,H    ", "RES 7,L    ", "RES 7,[HL] ", "RES 7,A    ",
+    "SET 0,B    ", "SET 0,C    ", "SET 0,D    ", "SET 0,E    ", "SET 0,H    ", "SET 0,L    ", "SET 0,[HL] ", "SET 0,A    ", // Cx
+    "SET 1,B    ", "SET 1,C    ", "SET 1,D    ", "SET 1,E    ", "SET 1,H    ", "SET 1,L    ", "SET 1,[HL] ", "SET 1,A    ",
+    "SET 2,B    ", "SET 2,C    ", "SET 2,D    ", "SET 2,E    ", "SET 2,H    ", "SET 2,L    ", "SET 2,[HL] ", "SET 2,A    ", // Dx
+    "SET 3,B    ", "SET 3,C    ", "SET 3,D    ", "SET 3,E    ", "SET 3,H    ", "SET 3,L    ", "SET 3,[HL] ", "SET 3,A    ",
+    "SET 4,B    ", "SET 4,C    ", "SET 4,D    ", "SET 4,E    ", "SET 4,H    ", "SET 4,L    ", "SET 4,[HL] ", "SET 4,A    ", // Ex
+    "SET 5,B    ", "SET 5,C    ", "SET 5,D    ", "SET 5,E    ", "SET 5,H    ", "SET 5,L    ", "SET 5,[HL] ", "SET 5,A    ",
+    "SET 6,B    ", "SET 6,C    ", "SET 6,D    ", "SET 6,E    ", "SET 6,H    ", "SET 6,L    ", "SET 6,[HL] ", "SET 6,A    ", // Fx
+    "SET 7,B    ", "SET 7,C    ", "SET 7,D    ", "SET 7,E    ", "SET 7,H    ", "SET 7,L    ", "SET 7,[HL] ", "SET 7,A    ",
+};
+
 comptime {
     assert(CBInstructions.len == 256);
+    assert(CBInstructionNames.len == 256);
 }

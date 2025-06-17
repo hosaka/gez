@@ -2,8 +2,10 @@ const std = @import("std");
 const testing = std.testing;
 const assert = std.debug.assert;
 
-const memory = @import("./memory.zig");
+const Mmu = @import("./memory.zig").Mmu;
 const Instruction = @import("./instructions.zig").Instruction;
+const InstructionNames = @import("./instructions.zig").InstructionNames;
+const CBInstructionNames = @import("./instructions.zig").CBInstructionNames;
 const Instructions = @import("./instructions.zig").Instructions;
 
 const clock_speed = 4194304; // 4.194304Mhz
@@ -32,8 +34,8 @@ pub const Registers = struct {
     de: Register,
     hl: Register,
 
-    sp: u16,
-    pc: u16,
+    sp: u16, // stack pointer
+    pc: u16, // program counter
 
     pub fn init() Registers {
         return Registers{
@@ -117,11 +119,11 @@ test "ALU" {}
 pub const Cpu = struct {
     // general purpose registers
     reg: Registers,
-    mmu: *memory.Mmu,
+    mmu: *Mmu,
     ticks: usize,
     ticker: usize,
 
-    pub fn init(mmu: *memory.Mmu) !Cpu {
+    pub fn init(mmu: *Mmu) !Cpu {
         return Cpu{
             .reg = Registers.init(),
             .mmu = mmu,
@@ -134,16 +136,19 @@ pub const Cpu = struct {
         // todo: check interrupts
 
         // fetch
-        std.debug.print("Tick PC 0x{X} SP 0x{X}\n", .{ self.reg.pc, self.reg.sp });
+        std.debug.print("PC 0x{X} SP 0x{X}\n", .{ self.reg.pc, self.reg.sp });
         const opcode: u8 = self.read8(self.reg.pc);
-        std.debug.print("    OP 0x{X}\n", .{opcode});
+        if (opcode == 0xCB) {
+            std.debug.print("    0x{X} {s}\n", .{ opcode, CBInstructionNames[opcode] });
+        } else {
+            std.debug.print("    0x{X} {s}\n", .{ opcode, InstructionNames[opcode] });
+        }
         self.reg.pc +%= 1;
 
         // decode
         const instruction: Instruction = Instructions[opcode];
 
         // execute
-        // const cycles = self.execute(instruction);
         instruction(self);
 
         const t = self.ticks;
@@ -173,10 +178,6 @@ pub const Cpu = struct {
 
     pub fn cycle(self: *Cpu) void {
         self.ticks += 4;
-    }
-
-    fn execute(self: *Cpu, instruction: Instruction) void {
-        instruction(self);
     }
 
     pub fn dump(self: *Cpu) void {

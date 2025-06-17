@@ -1,6 +1,7 @@
 const std = @import("std");
 
 const Cpu = @import("./cpu.zig").Cpu;
+const Ppu = @import("./ppu.zig").Ppu;
 const Mmu = @import("./memory.zig").Mmu;
 const IO = @import("./memory.zig").IO;
 const Cart = @import("./cart.zig").Cart;
@@ -10,7 +11,7 @@ pub const Gameboy = @This();
 
 mmu: Mmu,
 cpu: Cpu,
-// ppu: ppu.Ppu,
+ppu: Ppu,
 // apu: apu.Apu,
 cart: Cart,
 
@@ -19,6 +20,7 @@ pub fn init(self: *Gameboy, allocator: std.mem.Allocator, rom: []u8) !void {
     self.cart = try Cart.init(rom);
     self.mmu = try Mmu.init(allocator, &self.cart);
     self.cpu = try Cpu.init(&self.mmu);
+    self.ppu = try Ppu.init(&self.mmu);
 }
 
 pub fn deinit(self: *Gameboy) void {
@@ -37,7 +39,7 @@ pub fn run(self: *Gameboy) void {
     // note: boot sequence loading the bootrom
     while (self.cpu.reg.pc != 0x0100) {
         _ = self.cpu.tick();
-        // self.ppu.tick(cycles);
+        _ = self.ppu.tick();
     }
 
     std.mem.swap(mbc.Mbc, &self.mmu.mbc, &boot_rom);
