@@ -220,6 +220,70 @@ fn rla(cpu: *Cpu) void {
     assert(cpu.ticks == 4);
 }
 
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#DAA
+fn daa(cpu: *Cpu) void {
+    var a = cpu.reg.read(.A);
+    var flags = cpu.reg.read(.F);
+
+    if ((flags & FlagN) == 0) {
+        // After addition
+        if ((flags & FlagC) != 0 or a > 0x99) {
+            a +%= 0x60;
+            flags |= FlagC;
+        }
+        if ((flags & FlagH) != 0 or (a & 0x0F) > 0x09) {
+            a +%= 0x06;
+        }
+    } else {
+        // After subtraction
+        if ((flags & FlagC) != 0) {
+            a -%= 0x60;
+        }
+        if ((flags & FlagH) != 0) {
+            a -%= 0x06;
+        }
+    }
+
+    flags &= ~(FlagZ | FlagH);
+    if (a == 0) {
+        flags |= FlagZ;
+    }
+
+    cpu.reg.write(.A, a);
+    cpu.reg.write(.F, flags);
+    assert(cpu.ticks == 4);
+}
+
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#CPL
+fn cpl(cpu: *Cpu) void {
+    const old = cpu.reg.read(.A);
+    const new = ~old;
+    cpu.reg.write(.A, new);
+
+    var flags = cpu.reg.read(.F);
+    flags |= FlagN | FlagH;
+    cpu.reg.write(.F, flags);
+    assert(cpu.ticks == 4);
+}
+
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#SCF
+fn scf(cpu: *Cpu) void {
+    var flags = cpu.reg.read(.F);
+    flags &= ~(FlagN | FlagH);
+    flags |= FlagC;
+    cpu.reg.write(.F, flags);
+    assert(cpu.ticks == 4);
+}
+
+// https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#CCF
+fn ccf(cpu: *Cpu) void {
+    var flags = cpu.reg.read(.F);
+    flags &= ~(FlagN | FlagH);
+    flags ^= FlagC;
+    cpu.reg.write(.F, flags);
+    assert(cpu.ticks == 4);
+}
+
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#JR_n16
 fn jr(cpu: *Cpu) void {
     const offset = cpu.read8(cpu.reg.pc);

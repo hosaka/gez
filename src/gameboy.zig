@@ -33,16 +33,10 @@ pub fn load(self: *Gameboy) void {
 }
 
 pub fn run(self: *Gameboy) void {
-    var boot_rom = mbc.Mbc{ .Boot = mbc.MbcBoot.init() };
-    std.mem.swap(mbc.Mbc, &self.mmu.mbc, &boot_rom);
-
-    // note: boot sequence loading the bootrom
-    while (self.cpu.reg.pc != 0x0100) {
+    while (true) {
         _ = self.cpu.tick();
         _ = self.ppu.tick();
     }
-
-    std.mem.swap(mbc.Mbc, &self.mmu.mbc, &boot_rom);
 
     // setup cpu registers (DMG)
     self.cpu.reg.write(.AF, 0x01B0);
