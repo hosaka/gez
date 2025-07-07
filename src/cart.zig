@@ -4,20 +4,51 @@ const LogoSize = 48;
 const CartHeaderSize = 0x50;
 const CartHeaderOffset = 0x0100;
 
-pub const CartHeader = packed struct {
-    entry: [4]u8,
-    logo: [LogoSize]u8,
-    title: [15]u8,
+pub const CartHeader = extern struct {
+    entry_point: [4]u8, // 0x0100 - 0x0103
+    logo: [48]u8, // 0x0104 - 0x0133
+    title: [15]u8, // 0x0134 - 0x0143
+    cgb_flag: u8, // 0x0143
+    new_licensee_code: [2]u8, // 0x0144 - 0x0145
+    sgb_flag: u8, // 0x0146
+    cart_type: u8, // 0x0147
+    rom_size: u8, // 0x0148
+    ram_size: u8, // 0x0149
+    destination_code: u8, // 0x014A
+    old_licensee_code: u8, // 0x014B
+    mask_rom_version: u8, // 0x014C
+    header_checksum: u8, // 0x014D
+    global_checksum: [2]u8, // 0x014E - 0x014F
 };
 
 pub const Cart = struct {
     rom: []u8,
-    // header: *const CartHeader,
+    header: *const CartHeader,
 
     pub fn init(memory: []u8) !Cart {
         return Cart{
             .rom = memory,
+            .header = @ptrCast(&memory[CartHeaderOffset]),
         };
+    }
+
+    pub fn dump(self: *Cart) void {
+        std.debug.print(
+            \\Cart
+            \\  entry_point: {X}
+            \\  title: {s}
+            \\  cgb_flag: {X}
+            \\  new_licensee_code: {X}
+            \\  sgb_flag: {X}
+            \\  cart_type: {X}
+        , .{
+            self.header.entry_point,
+            self.header.title,
+            self.header.cgb_flag,
+            self.header.new_licensee_code,
+            self.header.sgb_flag,
+            self.header.cart_type,
+        });
     }
 
     fn read_header(memory: []u8) CartHeader {

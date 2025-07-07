@@ -139,9 +139,9 @@ pub const Cpu = struct {
         std.debug.print("PC 0x{X} SP 0x{X}\n", .{ self.reg.pc, self.reg.sp });
         const opcode: u8 = self.read8(self.reg.pc);
         if (opcode == 0xCB) {
-            std.debug.print("    0x{X} {s}\n", .{ opcode, CBInstructionNames[opcode] });
+            std.debug.print("    0x{X:0>4} {s}\n", .{ opcode, CBInstructionNames[opcode] });
         } else {
-            std.debug.print("    0x{X} {s}\n", .{ opcode, InstructionNames[opcode] });
+            std.debug.print("    0x{X:0>4} {s}\n", .{ opcode, InstructionNames[opcode] });
         }
         self.reg.pc +%= 1;
 

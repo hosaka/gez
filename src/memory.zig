@@ -32,7 +32,7 @@ pub const Mmu = struct {
         errdefer allocator.free(block);
 
         // map bootrom
-        block[BANK] = 0x00;
+        block[IO.BANK] = 0x00;
 
         return Mmu{
             .mem = block,
@@ -61,7 +61,7 @@ pub const Mmu = struct {
     pub fn read(self: *Mmu, addr: u16) u8 {
         return switch (addr) {
             0x0000...0x00FF => {
-                if (self.mem[BANK] == 0x0) {
+                if (self.mem[IO.BANK] == 0x0) {
                     return Bootrom[addr];
                 }
                 return self.mbc.read(addr);
@@ -96,8 +96,8 @@ pub const Mmu = struct {
                 }
             },
             // Unmap bootrom
-            BANK => {
-                self.mem[BANK] = 0x1;
+            IO.BANK => {
+                self.mem[IO.BANK] = 0x1;
                 // var cart = mbc.Mbc.init(self.cart);
                 // std.mem.swap(mbc.Mbc, &self.mbc, &cart);
             },
@@ -107,9 +107,6 @@ pub const Mmu = struct {
         }
     }
 };
-
-/// Set to non-zero to disable boot ROM
-const BANK = 0xFF50;
 
 pub const IO = struct {
     /// Joypad
@@ -164,6 +161,8 @@ pub const IO = struct {
     pub const BGP = 0xFF47;
     pub const OBP0 = 0xFF48;
     pub const OBP1 = 0xFF49;
+    /// Set to non-zero to disable boot ROM
+    pub const BANK = 0xFF50;
     pub const WY = 0xFF4A;
     pub const WX = 0xFF4B;
     pub const KEY1 = 0xFF4D;
