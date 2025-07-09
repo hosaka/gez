@@ -1,6 +1,10 @@
 const std = @import("std");
 const rl = @import("raylib");
+const cl = @import("zclay");
+
 const gb = @import("./gameboy.zig");
+const ui = @import("./ui/layout.zig");
+const render = @import("./render/raylig_clay.zig");
 
 var gameboy: gb.Gameboy = undefined;
 
@@ -47,16 +51,57 @@ pub fn main() anyerror!void {
     const screenWidth = 800;
     const screenHeight = 450;
 
+    // init clay
+    const min_memory_size: u32 = cl.minMemorySize();
+    const memory = try allocator.alloc(u8, min_memory_size);
+    defer allocator.free(memory);
+    const arena: cl.Arena = cl.createArenaWithCapacityAndMemory(memory);
+    _ = cl.initialize(arena, .{ .w = screenWidth, .h = screenHeight }, .{});
+    cl.setMeasureTextFunction(void, {}, render.measureText);
+
+    // init raylib
+    rl.setConfigFlags(.{ .msaa_4x_hint = true, .window_resizable = true });
     rl.initWindow(screenWidth, screenHeight, "gez");
     defer rl.closeWindow();
+    rl.setTargetFPS(120);
 
-    rl.setTargetFPS(60);
+    try loadFont(@embedFile("resources/RobotoMono-Regular.ttf"), 0, 24);
 
     while (!rl.windowShouldClose()) {
+        if (rl.isKeyPressed(.d)) {
+            cl.setDebugModeEnabled(!cl.isDebugModeEnabled());
+        }
+
+        const mouse_pos = rl.getMousePosition();
+        cl.setPointerState(.{
+            .x = mouse_pos.x,
+            .y = mouse_pos.y,
+        }, rl.isMouseButtonDown(.left));
+
+        const scroll_delta = rl.getMouseWheelMoveV().multiply(.{ .x = 6, .y = 6 });
+        cl.updateScrollContainers(
+            false,
+            .{ .x = scroll_delta.x, .y = scroll_delta.y },
+            rl.getFrameTime(),
+        );
+
+        cl.setLayoutDimensions(.{
+            .w = @floatFromInt(rl.getScreenWidth()),
+            .h = @floatFromInt(rl.getScreenHeight()),
+        });
+
+        // const delta_time = rl.getFrameTime();
+
+        const layout = ui.createLayout();
+
+        // draw
         rl.beginDrawing();
         defer rl.endDrawing();
-
-        rl.clearBackground(rl.Color.white);
-        rl.drawText("Hello World", 190, 200, 30, rl.Color.light_gray);
+        try render.clayRaylibRender(layout, allocator);
     }
+}
+
+fn loadFont(file_data: ?[]const u8, font_id: u16, font_size: i32) !void {
+    render.raylib_fonts[font_id] = try rl.loadFontFromMemory(".ttf", file_data, font_size * 2, null);
+    rl.setTextureFilter(render.raylib_fonts[font_id].?.texture, .bilinear);
 }
