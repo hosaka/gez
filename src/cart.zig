@@ -34,13 +34,13 @@ pub const Cart = struct {
 
     pub fn dump(self: *Cart) void {
         std.debug.print(
-            \\Cart
             \\  entry_point: {X}
             \\  title: {s}
             \\  cgb_flag: {X}
             \\  new_licensee_code: {X}
             \\  sgb_flag: {X}
             \\  cart_type: {X}
+            \\
         , .{
             self.header.entry_point,
             self.header.title,
@@ -49,13 +49,6 @@ pub const Cart = struct {
             self.header.sgb_flag,
             self.header.cart_type,
         });
-    }
-
-    fn read_header(memory: []u8) CartHeader {
-        var header: CartHeader = undefined;
-        const bytes = std.mem.asBytes(&header);
-        std.mem.copyForwards(u8, bytes, memory[CartHeaderOffset .. CartHeaderOffset + CartHeaderSize]);
-        return header;
     }
 };
 

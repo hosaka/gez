@@ -87,13 +87,13 @@ pub const Mmu = struct {
             },
             // VRAM
             0x8000...0x9FFF => {
-                const mode: u2 = @truncate(self.mem[IO.STAT]);
-                switch (mode) {
-                    0, 1, 2 => {
-                        self.mem[addr] = value;
-                    },
-                    3 => {},
-                }
+                // const mode: u2 = @truncate(self.mem[IO.STAT]);
+                // switch (mode) {
+                //     0, 1, 2 => {
+                //     },
+                //     3 => {},
+                // }
+                self.mem[addr] = value;
             },
             // Unmap bootrom
             IO.BANK => {

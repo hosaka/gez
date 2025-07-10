@@ -167,7 +167,9 @@ fn adhl(comptime reg: Reg) Instruction {
 fn ldaX(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
-            cpu.reg.write(.A, cpu.read8(cpu.reg.read(reg)));
+            const addr: u16 = cpu.reg.read(reg);
+            const value: u8 = cpu.read8(addr);
+            cpu.reg.write(.A, value);
             assert(cpu.ticks == 8);
         }
     }.exec;
@@ -289,8 +291,7 @@ fn jr(cpu: *Cpu) void {
     const offset = cpu.read8(cpu.reg.pc);
     cpu.reg.pc +%= 1;
     cpu.cycle();
-    const offset_signed: i8 = @bitCast(offset);
-    cpu.reg.pc = @intCast(@as(i16, @intCast(cpu.reg.pc)) + @as(i16, @intCast(offset_signed)));
+    cpu.reg.pc = apply_offset(cpu.reg.pc, offset);
     assert(cpu.ticks == 12);
 }
 
@@ -309,21 +310,20 @@ fn rra(cpu: *Cpu) void {
     assert(cpu.ticks == 4);
 }
 
-fn is_flag(cpu: *Cpu, comptime flag: u8, comptime invert: bool) bool {
-    const val = (cpu.reg.read(.F) & flag) != 0;
-    return if (invert) !val else val;
+fn is_flag(cpu: *Cpu, comptime flag: u8, comptime when_set: bool) bool {
+    const flag_set = (cpu.reg.read(.F) & flag) != 0;
+    return if (when_set) flag_set else !flag_set;
 }
 
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#JR_cc,n16
-fn jr_cc(comptime flag: u8, comptime invert: bool) Instruction {
+fn jr_cc(comptime flag: u8, comptime when_set: bool) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
             const offset = cpu.read8(cpu.reg.pc);
             cpu.reg.pc +%= 1;
-            if (is_flag(cpu, flag, invert)) {
+            if (is_flag(cpu, flag, when_set)) {
                 cpu.cycle();
-                const offset_signed: i8 = @bitCast(offset);
-                cpu.reg.pc = @intCast(@as(i16, @intCast(cpu.reg.pc)) + @as(i16, @intCast(offset_signed)));
+                cpu.reg.pc = apply_offset(cpu.reg.pc, offset);
                 assert(cpu.ticks == 12);
             } else {
                 assert(cpu.ticks == 8);
@@ -332,15 +332,16 @@ fn jr_cc(comptime flag: u8, comptime invert: bool) Instruction {
     }.exec;
 }
 
-const jrnz = jr_cc(FlagZ, false);
-const jrnc = jr_cc(FlagC, false);
 const jrz = jr_cc(FlagZ, true);
+const jrnz = jr_cc(FlagZ, false);
 const jrc = jr_cc(FlagC, true);
+const jrnc = jr_cc(FlagC, false);
 
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#LD__HLI_,A
 fn ldhlia(cpu: *Cpu) void {
     const hl = cpu.reg.read(.HL);
-    cpu.write8(hl, @truncate(cpu.reg.read(.A)));
+    const a = cpu.reg.read(.A);
+    cpu.write8(hl, @truncate(a));
     cpu.reg.write(.HL, hl +% 1);
     assert(cpu.ticks == 8);
 }
@@ -565,8 +566,7 @@ fn suba(cpu: *Cpu, val: u8) void {
     const new = @as(u8, @truncate(result));
     cpu.reg.write(.A, new);
 
-    var flags = cpu.reg.read(.F);
-    flags = FlagN;
+    var flags: u8 = FlagN;
     if (new == 0) {
         flags |= FlagZ;
     }
@@ -608,14 +608,14 @@ fn subhl(cpu: *Cpu) void {
 
 fn sbca(cpu: *Cpu, val: u8) void {
     const old = cpu.reg.read(.A);
-    var flags = cpu.reg.read(.F);
+    const old_flags = cpu.reg.read(.F);
 
-    const carry = @intFromBool((flags & FlagC) != 0);
+    const carry = @intFromBool((old_flags & FlagC) != 0);
     const result = old - @as(u16, val) - @as(u16, carry);
     const new = @as(u8, @truncate(result));
     cpu.reg.write(.A, new);
 
-    flags = FlagN;
+    var flags: u8 = FlagN;
     if (new == 0) {
         flags |= FlagZ;
     }
@@ -739,11 +739,10 @@ fn orhl(cpu: *Cpu) void {
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#CP_A,n8
 fn cpa(cpu: *Cpu, val: u8) void {
     const old = cpu.reg.read(.A);
-    var flags = cpu.reg.read(.F);
     const result = old - @as(u16, val);
     const new = @as(u8, @truncate(result));
 
-    flags = FlagN;
+    var flags: u8 = FlagN;
     if (new == 0) {
         flags |= FlagZ;
     }
@@ -776,11 +775,11 @@ fn cphl(cpu: *Cpu) void {
 }
 
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#RET_cc
-fn ret_cc(comptime flag: u8, comptime invert: bool) Instruction {
+fn ret_cc(comptime flag: u8, comptime when_set: bool) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
             cpu.cycle();
-            if (is_flag(cpu, flag, invert)) {
+            if (is_flag(cpu, flag, when_set)) {
                 const address = cpu.read16(cpu.reg.sp);
                 cpu.reg.sp +%= 2;
                 cpu.reg.pc = address;
@@ -792,18 +791,18 @@ fn ret_cc(comptime flag: u8, comptime invert: bool) Instruction {
     }.exec;
 }
 
-const retnz = ret_cc(FlagZ, false);
-const retnc = ret_cc(FlagC, false);
 const retz = ret_cc(FlagZ, true);
+const retnz = ret_cc(FlagZ, false);
 const retc = ret_cc(FlagC, true);
+const retnc = ret_cc(FlagC, false);
 
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#JP_cc,n16
-fn jp_cc(comptime flag: u8, comptime invert: bool) Instruction {
+fn jp_cc(comptime flag: u8, comptime when_set: bool) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
             const address = cpu.read16(cpu.reg.pc);
             cpu.reg.pc +%= 2;
-            if (is_flag(cpu, flag, invert)) {
+            if (is_flag(cpu, flag, when_set)) {
                 cpu.cycle();
                 cpu.reg.pc = address;
                 assert(cpu.ticks == 16);
@@ -814,10 +813,10 @@ fn jp_cc(comptime flag: u8, comptime invert: bool) Instruction {
     }.exec;
 }
 
-const jpnz = jp_cc(FlagZ, false);
-const jpnc = jp_cc(FlagC, false);
 const jpz = jp_cc(FlagZ, true);
+const jpnz = jp_cc(FlagZ, false);
 const jpc = jp_cc(FlagC, true);
+const jpnc = jp_cc(FlagC, false);
 
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#JP_n16
 fn jpa16(cpu: *Cpu) void {
@@ -828,12 +827,12 @@ fn jpa16(cpu: *Cpu) void {
 }
 
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#CALL_cc,n16
-fn call_cc(comptime flag: u8, comptime invert: bool) Instruction {
+fn call_cc(comptime flag: u8, comptime when_set: bool) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
             const address = cpu.read16(cpu.reg.pc);
             cpu.reg.pc +%= 2;
-            if (is_flag(cpu, flag, invert)) {
+            if (is_flag(cpu, flag, when_set)) {
                 cpu.cycle();
                 cpu.reg.sp -%= 2;
                 cpu.write16(cpu.reg.sp, cpu.reg.pc);
@@ -846,10 +845,10 @@ fn call_cc(comptime flag: u8, comptime invert: bool) Instruction {
     }.exec;
 }
 
-const callnz = call_cc(FlagZ, false);
-const callnc = call_cc(FlagC, false);
 const callz = call_cc(FlagZ, true);
+const callnz = call_cc(FlagZ, false);
 const callc = call_cc(FlagC, true);
+const callnc = call_cc(FlagC, false);
 
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#CALL_n16
 fn call(cpu: *Cpu) void {
@@ -1407,6 +1406,10 @@ fn notyet(cpu: *Cpu) void {
         \\ Unimplemented opcode: [{x}]
     , .{opcode});
     cpu.dump();
+}
+
+fn apply_offset(addr: u16, offset: u8) u16 {
+    return @intCast(@as(i16, @intCast(addr)) + @as(i16, @intCast(@as(i8, @bitCast(offset)))));
 }
 
 // https://gbdev.io/gb-opcodes/optables/

@@ -35,10 +35,13 @@ pub fn load(self: *Gameboy) void {
 pub fn run(self: *Gameboy) void {
     self.cart.dump();
 
-    // while (true) {
-    //     _ = self.cpu.tick();
-    //     _ = self.ppu.tick();
-    // }
+    // pretend that we've ran enough frames so the bootrom can continue past 0x068
+    self.mmu.mem[IO.LY] = 0x90;
+
+    while (true) {
+        _ = self.cpu.tick();
+        _ = self.ppu.tick();
+    }
 
     // state of the registers if not using bootrom
 
