@@ -14,7 +14,7 @@ fn sidebarItemComponent(index: u32, text: []const u8) void {
 }
 
 // the root of our layout tree
-pub fn createLayout() []cl.RenderCommand {
+pub fn createLayout(ppu: *anyopaque) []cl.RenderCommand {
     cl.beginLayout();
     cl.UI()(.{
         .id = .ID("RootContainer"),
@@ -39,10 +39,18 @@ pub fn createLayout() []cl.RenderCommand {
 
         cl.UI()(.{
             .id = .ID("MainContainer"),
-            .layout = .{ .sizing = .grow },
-            .background_color = colors.WHITE,
+            .layout = .{ .sizing = .grow, .child_alignment = .center },
+            .background_color = colors.GRAY,
         })({
-            // child elements
+            cl.UI()(.{
+                .id = .ID("GameboyViewport"),
+                .layout = .{ .sizing = .{ .w = .fixed(160), .h = .fixed(144) } },
+                .background_color = colors.WHITE,
+                .custom = .{ .custom_data = ppu },
+                .user_data = null,
+            })({
+                //
+            });
         });
     });
     return cl.endLayout();

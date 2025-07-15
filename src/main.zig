@@ -4,7 +4,7 @@ const cl = @import("zclay");
 
 const gb = @import("./gameboy.zig");
 const ui = @import("./ui/layout.zig");
-const render = @import("./render/raylig_clay.zig");
+const render = @import("./render/raylib_clay.zig");
 
 var gameboy: gb.Gameboy = undefined;
 
@@ -91,8 +91,9 @@ pub fn main() anyerror!void {
         });
 
         // const delta_time = rl.getFrameTime();
+        // gameboy.tick();
 
-        const layout = ui.createLayout();
+        const layout = ui.createLayout(&gameboy.ppu);
 
         // draw
         rl.beginDrawing();
