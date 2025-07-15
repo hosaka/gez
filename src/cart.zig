@@ -25,10 +25,11 @@ pub const Cart = struct {
     rom: []u8,
     header: *const CartHeader,
 
-    pub fn init(memory: []u8) !Cart {
+    pub fn init(rom: []u8) !Cart {
+        std.debug.print("Cart size {} bytes\n", .{rom.len});
         return Cart{
-            .rom = memory,
-            .header = @ptrCast(&memory[CartHeaderOffset]),
+            .rom = rom,
+            .header = @ptrCast(&rom[CartHeaderOffset]),
         };
     }
 

@@ -116,73 +116,72 @@ test "Registers read/write" {
 
 test "ALU" {}
 
-pub const Cpu = struct {
-    // general purpose registers
-    reg: Registers,
-    mmu: *Mmu,
-    ticks: usize,
-    ticker: usize,
+pub const Cpu = @This();
 
-    pub fn init(mmu: *Mmu) !Cpu {
-        return Cpu{
-            .reg = Registers.init(),
-            .mmu = mmu,
-            .ticks = 0,
-            .ticker = 0,
-        };
+reg: Registers,
+mmu: *Mmu,
+ticks: usize,
+ticker: usize,
+
+pub fn init(mmu: *Mmu) !Cpu {
+    return Cpu{
+        .reg = Registers.init(),
+        .mmu = mmu,
+        .ticks = 0,
+        .ticker = 0,
+    };
+}
+
+pub fn tick(self: *Cpu) usize {
+    // todo: check interrupts
+
+    // fetch
+    const opcode: u8 = self.read8(self.reg.pc);
+    if (opcode == 0xCB) {
+        const cb_opcode: u8 = self.mmu.read(self.reg.pc + 1);
+        std.debug.print("PC 0x{X:0>4} 0x{X:0>2} {s}\n", .{ self.reg.pc, opcode, CBInstructionNames[cb_opcode] });
+    } else {
+        std.debug.print("PC 0x{X:0>4} 0x{X:0>2} {s}\n", .{ self.reg.pc, opcode, InstructionNames[opcode] });
     }
+    self.reg.pc +%= 1;
 
-    pub fn tick(self: *Cpu) usize {
-        // todo: check interrupts
+    // decode
+    const instruction: Instruction = Instructions[opcode];
 
-        // fetch
-        const opcode: u8 = self.read8(self.reg.pc);
-        if (opcode == 0xCB) {
-            const cb_opcode: u8 = self.mmu.read(self.reg.pc + 1);
-            std.debug.print("PC 0x{X:0>4} 0x{X:0>2} {s}\n", .{ self.reg.pc, opcode, CBInstructionNames[cb_opcode] });
-        } else {
-            std.debug.print("PC 0x{X:0>4} 0x{X:0>2} {s}\n", .{ self.reg.pc, opcode, InstructionNames[opcode] });
-        }
-        self.reg.pc +%= 1;
+    // execute
+    instruction(self);
 
-        // decode
-        const instruction: Instruction = Instructions[opcode];
+    const t = self.ticks;
+    self.ticker += t;
+    self.ticks = 0;
+    return t;
+}
 
-        // execute
-        instruction(self);
+pub fn read8(self: *Cpu, address: u16) u8 {
+    self.ticks += 4;
+    return self.mmu.read(address);
+}
 
-        const t = self.ticks;
-        self.ticker += t;
-        self.ticks = 0;
-        return t;
-    }
+pub fn write8(self: *Cpu, address: u16, value: u8) void {
+    self.ticks += 4;
+    self.mmu.write(address, value);
+}
 
-    pub fn read8(self: *Cpu, address: u16) u8 {
-        self.ticks += 4;
-        return self.mmu.read(address);
-    }
+pub fn read16(self: *Cpu, address: u16) u16 {
+    return @intCast(@as(u16, self.read8(address)) | @as(u16, self.read8(address + 1)) << 8);
+}
 
-    pub fn write8(self: *Cpu, address: u16, value: u8) void {
-        self.ticks += 4;
-        self.mmu.write(address, value);
-    }
+pub fn write16(self: *Cpu, address: u16, value: u16) void {
+    self.write8(address, @truncate(value));
+    self.write8(address + 1, @intCast(value >> 8));
+}
 
-    pub fn read16(self: *Cpu, address: u16) u16 {
-        return @intCast(@as(u16, self.read8(address)) | @as(u16, self.read8(address + 1)) << 8);
-    }
+pub fn cycle(self: *Cpu) void {
+    self.ticks += 4;
+}
 
-    pub fn write16(self: *Cpu, address: u16, value: u16) void {
-        self.write8(address, @truncate(value));
-        self.write8(address + 1, @intCast(value >> 8));
-    }
-
-    pub fn cycle(self: *Cpu) void {
-        self.ticks += 4;
-    }
-
-    pub fn dump(self: *Cpu) void {
-        std.debug.print(
-            \\ SP {x}
-        , .{self.reg.sp});
-    }
-};
+pub fn dump(self: *Cpu) void {
+    std.debug.print(
+        \\ SP {x}
+    , .{self.reg.sp});
+}

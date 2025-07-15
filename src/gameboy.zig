@@ -1,22 +1,20 @@
 const std = @import("std");
 
-const Cpu = @import("./cpu.zig").Cpu;
-const Ppu = @import("./ppu.zig").Ppu;
-const Mmu = @import("./memory.zig").Mmu;
-const IO = @import("./memory.zig").IO;
 const Cart = @import("./cart.zig").Cart;
-const mbc = @import("./mbc.zig");
+const Cpu = @import("./cpu.zig").Cpu;
+const IO = @import("./memory.zig").IO;
+const Mmu = @import("./memory.zig").Mmu;
+const Ppu = @import("./ppu.zig").Ppu;
 
 pub const Gameboy = @This();
 
+cart: Cart,
 mmu: Mmu,
 cpu: Cpu,
 ppu: Ppu,
 // apu: apu.Apu,
-cart: Cart,
 
 pub fn init(self: *Gameboy, allocator: std.mem.Allocator, rom: []u8) !void {
-    std.debug.print("Gameboy ROM size {} bytes\n", .{rom.len});
     self.cart = try Cart.init(rom);
     self.mmu = try Mmu.init(allocator, &self.cart);
     self.cpu = try Cpu.init(&self.mmu);
@@ -35,12 +33,16 @@ pub fn load(self: *Gameboy) void {
 pub fn run(self: *Gameboy) void {
     self.cart.dump();
 
+    // todo: this should be done by the PPU
     // pretend that we've ran enough frames so the bootrom can continue past 0x068
-    self.mmu.mem[IO.LY] = 0x90;
+    // self.mmu.mem[IO.LY] = 0x90;
 
     while (true) {
-        _ = self.cpu.tick();
-        _ = self.ppu.tick();
+        self.tick();
+        // if (self.cpu.reg.pc == 0x0100) {
+        //     std.debug.print("CPU PC: {x}\n", .{self.cpu.reg.pc});
+        //     break;
+        // }
     }
 
     // state of the registers if not using bootrom
@@ -96,4 +98,8 @@ pub fn run(self: *Gameboy) void {
     // self.mmu.mem[IO.WY] = 0x00;
     // self.mmu.mem[IO.WX] = 0x00;
     // self.mmu.mem[IO.IE] = 0x00;
+
+pub fn tick(self: *Gameboy) void {
+    const cpu_ticks = self.cpu.tick();
+    self.ppu.tick(cpu_ticks);
 }
