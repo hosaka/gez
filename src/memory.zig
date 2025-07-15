@@ -31,6 +31,9 @@ pub const Mmu = struct {
         std.debug.print("Allocated {} bytes to MMU\n", .{block.len});
         errdefer allocator.free(block);
 
+        // memset to zero
+        @memset(block, 0);
+
         // map bootrom
         block[IO.BANK] = 0x00;
 
