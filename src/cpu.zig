@@ -3,12 +3,11 @@ const testing = std.testing;
 const assert = std.debug.assert;
 
 const Mmu = @import("./memory.zig").Mmu;
+const IO = @import("./memory.zig").IO;
 const Instruction = @import("./instructions.zig").Instruction;
 const InstructionNames = @import("./instructions.zig").InstructionNames;
 const CBInstructionNames = @import("./instructions.zig").CBInstructionNames;
 const Instructions = @import("./instructions.zig").Instructions;
-
-const clock_speed = 4194304; // 4.194304Mhz
 
 pub const Reg = enum(u8) { AF, DE, BC, HL, SP, PC, A, F, B, C, D, E, H, L };
 
@@ -137,12 +136,12 @@ pub fn tick(self: *Cpu) usize {
 
     // fetch
     const opcode: u8 = self.read8(self.reg.pc);
-    if (opcode == 0xCB) {
-        const cb_opcode: u8 = self.mmu.read(self.reg.pc + 1);
-        std.debug.print("PC 0x{X:0>4} 0x{X:0>2} {s}\n", .{ self.reg.pc, opcode, CBInstructionNames[cb_opcode] });
-    } else {
-        std.debug.print("PC 0x{X:0>4} 0x{X:0>2} {s}\n", .{ self.reg.pc, opcode, InstructionNames[opcode] });
-    }
+    // if (opcode == 0xCB) {
+    //     const cb_opcode: u8 = self.mmu.read(self.reg.pc + 1);
+    //     std.debug.print("PC 0x{X:0>4} 0x{X:0>2} {s}\n", .{ self.reg.pc, opcode, CBInstructionNames[cb_opcode] });
+    // } else {
+    //     std.debug.print("PC 0x{X:0>4} 0x{X:0>2} {s}\n", .{ self.reg.pc, opcode, InstructionNames[opcode] });
+    // }
     self.reg.pc +%= 1;
 
     // decode

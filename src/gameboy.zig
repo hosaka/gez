@@ -6,6 +6,16 @@ const IO = @import("./memory.zig").IO;
 const Mmu = @import("./memory.zig").Mmu;
 const Ppu = @import("./ppu.zig").Ppu;
 
+const MasterClock = 4_194_304; // Hz
+
+pub fn getScreenWidth() comptime_int {
+    return Ppu.ScreenWidth;
+}
+
+pub fn getScreenHeight() comptime_int {
+    return Ppu.ScreenHeight;
+}
+
 pub const Gameboy = @This();
 
 cart: Cart,
@@ -39,7 +49,24 @@ pub fn run(self: *Gameboy) void {
         //     std.debug.print("CPU PC: {x}\n", .{self.cpu.reg.pc});
         // }
     }
-pub fn tick(self: *Gameboy) void {
-    const cpu_ticks = self.cpu.tick();
-    self.ppu.tick(cpu_ticks);
+}
+
+pub fn tick(self: *Gameboy, delta_sec: f32) void {
+    const ticks_to_run = @as(usize, @intFromFloat(delta_sec * MasterClock));
+    var ticks_ran: usize = 0;
+
+    while (ticks_ran < ticks_to_run) {
+        const cpu_ticks = self.cpu.tick();
+        self.ppu.tick(cpu_ticks);
+        ticks_ran += cpu_ticks;
+    }
+}
+
+pub fn tickOneFrame(self: *Gameboy) void {
+    var ticks_ran: usize = 0;
+    while (ticks_ran < Ppu.TicksPerFrame) {
+        const cpu_ticks = self.cpu.tick();
+        self.ppu.tick(cpu_ticks);
+        ticks_ran += cpu_ticks;
+    }
 }

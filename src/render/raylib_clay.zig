@@ -3,7 +3,14 @@ const cl = @import("zclay");
 const rl = @import("raylib");
 const Ppu = @import("../ppu.zig").Ppu;
 
-pub var raylib_fonts: [10]?rl.Font = .{null} ** 10;
+// pub const Renderer = @This();
+// raylib_fonts: [2]?rl.Font = .{null} ** 2,
+// screen_texture: ?rl.Texture2D = undefined,
+
+pub var raylib_fonts: [2]?rl.Font = .{null} ** 2;
+
+// note: we can also try using RenderTexture2D and BeginTextureMode/EndTextureMode
+pub var screen_texture: ?rl.Texture2D = undefined;
 
 pub fn clayColorToRaylibColor(color: cl.Color) rl.Color {
     return rl.Color{
@@ -15,8 +22,8 @@ pub fn clayColorToRaylibColor(color: cl.Color) rl.Color {
 }
 
 pub fn clayRaylibRender(render_commands: []cl.RenderCommand, allocator: std.mem.Allocator) !void {
-    for (0..render_commands.len) |i| {
-        const render_command = render_commands[i];
+    for (0..render_commands.len) |command_idx| {
+        const render_command = render_commands[command_idx];
         const bounding_box = render_command.bounding_box;
         switch (render_command.command_type) {
             .none => {},
@@ -181,12 +188,31 @@ pub fn clayRaylibRender(render_commands: []cl.RenderCommand, allocator: std.mem.
                 if (custom_data == null) {
                     continue;
                 }
-                // const ppu: *Ppu = @ptrCast(@alignCast(custom_data));
-                // todo: get ppu framebuffer and draw it, or stay true to pixel FIFO
-                // rl.updateTexture(texture: Texture2D, pixels: *const anyopaque)
-                // rl.drawTexture(texture: Texture2D, posX: i32, posY: i32, tint: Color)
-                // rl.drawTextureEx(texture: Texture2D, position: Vector2, rotation: f32, scale: f32, tint: Color)
-                // rl.drawTexturePro(texture: Texture2D, source: Rectangle, dest: Rectangle, origin: Vector2, rotation: f32, tint: Color)
+
+                const texture: rl.Texture2D = screen_texture orelse continue;
+
+                const ppu: *Ppu = @ptrCast(@alignCast(custom_data));
+                if (ppu.isEnabled()) {
+                    // checkerboard
+                    // const width: comptime_int = Ppu.ScreenWidth;
+                    // const height: comptime_int = Ppu.ScreenHeight;
+                    // var pixels: [width * height]u32 = undefined;
+                    // for (&pixels, 0..) |*px, pixel_idx| {
+                    //     const x = pixel_idx % width;
+                    //     const y = pixel_idx / width;
+                    //     const is_dark = ((x / 8) + (y / 8)) % 2 == 0;
+                    //     px.* = if (is_dark) 0xFF202020 else 0xFFFFFFFF; // dark gray / white
+                    // }
+                    //
+                    rl.updateTexture(texture, &ppu.framebuffer);
+                }
+
+                rl.drawTexture(
+                    texture,
+                    @intFromFloat(bounding_box.x),
+                    @intFromFloat(bounding_box.y),
+                    rl.Color.white,
+                );
             },
         }
     }
