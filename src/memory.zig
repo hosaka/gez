@@ -111,6 +111,14 @@ pub const Mmu = struct {
     }
 };
 
+pub const IRQ = struct {
+    pub const JOYPAD = 1 << 4;
+    pub const SERIAL = 1 << 3;
+    pub const TIMER = 1 << 2;
+    pub const LCD = 1 << 1;
+    pub const VBLANK = 1 << 0;
+};
+
 pub const IO = struct {
     /// Joypad
     pub const P1 = 0xFF00;

@@ -2,12 +2,21 @@ const std = @import("std");
 
 const Mmu = @import("./memory.zig").Mmu;
 const IO = @import("./memory.zig").IO;
+const IRQ = @import("./memory.zig").IRQ;
 
 const PixelsPerByte = 4;
 const PixelFifoSize = 0xF;
 
-const DotsPerOAM = 80;
-const DotsPerScanline = 456;
+const TicksPerOAM = 80;
+const TicksPerScanline = 456;
+
+const TicksPerDrawMin = 172;
+const TicksPerDrawMax = 289;
+const TicksPerHblankMin = 87;
+const TicksPerHblankMax = 204;
+const TicksPerVblank = 4560;
+
+const ScreenScanlines = ScreenHeight + 10;
 
 /// LCD Control Register
 const LCDC = struct {
@@ -64,14 +73,13 @@ pub const Ppu = @This();
 
 pub const ScreenWidth: u8 = 160;
 pub const ScreenHeight: u8 = 144;
-pub const ScreenScanlines = ScreenHeight + 10;
 pub const TicksPerFrame = 70224;
 
 mmu: *Mmu,
 ticks: usize, // aka dots
 bg_fifo: [PixelFifoSize]Pixel,
 sprite_fifo: [PixelFifoSize]Pixel,
-framebuffer: [ScreenWidth][ScreenHeight]u32,
+framebuffer: [ScreenHeight][ScreenWidth]u32,
 
 pub fn init(mmu: *Mmu) !Ppu {
     const pixel = comptime Pixel{
@@ -84,7 +92,7 @@ pub fn init(mmu: *Mmu) !Ppu {
         .ticks = 0,
         .bg_fifo = [_]Pixel{pixel} ** PixelFifoSize,
         .sprite_fifo = [_]Pixel{pixel} ** PixelFifoSize,
-        .framebuffer = [_][ScreenHeight]u32{[_]u32{0} ** ScreenHeight} ** ScreenWidth,
+        .framebuffer = [_][ScreenWidth]u32{[_]u32{0} ** ScreenWidth} ** ScreenHeight,
     };
 }
 
@@ -109,7 +117,9 @@ pub fn tick(self: *Ppu, cpu_ticks: usize) void {
     // lyc interrupt
     if (ly == self.mmu.read(IO.LYC)) {
         status |= STAT.LYC_LY_EQUAL;
-        if (status & STAT.LYC_IRQ != 0) {}
+        if (status & STAT.LYC_IRQ != 0) {
+            self.mmu.write(IO.IF, self.mmu.read(IO.IF) | IRQ.LCD);
+        }
     }
 
     switch (mode) {
@@ -117,7 +127,9 @@ pub fn tick(self: *Ppu, cpu_ticks: usize) void {
             if (self.ticks >= 80) {
                 self.ticks -= 80;
 
-                if (status & STAT.OAM_IRQ != 0) {}
+                if (status & STAT.OAM_IRQ != 0) {
+                    self.mmu.write(IO.IF, self.mmu.read(IO.IF) | IRQ.LCD);
+                }
                 status |= MODE.DRAW;
             } else {
                 status |= MODE.OAM;
@@ -127,7 +139,9 @@ pub fn tick(self: *Ppu, cpu_ticks: usize) void {
             if (self.ticks >= 172) {
                 self.ticks -= 172;
 
-                if (status & STAT.HBLANK_IRQ != 0) {}
+                if (status & STAT.HBLANK_IRQ != 0) {
+                    self.mmu.write(IO.IF, self.mmu.read(IO.IF) | IRQ.LCD);
+                }
                 status |= MODE.HBLANK;
 
                 if (ly < 144) {
@@ -141,12 +155,15 @@ pub fn tick(self: *Ppu, cpu_ticks: usize) void {
             // todo: technically hblank is entered when LX == 160 no?
             if (self.ticks >= 204) {
                 self.ticks -= 204;
-                if (status & STAT.VBLANK_IRQ != 0) {}
 
                 ly += 1;
 
                 if (ly == 144) {
                     status |= MODE.VBLANK;
+                    if (status & STAT.VBLANK_IRQ != 0) {
+                        self.mmu.write(IO.IF, self.mmu.read(IO.IF) | IRQ.LCD);
+                    }
+                    self.mmu.write(IO.IF, self.mmu.read(IO.IF) | IRQ.VBLANK);
                 } else {
                     status |= MODE.OAM;
                 }
@@ -179,53 +196,46 @@ pub fn tick(self: *Ppu, cpu_ticks: usize) void {
 fn draw_scanline(self: *Ppu, ly: u16) void {
     const lcdc = self.mmu.read(IO.LCDC);
 
-    // debug pattern
-    // const color: u32 = if ((ly / 8) % 2 == 0) 0xFF00FF00 else 0xFF003300;
-    // for (0..ScreenWidth) |x| {
-    //     self.framebuffer[x][ly] = color;
-    // }
-
     // background tiles
     if (lcdc & LCDC.BG_WINDOW_ENABLE != 0) {
         const scroll_x = self.mmu.read(IO.SCX);
-        // const scroll_y = self.mmu.read(IO.SCY);
+        const scroll_y = self.mmu.read(IO.SCY);
 
-        // const use_signed_index = (lcdc & LCDC.BG_WINDOW_TILES) == 0;
-        // const tile_data_base: u16 = if (use_signed_index) VRAM.TILE_BLOCK_1 else VRAM.TILE_BLOCK_0;
-        // const tile_map_base: u16 = if (lcdc & LCDC.BG_TILE_MAP != 0) VRAM.TILE_MAP_1 else VRAM.TILE_MAP_0;
+        const use_signed_index = (lcdc & LCDC.BG_WINDOW_TILES) == 0;
+        const tile_data_base: u16 = if (use_signed_index) VRAM.TILE_BLOCK_1 else VRAM.TILE_BLOCK_0;
+        const tile_map_base: u16 = if (lcdc & LCDC.BG_TILE_MAP != 0) VRAM.TILE_MAP_1 else VRAM.TILE_MAP_0;
 
-        // const y = scroll_y + @as(u8, @intCast(ly)); // vertical position on screen
-        // const tile_y: u16 = y / 8;
+        const y = scroll_y +% @as(u8, @intCast(ly)); // vertical position on screen (with wrapping)
+        const tile_y: u16 = (y / 8) % 32; // Wrap at 32 tiles
 
         for (0..ScreenWidth) |screen_x| {
-            const x = @as(u8, @intCast(screen_x)) + scroll_x; // horizontal position on screen
-            // const tile_x = x / 8;
-            // const tile_map_index = tile_map_base + tile_y * 32 + tile_x;
+            const x = @as(u8, @intCast(screen_x)) +% scroll_x; // horizontal position on screen (with wrapping)
+            const tile_x = (x / 8) % 32; // Wrap at 32 tiles
+            const tile_map_index = tile_map_base + tile_y * 32 + tile_x;
 
-            // var tile_id: u8 = self.mmu.read(tile_map_index);
-            // if (use_signed_index) {
-            //     // tile_id += 0x100;
-            //     tile_id = @as(u8, @bitCast(@as(i8, @bitCast(tile_id))));
-            // }
+            var tile_id: u8 = self.mmu.read(tile_map_index);
+            if (use_signed_index) {
+                const signed_id: i8 = @bitCast(tile_id);
+                tile_id = @as(u8, @intCast(@as(i16, signed_id) + 128));
+            }
 
-            // const tile_address: u16 = tile_data_base + tile_id * 16 + y % 8 * 2;
-            // const low_byte = self.mmu.read(tile_address);
-            // const high_byte = self.mmu.read(tile_address + 1);
+            const tile_address: u16 = tile_data_base + @as(u16, tile_id) * 16 + (y % 8) * 2;
+            const low_byte = self.mmu.read(tile_address);
+            const high_byte = self.mmu.read(tile_address + 1);
 
-            // const pixel_index: u3 = @intCast(7 - (x % 8)); // MSB first
-            // const lo_bit: u1 = @intCast((low_byte >> pixel_index) & 1);
-            // const hi_bit: u1 = @intCast((high_byte >> pixel_index) & 1);
-            // const palette: u2 = (hi_bit << 1) | lo_bit;
+            const pixel_index: u3 = @intCast(7 - (x % 8)); // MSB first
+            const lo_bit: u8 = (low_byte >> pixel_index) & 1;
+            const hi_bit: u8 = (high_byte >> pixel_index) & 1;
+            const palette: u2 = @truncate((hi_bit << 1) | lo_bit);
 
-            // const color = switch (palette) {
-            //     0 => 0xFFFFFFFF,
-            //     1 => 0xAAAAAAFF,
-            //     2 => 0x555555FF,
-            //     3 => 0x000000FF,
-            //     else => 0x000000FF,
-            // };
+            const color: u32 = switch (palette) {
+                0 => 0xFFFFFFFF,
+                1 => 0xAAAAAAFF,
+                2 => 0x555555FF,
+                3 => 0x000000FF,
+            };
 
-            self.framebuffer[x][ly] = 0x555555FF;
+            self.framebuffer[ly][screen_x] = color;
         }
     }
 
