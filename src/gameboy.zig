@@ -45,9 +45,6 @@ pub fn run(self: *Gameboy) void {
 
     while (true) {
         self.tick();
-        // if (self.cpu.reg.pc == 0x0100) {
-        //     std.debug.print("CPU PC: {x}\n", .{self.cpu.reg.pc});
-        // }
     }
 }
 
@@ -57,6 +54,10 @@ pub fn tick(self: *Gameboy, delta_sec: f32) void {
 
     while (ticks_ran < ticks_to_run) {
         const cpu_ticks = self.cpu.tick();
+        // if (self.cpu.reg.pc == 0x0100) {
+        //     std.debug.print("CPU PC: {x}\n", .{self.cpu.reg.pc});
+        //     return;
+        // }
         self.ppu.tick(cpu_ticks);
         ticks_ran += cpu_ticks;
     }

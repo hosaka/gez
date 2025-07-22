@@ -121,6 +121,8 @@ reg: Registers,
 mmu: *Mmu,
 ticks: usize,
 ticker: usize,
+ime: bool, // interrupt master enable
+halt: bool,
 
 pub fn init(mmu: *Mmu) !Cpu {
     return Cpu{
@@ -128,6 +130,8 @@ pub fn init(mmu: *Mmu) !Cpu {
         .mmu = mmu,
         .ticks = 0,
         .ticker = 0,
+        .ime = false,
+        .halt = false,
     };
 }
 

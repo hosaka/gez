@@ -458,8 +458,7 @@ fn ldhlX(comptime reg: Reg) Instruction {
 
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#HALT
 fn halt(cpu: *Cpu) void {
-    // todo: test IME flag
-    _ = cpu;
+    cpu.halt = true;
 }
 
 fn adda(cpu: *Cpu, val: u8) void {
@@ -1031,13 +1030,13 @@ fn ldsphl(cpu: *Cpu) void {
 
 // https://rgbds.gbdev.io/docs/v0.9.2/gbz80.7#DI
 fn di(cpu: *Cpu) void {
-    // disable interrupts - would need IME flag in CPU struct
+    cpu.ime = false;
     assert(cpu.ticks == 4);
 }
 
 // https://rgbds.gbdev.io/docs/v0.9.2/gbz80.7#EI
 fn ei(cpu: *Cpu) void {
-    // dnable interrupts - would need IME flag in CPU struct
+    cpu.ime = true;
     assert(cpu.ticks == 4);
 }
 
