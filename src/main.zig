@@ -4,7 +4,7 @@ const cl = @import("zclay");
 
 const gb = @import("./gameboy.zig");
 const ui = @import("./ui/layout.zig");
-const render = @import("./render/raylib_clay.zig");
+const render = @import("./render/raylib.zig");
 
 var gameboy: gb.Gameboy = undefined;
 
@@ -89,15 +89,15 @@ pub fn main(init: std.process.Init) anyerror!void {
         // draw
         rl.beginDrawing();
         defer rl.endDrawing();
-        try render.clayRaylibRender(layout, allocator);
+        render.draw(layout);
 
         // rl.drawFPS(0, 0);
     }
 }
 
 fn loadFont(file_data: ?[]const u8, font_id: u16, font_size: i32) !void {
-    render.raylib_fonts[font_id] = try rl.loadFontFromMemory(".ttf", file_data, font_size * 2, null);
-    rl.setTextureFilter(render.raylib_fonts[font_id].?.texture, .bilinear);
+    render.fonts[font_id] = try rl.loadFontFromMemory(".ttf", file_data, font_size * 2, null);
+    rl.setTextureFilter(render.fonts[font_id].?.texture, .bilinear);
 }
 
 fn loadScreenTexture(width: comptime_int, height: comptime_int) !void {

@@ -51,6 +51,12 @@ pub fn build(b: *std.Build) void {
     });
     exe_mod.addImport("zclay", zclay_dep.module("zclay"));
 
+    // zclay's builtin raylib renderer, it needs our raylib module so that it
+    // shares the same raylib types and C library.
+    const renderer_raylib = zclay_dep.module("renderer_raylib");
+    renderer_raylib.addImport("raylib", raylib_dep.module("raylib"));
+    exe_mod.addImport("renderer_raylib", renderer_raylib);
+
     // Here we define an executable. An executable needs to have a root module
     // which needs to expose a `main` function.
     const exe = b.addExecutable(.{
