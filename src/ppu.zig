@@ -90,9 +90,9 @@ pub fn init(mmu: *Mmu) !Ppu {
     return Ppu{
         .mmu = mmu,
         .ticks = 0,
-        .bg_fifo = [_]Pixel{pixel} ** PixelFifoSize,
-        .sprite_fifo = [_]Pixel{pixel} ** PixelFifoSize,
-        .framebuffer = [_][ScreenWidth]u32{[_]u32{0} ** ScreenWidth} ** ScreenHeight,
+        .bg_fifo = @splat(pixel),
+        .sprite_fifo = @splat(pixel),
+        .framebuffer = @splat(@splat(0)),
     };
 }
 

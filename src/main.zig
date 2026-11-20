@@ -8,14 +8,12 @@ const render = @import("./render/raylib_clay.zig");
 
 var gameboy: gb.Gameboy = undefined;
 
-pub fn main() anyerror!void {
-    var gpa = std.heap.DebugAllocator(.{}){};
-    defer _ = gpa.deinit();
+pub fn main(init: std.process.Init) anyerror!void {
+    // In debug builds this is a DebugAllocator with leak checks
+    const allocator = init.gpa;
+    const io = init.io;
 
-    const allocator = gpa.allocator();
-
-    const args = try std.process.argsAlloc(allocator);
-    defer std.process.argsFree(allocator, args);
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
 
     if (args.len < 2) {
         std.debug.print("usage: gez rom\n", .{});
@@ -23,7 +21,7 @@ pub fn main() anyerror!void {
     }
 
     const filename = args[1];
-    var file = std.fs.cwd().openFile(filename, .{ .mode = .read_only }) catch |err| switch (err) {
+    const rom_buffer = std.Io.Dir.cwd().readFileAlloc(io, filename, allocator, .unlimited) catch |err| switch (err) {
         error.FileNotFound => {
             std.debug.print("File not found: {s}", .{@errorName(err)});
             return;
@@ -33,13 +31,8 @@ pub fn main() anyerror!void {
             return;
         },
     };
-
-    const rom_size = try file.getEndPos();
-    const rom_buffer = try allocator.alloc(u8, rom_size);
     defer allocator.free(rom_buffer);
-    const rom_bytes = try file.readAll(rom_buffer);
-    std.debug.print("Loaded {} bytes from the ROM\n", .{rom_bytes});
-    file.close();
+    std.debug.print("Loaded {} bytes from the ROM\n", .{rom_buffer.len});
 
     try gameboy.init(allocator, rom_buffer);
     defer gameboy.deinit();
@@ -51,7 +44,7 @@ pub fn main() anyerror!void {
     const min_memory_size: u32 = cl.minMemorySize();
     const memory = try allocator.alloc(u8, min_memory_size);
     defer allocator.free(memory);
-    const arena: cl.Arena = cl.createArenaWithCapacityAndMemory(memory);
+    const arena: cl.Arena = .init(memory);
     _ = cl.initialize(arena, .{ .w = windowWidth, .h = windowHeight }, .{});
     cl.setMeasureTextFunction(void, {}, render.measureText);
 

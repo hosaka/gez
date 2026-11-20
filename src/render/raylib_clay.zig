@@ -4,10 +4,10 @@ const rl = @import("raylib");
 const Ppu = @import("../ppu.zig").Ppu;
 
 // pub const Renderer = @This();
-// raylib_fonts: [2]?rl.Font = .{null} ** 2,
+// raylib_fonts: [2]?rl.Font = @splat(null),
 // screen_texture: ?rl.Texture2D = undefined,
 
-pub var raylib_fonts: [2]?rl.Font = .{null} ** 2;
+pub var raylib_fonts: [2]?rl.Font = @splat(null);
 
 // note: we can also try using RenderTexture2D and BeginTextureMode/EndTextureMode
 pub var screen_texture: ?rl.Texture2D = undefined;
@@ -31,7 +31,7 @@ pub fn clayRaylibRender(render_commands: []cl.RenderCommand, allocator: std.mem.
                 const config = render_command.render_data.text;
                 const text = config.string_contents.chars[0..@intCast(config.string_contents.length)];
                 // Raylib uses standard C strings so isn't compatible with cheap slices, we need to clone the string to append null terminator
-                const cloned = try allocator.dupeZ(u8, text);
+                const cloned = try allocator.dupeSentinel(u8, text, 0);
                 defer allocator.free(cloned);
 
                 const fontToUse: rl.Font = raylib_fonts[config.font_id].?;
