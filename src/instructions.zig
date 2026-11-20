@@ -37,7 +37,7 @@ fn ld16(comptime reg: Reg) Instruction {
 fn ldXa(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
-            cpu.write8(cpu.reg.read(reg), @truncate(cpu.reg.read(.A)));
+            cpu.write8(cpu.reg.read(reg), cpu.reg.read(.A));
             assert(cpu.ticks == 8);
         }
     }.exec;
@@ -211,7 +211,7 @@ fn stop(cpu: *Cpu) void {
 fn rla(cpu: *Cpu) void {
     const old = cpu.reg.read(.A);
     const carry = cpu.reg.read(.F) & FlagC != 0;
-    const new: u16 = (old << 1) | @as(u16, @intFromBool(carry));
+    const new: u8 = (old << 1) | @intFromBool(carry);
     cpu.reg.write(.A, new);
 
     var flags: u8 = 0;
@@ -299,7 +299,7 @@ fn jr(cpu: *Cpu) void {
 fn rra(cpu: *Cpu) void {
     const old = cpu.reg.read(.A);
     const carry = (cpu.reg.read(.F) & FlagC) != 0;
-    const new: u16 = (old >> 1) | (@as(u16, @intFromBool(carry)) << 7);
+    const new: u8 = (old >> 1) | (@as(u8, @intFromBool(carry)) << 7);
     cpu.reg.write(.A, new);
 
     var flags: u8 = 0;
@@ -340,8 +340,7 @@ const jrnc = jr_cc(FlagC, false);
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#LD__HLI_,A
 fn ldhlia(cpu: *Cpu) void {
     const hl = cpu.reg.read(.HL);
-    const a = cpu.reg.read(.A);
-    cpu.write8(hl, @truncate(a));
+    cpu.write8(hl, cpu.reg.read(.A));
     cpu.reg.write(.HL, hl +% 1);
     assert(cpu.ticks == 8);
 }
@@ -357,7 +356,7 @@ fn ldahli(cpu: *Cpu) void {
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#LD__HLD_,A
 fn ldhlda(cpu: *Cpu) void {
     const hl = cpu.reg.read(.HL);
-    cpu.write8(hl, @truncate(cpu.reg.read(.A)));
+    cpu.write8(hl, cpu.reg.read(.A));
     cpu.reg.write(.HL, hl -% 1);
     assert(cpu.ticks == 8);
 }
@@ -449,8 +448,7 @@ fn ldhlX(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
             const hl = cpu.reg.read(.HL);
-            const val = cpu.reg.read(reg);
-            cpu.write8(hl, @truncate(val));
+            cpu.write8(hl, cpu.reg.read(reg));
             assert(cpu.ticks == 8);
         }
     }.exec;
@@ -458,13 +456,22 @@ fn ldhlX(comptime reg: Reg) Instruction {
 
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#HALT
 fn halt(cpu: *Cpu) void {
-    cpu.halt = true;
+    if (!cpu.ime and cpu.pendingInterrupts() != 0) {
+        // The "HALT bug": with IME off and an interrupt already pending, HALT exits straight
+        // away, but the CPU then fails to increment PC on the next opcode fetch, so the byte
+        // after the HALT is read twice. e.g. `halt; inc a` increments A twice, and an `rst`
+        // straight after returns to the `rst` itself.
+        cpu.halt_bug = true;
+    } else {
+        cpu.halt = true;
+    }
+    assert(cpu.ticks == 4);
 }
 
 fn adda(cpu: *Cpu, val: u8) void {
     const old = cpu.reg.read(.A);
-    const result = old + @as(u16, val);
-    const new = @as(u8, @truncate(result));
+    const result = @as(u16, old) + val; // wider int to catch the carry
+    const new: u8 = @truncate(result);
     cpu.reg.write(.A, new);
 
     var flags = cpu.reg.read(.F);
@@ -496,7 +503,7 @@ fn add(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
             const val = cpu.reg.read(reg);
-            adda(cpu, @truncate(val));
+            adda(cpu, val);
             assert(cpu.ticks == 4);
         }
     }.exec;
@@ -506,7 +513,7 @@ fn add(comptime reg: Reg) Instruction {
 fn addhl(cpu: *Cpu) void {
     const hl = cpu.reg.read(.HL);
     const val = cpu.read8(hl);
-    adda(cpu, @truncate(val));
+    adda(cpu, val);
     assert(cpu.ticks == 8);
 }
 
@@ -515,8 +522,8 @@ fn adca(cpu: *Cpu, val: u8) void {
 
     var flags = cpu.reg.read(.F);
     const carry = @intFromBool((flags & FlagC) != 0);
-    const result = old + @as(u16, val) + @as(u16, carry);
-    const new = @as(u8, @truncate(result));
+    const result = @as(u16, old) + val + carry; // wider int to catch the carry
+    const new: u8 = @truncate(result);
     cpu.reg.write(.A, new);
 
     flags = 0;
@@ -545,7 +552,7 @@ fn adc(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
             const val = cpu.reg.read(reg);
-            adca(cpu, @truncate(val));
+            adca(cpu, val);
             assert(cpu.ticks == 4);
         }
     }.exec;
@@ -555,14 +562,13 @@ fn adc(comptime reg: Reg) Instruction {
 fn adchl(cpu: *Cpu) void {
     const hl = cpu.reg.read(.HL);
     const val = cpu.read8(hl);
-    adca(cpu, @truncate(val));
+    adca(cpu, val);
     assert(cpu.ticks == 8);
 }
 
 fn suba(cpu: *Cpu, val: u8) void {
     const old = cpu.reg.read(.A);
-    const result = old - @as(u16, val);
-    const new = @as(u8, @truncate(result));
+    const new = old -% val;
     cpu.reg.write(.A, new);
 
     var flags: u8 = FlagN;
@@ -591,7 +597,7 @@ fn sub(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
             const val = cpu.reg.read(reg);
-            suba(cpu, @truncate(val));
+            suba(cpu, val);
             assert(cpu.ticks == 4);
         }
     }.exec;
@@ -609,9 +615,8 @@ fn sbca(cpu: *Cpu, val: u8) void {
     const old = cpu.reg.read(.A);
     const old_flags = cpu.reg.read(.F);
 
-    const carry = @intFromBool((old_flags & FlagC) != 0);
-    const result = old - @as(u16, val) - @as(u16, carry);
-    const new = @as(u8, @truncate(result));
+    const carry: u8 = @intFromBool((old_flags & FlagC) != 0);
+    const new = old -% val -% carry;
     cpu.reg.write(.A, new);
 
     var flags: u8 = FlagN;
@@ -640,7 +645,7 @@ fn sbc(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
             const val = cpu.reg.read(reg);
-            sbca(cpu, @truncate(val));
+            sbca(cpu, val);
             assert(cpu.ticks == 4);
         }
     }.exec;
@@ -667,7 +672,7 @@ fn and_(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
             const val = cpu.reg.read(reg);
-            anda(cpu, @truncate(val));
+            anda(cpu, val);
             assert(cpu.ticks == 4);
         }
     }.exec;
@@ -694,7 +699,7 @@ fn xor_(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
             const val = cpu.reg.read(reg);
-            xora(cpu, @truncate(val));
+            xora(cpu, val);
             assert(cpu.ticks == 4);
         }
     }.exec;
@@ -721,7 +726,7 @@ fn or_(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
             const val = cpu.reg.read(reg);
-            ora(cpu, @truncate(val));
+            ora(cpu, val);
             assert(cpu.ticks == 4);
         }
     }.exec;
@@ -738,8 +743,7 @@ fn orhl(cpu: *Cpu) void {
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#CP_A,n8
 fn cpa(cpu: *Cpu, val: u8) void {
     const old = cpu.reg.read(.A);
-    const result = old - @as(u16, val);
-    const new = @as(u8, @truncate(result));
+    const new = old -% val;
 
     var flags: u8 = FlagN;
     if (new == 0) {
@@ -759,7 +763,7 @@ fn cp_(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
             const val = cpu.reg.read(reg);
-            cpa(cpu, @truncate(val));
+            cpa(cpu, val);
             assert(cpu.ticks == 4);
         }
     }.exec;
@@ -781,6 +785,7 @@ fn ret_cc(comptime flag: u8, comptime when_set: bool) Instruction {
             if (is_flag(cpu, flag, when_set)) {
                 const address = cpu.read16(cpu.reg.sp);
                 cpu.reg.sp +%= 2;
+                cpu.cycle(); // internal load PC
                 cpu.reg.pc = address;
                 assert(cpu.ticks == 20);
             } else {
@@ -928,13 +933,13 @@ fn ret(cpu: *Cpu) void {
 fn ldh8a(cpu: *Cpu) void {
     const offset = cpu.read8(cpu.reg.pc);
     cpu.reg.pc +%= 1;
-    cpu.write8(0xFF00 + @as(u16, offset), @truncate(cpu.reg.read(.A)));
+    cpu.write8(0xFF00 + @as(u16, offset), cpu.reg.read(.A));
     assert(cpu.ticks == 12);
 }
 
 // https://rgbds.gbdev.io/docs/v0.9.2/gbz80.7#LDH__C_,A
 fn ldhca(cpu: *Cpu) void {
-    cpu.write8(0xFF00 + @as(u16, @truncate(cpu.reg.read(.C))), @truncate(cpu.reg.read(.A)));
+    cpu.write8(0xFF00 + @as(u16, cpu.reg.read(.C)), cpu.reg.read(.A));
     assert(cpu.ticks == 8);
 }
 
@@ -942,7 +947,7 @@ fn ldhca(cpu: *Cpu) void {
 fn ld16a(cpu: *Cpu) void {
     const address = cpu.read16(cpu.reg.pc);
     cpu.reg.pc +%= 2;
-    cpu.write8(address, @truncate(cpu.reg.read(.A)));
+    cpu.write8(address, cpu.reg.read(.A));
     assert(cpu.ticks == 16);
 }
 
@@ -956,7 +961,7 @@ fn ldha8(cpu: *Cpu) void {
 
 // https://rgbds.gbdev.io/docs/v0.9.2/gbz80.7#LDH_A,_C_
 fn ldhac(cpu: *Cpu) void {
-    cpu.reg.write(.A, cpu.read8(0xFF00 + @as(u16, @truncate(cpu.reg.read(.C)))));
+    cpu.reg.write(.A, cpu.read8(0xFF00 + @as(u16, cpu.reg.read(.C))));
     assert(cpu.ticks == 8);
 }
 
@@ -974,8 +979,7 @@ fn addsp8(cpu: *Cpu) void {
     cpu.reg.pc +%= 1;
 
     const old_sp = cpu.reg.sp;
-    const new_sp = @as(u32, @intCast(old_sp)) + @as(u32, @bitCast(@as(i32, @intCast(offset))));
-    cpu.reg.sp = @intCast(new_sp);
+    cpu.reg.sp = apply_offset(old_sp, @bitCast(offset));
 
     cpu.cycle();
     cpu.cycle();
@@ -1004,8 +1008,7 @@ fn ldhlsp8(cpu: *Cpu) void {
     cpu.reg.pc +%= 1;
 
     const old_sp = cpu.reg.sp;
-    const new_hl = @as(u32, @intCast(old_sp)) + @as(u32, @bitCast(@as(i32, @intCast(offset))));
-    cpu.reg.write(.HL, @intCast(new_hl));
+    cpu.reg.write(.HL, apply_offset(old_sp, @bitCast(offset)));
 
     cpu.cycle();
 
@@ -1031,12 +1034,13 @@ fn ldsphl(cpu: *Cpu) void {
 // https://rgbds.gbdev.io/docs/v0.9.2/gbz80.7#DI
 fn di(cpu: *Cpu) void {
     cpu.ime = false;
+    cpu.ime_scheduled = false;
     assert(cpu.ticks == 4);
 }
 
 // https://rgbds.gbdev.io/docs/v0.9.2/gbz80.7#EI
 fn ei(cpu: *Cpu) void {
-    cpu.ime = true;
+    cpu.ime_scheduled = true;
     assert(cpu.ticks == 4);
 }
 
@@ -1046,7 +1050,7 @@ fn reti(cpu: *Cpu) void {
     cpu.cycle();
     cpu.reg.sp +%= 2;
     cpu.reg.write(.PC, address);
-    // enable interrupts (would need IME flag implementation)
+    cpu.ime = true; // unlike EI, RETI enables interrupts immediately
     assert(cpu.ticks == 16);
 }
 
@@ -1129,7 +1133,7 @@ fn cbprefix(cpu: *Cpu) void {
 fn rlc(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
-            const old = if (reg == .HL) cpu.read8(cpu.reg.read(.HL)) else @as(u8, @truncate(cpu.reg.read(reg)));
+            const old = if (reg == .HL) cpu.read8(cpu.reg.read(.HL)) else cpu.reg.read(reg);
             const new = (old << 1) | (old >> 7);
 
             if (reg == .HL) {
@@ -1155,7 +1159,7 @@ fn rlc(comptime reg: Reg) Instruction {
 fn rrc(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
-            const old = if (reg == .HL) cpu.read8(cpu.reg.read(.HL)) else @as(u8, @truncate(cpu.reg.read(reg)));
+            const old = if (reg == .HL) cpu.read8(cpu.reg.read(.HL)) else cpu.reg.read(reg);
             const new = (old >> 1) | (old << 7);
 
             if (reg == .HL) {
@@ -1181,7 +1185,7 @@ fn rrc(comptime reg: Reg) Instruction {
 fn rl(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
-            const old = if (reg == .HL) cpu.read8(cpu.reg.read(.HL)) else @as(u8, @truncate(cpu.reg.read(reg)));
+            const old = if (reg == .HL) cpu.read8(cpu.reg.read(.HL)) else cpu.reg.read(reg);
             const carry = if ((cpu.reg.read(.F) & FlagC) != 0) @as(u8, 1) else @as(u8, 0);
             const new = (old << 1) | carry;
 
@@ -1208,7 +1212,7 @@ fn rl(comptime reg: Reg) Instruction {
 fn rr(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
-            const old = if (reg == .HL) cpu.read8(cpu.reg.read(.HL)) else @as(u8, @truncate(cpu.reg.read(reg)));
+            const old = if (reg == .HL) cpu.read8(cpu.reg.read(.HL)) else cpu.reg.read(reg);
             const carry = if ((cpu.reg.read(.F) & FlagC) != 0) @as(u8, 0x80) else @as(u8, 0);
             const new = (old >> 1) | carry;
 
@@ -1235,7 +1239,7 @@ fn rr(comptime reg: Reg) Instruction {
 fn sla(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
-            const old = if (reg == .HL) cpu.read8(cpu.reg.read(.HL)) else @as(u8, @truncate(cpu.reg.read(reg)));
+            const old = if (reg == .HL) cpu.read8(cpu.reg.read(.HL)) else cpu.reg.read(reg);
             const new = old << 1;
 
             if (reg == .HL) {
@@ -1261,7 +1265,7 @@ fn sla(comptime reg: Reg) Instruction {
 fn sra(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
-            const old = if (reg == .HL) cpu.read8(cpu.reg.read(.HL)) else @as(u8, @truncate(cpu.reg.read(reg)));
+            const old = if (reg == .HL) cpu.read8(cpu.reg.read(.HL)) else cpu.reg.read(reg);
             const new = (old >> 1) | (old & 0x80);
 
             if (reg == .HL) {
@@ -1287,7 +1291,7 @@ fn sra(comptime reg: Reg) Instruction {
 fn swap(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
-            const old = if (reg == .HL) cpu.read8(cpu.reg.read(.HL)) else @as(u8, @truncate(cpu.reg.read(reg)));
+            const old = if (reg == .HL) cpu.read8(cpu.reg.read(.HL)) else cpu.reg.read(reg);
             const new = ((old & 0x0F) << 4) | ((old & 0xF0) >> 4);
 
             if (reg == .HL) {
@@ -1310,7 +1314,7 @@ fn swap(comptime reg: Reg) Instruction {
 fn srl(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
-            const old = if (reg == .HL) cpu.read8(cpu.reg.read(.HL)) else @as(u8, @truncate(cpu.reg.read(reg)));
+            const old = if (reg == .HL) cpu.read8(cpu.reg.read(.HL)) else cpu.reg.read(reg);
             const new = old >> 1;
 
             if (reg == .HL) {
@@ -1336,7 +1340,7 @@ fn srl(comptime reg: Reg) Instruction {
 fn bit(comptime bit_num: u3, comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
-            const val = if (reg == .HL) cpu.read8(cpu.reg.read(.HL)) else @as(u8, @truncate(cpu.reg.read(reg)));
+            const val = if (reg == .HL) cpu.read8(cpu.reg.read(.HL)) else cpu.reg.read(reg);
             const bit_mask = @as(u8, 1) << bit_num;
 
             var flags = cpu.reg.read(.F) & FlagC; // Preserve carry flag
@@ -1358,7 +1362,7 @@ fn bit(comptime bit_num: u3, comptime reg: Reg) Instruction {
 fn res(comptime bit_num: u3, comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
-            const old = if (reg == .HL) cpu.read8(cpu.reg.read(.HL)) else @as(u8, @truncate(cpu.reg.read(reg)));
+            const old = if (reg == .HL) cpu.read8(cpu.reg.read(.HL)) else cpu.reg.read(reg);
             const bit_mask = @as(u8, 1) << bit_num;
             const new = old & ~bit_mask;
 
@@ -1376,7 +1380,7 @@ fn res(comptime bit_num: u3, comptime reg: Reg) Instruction {
 fn set(comptime bit_num: u3, comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
-            const old = if (reg == .HL) cpu.read8(cpu.reg.read(.HL)) else @as(u8, @truncate(cpu.reg.read(reg)));
+            const old = if (reg == .HL) cpu.read8(cpu.reg.read(.HL)) else cpu.reg.read(reg);
             const bit_mask = @as(u8, 1) << bit_num;
             const new = old | bit_mask;
 
@@ -1408,7 +1412,9 @@ fn notyet(cpu: *Cpu) void {
 }
 
 fn apply_offset(addr: u16, offset: u8) u16 {
-    return @intCast(@as(i16, @intCast(addr)) + @as(i16, @intCast(@as(i8, @bitCast(offset)))));
+    // sign-extend the offset to 16 bits, then do a wrapping add on the raw bits
+    const delta: u16 = @bitCast(@as(i16, @as(i8, @bitCast(offset))));
+    return addr +% delta;
 }
 
 // https://gbdev.io/gb-opcodes/optables/

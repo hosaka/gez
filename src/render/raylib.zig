@@ -13,6 +13,17 @@ pub const measureText = clay_raylib.measureText;
 // note: we can also try using RenderTexture2D and BeginTextureMode/EndTextureMode
 pub var screen_texture: ?rl.Texture2D = null;
 
+/// The colour used for each DMG shade (indexed by `Ppu.Shade`)
+const shade_colors = [4]rl.Color{
+    .{ .r = 0xFF, .g = 0xFF, .b = 0xFF, .a = 0xFF }, // white
+    .{ .r = 0xAA, .g = 0xAA, .b = 0xAA, .a = 0xFF }, // light
+    .{ .r = 0x55, .g = 0x55, .b = 0x55, .a = 0xFF }, // dark
+    .{ .r = 0x00, .g = 0x00, .b = 0x00, .a = 0xFF }, // black
+};
+
+/// The PPU framebuffer converted to colours, in the R8G8B8A8 layout the texture was created with
+var screen_pixels: [@as(usize, Ppu.ScreenWidth) * Ppu.ScreenHeight]rl.Color = undefined;
+
 pub fn draw(render_commands: []const cl.RenderCommand) void {
     // Hand each run of regular commands to the upstream renderer and draw our
     // `.custom` commands in between, so the draw order is kept.
@@ -43,7 +54,12 @@ fn drawCustom(render_command: *const cl.RenderCommand) void {
         //     px.* = if (is_dark) 0xFF202020 else 0xFFFFFFFF; // dark gray / white
         // }
         //
-        rl.updateTexture(texture, &ppu.framebuffer);
+        for (ppu.framebuffer, 0..) |row, y| {
+            for (row, 0..) |shade, x| {
+                screen_pixels[y * Ppu.ScreenWidth + x] = shade_colors[@backingInt(shade)];
+            }
+        }
+        rl.updateTexture(texture, &screen_pixels);
     }
 
     // stretch the whole texture over the element's bounding box

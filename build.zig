@@ -106,6 +106,25 @@ pub fn build(b: *std.Build) void {
     // command itself, like this: `zig build run -- arg1 arg2 etc`
     run_cmd.addPassthruArgs();
 
+    // Headless runner, no window or raylib, runs a ROM and reports test results
+    // from the serial port. Run with `zig build headless -- roms/cpu_instrs.gb`
+    const headless_mod = b.createModule(.{
+        .root_source_file = b.path("src/headless.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const headless_exe = b.addExecutable(.{
+        .name = "gez-headless",
+        .root_module = headless_mod,
+    });
+    b.installArtifact(headless_exe);
+
+    // runs straight from the cache, so it doesn't need to build the raylib exe too
+    const headless_cmd = b.addRunArtifact(headless_exe);
+    headless_cmd.addPassthruArgs();
+    const headless_step = b.step("headless", "Run a ROM without a window, e.g. zig build headless -- roms/cpu_instrs.gb");
+    headless_step.dependOn(&headless_cmd.step);
+
     // Creates an executable that will run `test` blocks from the executable's
     // root module.
     const exe_unit_tests = b.addTest(.{

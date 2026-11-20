@@ -69,6 +69,10 @@ const Pixel = packed struct {
     bg_priority: u1,
 };
 
+/// One of the 4 DMG shades, after the palette has been applied.
+/// The PPU only deals in shades, it's up to the frontend to pick actual colours.
+pub const Shade = enum(u2) { white, light, dark, black };
+
 pub const Ppu = @This();
 
 pub const ScreenWidth: u8 = 160;
@@ -79,7 +83,7 @@ mmu: *Mmu,
 ticks: usize, // aka dots
 bg_fifo: [PixelFifoSize]Pixel,
 sprite_fifo: [PixelFifoSize]Pixel,
-framebuffer: [ScreenHeight][ScreenWidth]u32,
+framebuffer: [ScreenHeight][ScreenWidth]Shade,
 
 pub fn init(mmu: *Mmu) !Ppu {
     const pixel = comptime Pixel{
@@ -92,7 +96,7 @@ pub fn init(mmu: *Mmu) !Ppu {
         .ticks = 0,
         .bg_fifo = @splat(pixel),
         .sprite_fifo = @splat(pixel),
-        .framebuffer = @splat(@splat(0)),
+        .framebuffer = @splat(@splat(.white)),
     };
 }
 
@@ -226,16 +230,14 @@ fn draw_scanline(self: *Ppu, ly: u16) void {
             const pixel_index: u3 = @intCast(7 - (x % 8)); // MSB first
             const lo_bit: u8 = (low_byte >> pixel_index) & 1;
             const hi_bit: u8 = (high_byte >> pixel_index) & 1;
-            const palette: u2 = @truncate((hi_bit << 1) | lo_bit);
+            const color_id: u2 = @truncate((hi_bit << 1) | lo_bit);
 
-            const color: u32 = switch (palette) {
-                0 => 0xFFFFFFFF,
-                1 => 0xAAAAAAFF,
-                2 => 0x555555FF,
-                3 => 0x000000FF,
-            };
+            // the tile gives a colour *index*, BGP maps each index to an actual shade
+            // https://gbdev.io/pandocs/Palettes.html
+            const bgp = self.mmu.read(IO.BGP);
+            const shade: Shade = @fromBackingInt(@as(u2, @truncate(bgp >> (@as(u3, color_id) * 2))));
 
-            self.framebuffer[ly][screen_x] = color;
+            self.framebuffer[ly][screen_x] = shade;
         }
     }
 

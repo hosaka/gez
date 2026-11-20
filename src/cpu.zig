@@ -2,14 +2,41 @@ const std = @import("std");
 const testing = std.testing;
 const assert = std.debug.assert;
 
+const Cart = @import("./cart.zig").Cart;
 const Mmu = @import("./memory.zig").Mmu;
 const IO = @import("./memory.zig").IO;
+const IRQ = @import("./memory.zig").IRQ;
 const Instruction = @import("./instructions.zig").Instruction;
 const InstructionNames = @import("./instructions.zig").InstructionNames;
 const CBInstructionNames = @import("./instructions.zig").CBInstructionNames;
 const Instructions = @import("./instructions.zig").Instructions;
 
-pub const Reg = enum(u8) { AF, DE, BC, HL, SP, PC, A, F, B, C, D, E, H, L };
+pub const Reg = enum(u8) {
+    AF,
+    DE,
+    BC,
+    HL,
+    SP,
+    PC,
+    A,
+    F,
+    B,
+    C,
+    D,
+    E,
+    H,
+    L,
+
+    /// The integer type of a register: u16 for the pairs and SP/PC,
+    /// u8 for the single registers. Used so 8-bit math can't silently
+    /// happen in 16 bits.
+    pub fn Int(comptime self: Reg) type {
+        return switch (self) {
+            .AF, .BC, .DE, .HL, .SP, .PC => u16,
+            .A, .F, .B, .C, .D, .E, .H, .L => u8,
+        };
+    }
+};
 
 pub const Register = packed union {
     full: u16,
@@ -47,7 +74,7 @@ pub const Registers = struct {
         };
     }
 
-    pub fn read(self: *Registers, reg: Reg) u16 {
+    pub fn read(self: *const Registers, comptime reg: Reg) reg.Int() {
         return switch (reg) {
             .AF => self.af.full,
             .BC => self.bc.full,
@@ -66,7 +93,7 @@ pub const Registers = struct {
         };
     }
 
-    pub fn write(self: *Registers, reg: Reg, value: u16) void {
+    pub fn write(self: *Registers, comptime reg: Reg, value: reg.Int()) void {
         return switch (reg) {
             .AF => self.af.full = value,
             .BC => self.bc.full = value,
@@ -74,14 +101,14 @@ pub const Registers = struct {
             .HL => self.hl.full = value,
             .SP => self.sp = value,
             .PC => self.pc = value,
-            .A => self.af.half.hi = @truncate(value),
-            .F => self.af.half.lo = @truncate(value),
-            .B => self.bc.half.hi = @truncate(value),
-            .C => self.bc.half.lo = @truncate(value),
-            .D => self.de.half.hi = @truncate(value),
-            .E => self.de.half.lo = @truncate(value),
-            .H => self.hl.half.hi = @truncate(value),
-            .L => self.hl.half.lo = @truncate(value),
+            .A => self.af.half.hi = value,
+            .F => self.af.half.lo = value,
+            .B => self.bc.half.hi = value,
+            .C => self.bc.half.lo = value,
+            .D => self.de.half.hi = value,
+            .E => self.de.half.lo = value,
+            .H => self.hl.half.hi = value,
+            .L => self.hl.half.lo = value,
         };
     }
 };
@@ -113,7 +140,91 @@ test "Registers read/write" {
     try testing.expectEqual(0xFF, regs.read(f));
 }
 
+test "Registers have the right width" {
+    var regs = Registers.init();
+    try testing.expectEqual(u8, @TypeOf(regs.read(.A)));
+    try testing.expectEqual(u8, @TypeOf(regs.read(.L)));
+    try testing.expectEqual(u16, @TypeOf(regs.read(.HL)));
+    try testing.expectEqual(u16, @TypeOf(regs.read(.SP)));
+
+    // the pair and its halves are the same storage
+    regs.write(.HL, 0x12FF);
+    regs.write(.L, regs.read(.L) +% 1);
+    try testing.expectEqual(0x1200, regs.read(.HL));
+}
+
 test "ALU" {}
+
+/// A ROM-only cart with `code` at the entry point 0x0100
+fn testRom(code: []const u8) [0x8000]u8 {
+    var rom: [0x8000]u8 = @splat(0);
+    @memcpy(rom[0x0100..][0..code.len], code);
+    return rom;
+}
+
+test "HALT waits for an interrupt, even with IME off" {
+    var rom = testRom(&.{ 0x76, 0x3C }); // halt; inc a
+    var cart = try Cart.init(&rom);
+    var mmu = try Mmu.init(testing.allocator, &cart);
+    defer mmu.deinit();
+    var cpu = try Cpu.init(&mmu);
+    cpu.setup();
+    cpu.reg.write(.A, 0);
+    mmu.write(IO.IE, IRQ.TIMER);
+    mmu.write(IO.IF, 0);
+
+    _ = cpu.tick(); // halt
+    try testing.expect(cpu.halt);
+    try testing.expectEqual(4, cpu.tick()); // still halted
+    try testing.expectEqual(0x0101, cpu.reg.pc);
+
+    mmu.write(IO.IF, IRQ.TIMER);
+    _ = cpu.tick(); // wakes up, IME is off so no handler
+    try testing.expect(!cpu.halt);
+    try testing.expectEqual(1, cpu.reg.read(.A));
+    try testing.expectEqual(0x0102, cpu.reg.pc);
+}
+
+test "HALT bug: byte after HALT is read twice" {
+    var rom = testRom(&.{ 0x76, 0x3C, 0x00 }); // halt; inc a; nop
+    var cart = try Cart.init(&rom);
+    var mmu = try Mmu.init(testing.allocator, &cart);
+    defer mmu.deinit();
+    var cpu = try Cpu.init(&mmu);
+    cpu.setup();
+    cpu.reg.write(.A, 0);
+    // interrupt already pending, with IME off
+    mmu.write(IO.IE, IRQ.VBLANK);
+    mmu.write(IO.IF, IRQ.VBLANK);
+
+    _ = cpu.tick(); // halt, exits straight away
+    try testing.expect(!cpu.halt);
+    _ = cpu.tick(); // inc a, PC doesn't move
+    try testing.expectEqual(0x0101, cpu.reg.pc);
+    _ = cpu.tick(); // inc a, again
+    try testing.expectEqual(2, cpu.reg.read(.A));
+    try testing.expectEqual(0x0102, cpu.reg.pc);
+}
+
+test "HALT bug: EI right before HALT returns to the HALT" {
+    var rom = testRom(&.{ 0xFB, 0x76, 0x00 }); // ei; halt; nop
+    var cart = try Cart.init(&rom);
+    var mmu = try Mmu.init(testing.allocator, &cart);
+    defer mmu.deinit();
+    var cpu = try Cpu.init(&mmu);
+    cpu.setup();
+    mmu.write(IO.IE, IRQ.VBLANK);
+    mmu.write(IO.IF, IRQ.VBLANK);
+
+    _ = cpu.tick(); // ei
+    try testing.expect(!cpu.ime); // not yet...
+    _ = cpu.tick(); // halt
+    try testing.expect(cpu.ime); // ...but now
+    try testing.expectEqual(20, cpu.tick()); // vblank interrupt
+    try testing.expectEqual(0x0040, cpu.reg.pc);
+    const return_address = @as(u16, mmu.read(cpu.reg.sp)) | @as(u16, mmu.read(cpu.reg.sp + 1)) << 8;
+    try testing.expectEqual(0x0101, return_address); // the HALT, not the byte after it
+}
 
 pub const Cpu = @This();
 
@@ -122,7 +233,9 @@ mmu: *Mmu,
 ticks: usize,
 ticker: usize,
 ime: bool, // interrupt master enable
+ime_scheduled: bool, // EI only enables IME after the next instruction
 halt: bool,
+halt_bug: bool,
 
 pub fn init(mmu: *Mmu) !Cpu {
     return Cpu{
@@ -131,12 +244,39 @@ pub fn init(mmu: *Mmu) !Cpu {
         .ticks = 0,
         .ticker = 0,
         .ime = false,
+        .ime_scheduled = false,
         .halt = false,
+        .halt_bug = false,
     };
 }
 
 pub fn tick(self: *Cpu) usize {
-    // todo: check interrupts
+    self.step();
+    const t = self.ticks;
+    self.ticker += t;
+    self.ticks = 0;
+    return t;
+}
+
+fn step(self: *Cpu) void {
+    const pending = self.pendingInterrupts();
+
+    // HALT sleeps until an interrupt is pending, this happens even when IME is off
+    if (self.halt) {
+        if (pending == 0) {
+            self.cycle();
+            return;
+        }
+        self.halt = false;
+    }
+
+    if (self.ime and pending != 0) {
+        self.serviceInterrupt(pending);
+        return;
+    }
+
+    // was there an EI right before this instruction?
+    const enable_ime = self.ime_scheduled;
 
     // fetch
     const opcode: u8 = self.read8(self.reg.pc);
@@ -146,7 +286,11 @@ pub fn tick(self: *Cpu) usize {
     // } else {
     //     std.debug.print("PC 0x{X:0>4} 0x{X:0>2} {s}\n", .{ self.reg.pc, opcode, InstructionNames[opcode] });
     // }
-    self.reg.pc +%= 1;
+    if (self.halt_bug) {
+        self.halt_bug = false;
+    } else {
+        self.reg.pc +%= 1;
+    }
 
     // decode
     const instruction: Instruction = Instructions[opcode];
@@ -154,10 +298,40 @@ pub fn tick(self: *Cpu) usize {
     // execute
     instruction(self);
 
-    const t = self.ticks;
-    self.ticker += t;
-    self.ticks = 0;
-    return t;
+    // a DI straight after EI cancels it
+    if (enable_ime and self.ime_scheduled) {
+        self.ime = true;
+        self.ime_scheduled = false;
+    }
+}
+
+/// https://gbdev.io/pandocs/Interrupts.html
+pub fn pendingInterrupts(self: *Cpu) u8 {
+    return self.mmu.read(IO.IF) & self.mmu.read(IO.IE) & 0x1F;
+}
+
+/// https://gbdev.io/pandocs/Interrupts.html#interrupt-handling
+fn serviceInterrupt(self: *Cpu, pending: u8) void {
+    self.ime = false;
+
+    // HALT bug with EI right before the HALT the handler returns to the HALT itself
+    if (self.halt_bug) {
+        self.halt_bug = false;
+        self.reg.pc -%= 1;
+    }
+
+    // lowest bit has the highest priority: VBlank, LCD, Timer, Serial, Joypad
+    const bit: u3 = @intCast(@ctz(pending));
+    self.mmu.write(IO.IF, self.mmu.read(IO.IF) & ~(@as(u8, 1) << bit));
+
+    // 5 M-cycles: 2 wait states, push PC (2), set PC (1)
+    self.cycle();
+    self.cycle();
+    self.reg.sp -%= 2;
+    self.write16(self.reg.sp, self.reg.pc);
+    self.cycle();
+    self.reg.pc = 0x0040 + @as(u16, bit) * 8;
+    assert(self.ticks == 20);
 }
 
 pub fn read8(self: *Cpu, address: u16) u8 {
@@ -171,12 +345,12 @@ pub fn write8(self: *Cpu, address: u16, value: u8) void {
 }
 
 pub fn read16(self: *Cpu, address: u16) u16 {
-    return @intCast(@as(u16, self.read8(address)) | @as(u16, self.read8(address + 1)) << 8);
+    return @as(u16, self.read8(address)) | @as(u16, self.read8(address +% 1)) << 8;
 }
 
 pub fn write16(self: *Cpu, address: u16, value: u16) void {
     self.write8(address, @truncate(value));
-    self.write8(address + 1, @intCast(value >> 8));
+    self.write8(address +% 1, @intCast(value >> 8));
 }
 
 pub fn cycle(self: *Cpu) void {
@@ -190,18 +364,22 @@ pub fn dump(self: *Cpu) void {
 }
 
 /// Setup registers and MMIO, if not using bootrom.
+/// https://gbdev.io/pandocs/Power_Up_Sequence.html#cpu-registers
 pub fn setup(self: *Cpu) void {
-    self.cpu.reg.write(.AF, 0x01B0);
-    self.cpu.reg.write(.BC, 0x0013);
-    self.cpu.reg.write(.DE, 0x00D8);
-    self.cpu.reg.write(.HL, 0x014D);
-    self.cpu.reg.write(.PC, 0x0100);
-    self.cpu.reg.write(.SP, 0xFFFE);
+    self.reg.write(.AF, 0x01B0);
+    self.reg.write(.BC, 0x0013);
+    self.reg.write(.DE, 0x00D8);
+    self.reg.write(.HL, 0x014D);
+    self.reg.write(.PC, 0x0100);
+    self.reg.write(.SP, 0xFFFE);
+
+    // the bootrom unmaps itself as its very last instruction
+    self.mmu.mem[IO.BANK] = 0x01;
 
     self.mmu.mem[IO.P1] = 0xCF;
     self.mmu.mem[IO.SB] = 0x00;
     self.mmu.mem[IO.SC] = 0x7E;
-    self.mmu.mem[IO.DIV] = 0xAB;
+    self.mmu.div_counter = 0xAB00; // DIV is the upper byte of the counter
     self.mmu.mem[IO.TIMA] = 0x00;
     self.mmu.mem[IO.TMA] = 0x00;
     self.mmu.mem[IO.TAC] = 0xF8;

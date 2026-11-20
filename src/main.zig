@@ -8,6 +8,11 @@ const render = @import("./render/raylib.zig");
 
 var gameboy: gb.Gameboy = undefined;
 
+test {
+    // zig only runs tests in files that are referenced from a test, see gameboy.zig
+    _ = gb;
+}
+
 pub fn main(init: std.process.Init) anyerror!void {
     // In debug builds this is a DebugAllocator with leak checks
     const allocator = init.gpa;
@@ -15,13 +20,21 @@ pub fn main(init: std.process.Init) anyerror!void {
 
     const args = try init.minimal.args.toSlice(init.arena.allocator());
 
-    if (args.len < 2) {
-        std.debug.print("usage: gez rom\n", .{});
-        return error.MissingArgument;
+    var filename: ?[]const u8 = null;
+    var options: gb.Options = .{};
+    for (args[1..]) |arg| {
+        if (std.mem.eql(u8, arg, "--skip-bootrom")) {
+            options.skip_bootrom = true;
+        } else {
+            filename = arg;
+        }
     }
 
-    const filename = args[1];
-    const rom_buffer = std.Io.Dir.cwd().readFileAlloc(io, filename, allocator, .unlimited) catch |err| switch (err) {
+    if (filename == null) {
+        std.debug.print("usage: gez [--skip-bootrom] rom\n", .{});
+        return error.MissingArgument;
+    }
+    const rom_buffer = std.Io.Dir.cwd().readFileAlloc(io, filename.?, allocator, .unlimited) catch |err| switch (err) {
         error.FileNotFound => {
             std.debug.print("File not found: {s}", .{@errorName(err)});
             return;
@@ -34,7 +47,7 @@ pub fn main(init: std.process.Init) anyerror!void {
     defer allocator.free(rom_buffer);
     std.debug.print("Loaded {} bytes from the ROM\n", .{rom_buffer.len});
 
-    try gameboy.init(allocator, rom_buffer);
+    try gameboy.init(allocator, rom_buffer, options);
     defer gameboy.deinit();
 
     const windowWidth = 800;
@@ -83,6 +96,8 @@ pub fn main(init: std.process.Init) anyerror!void {
         // tick emulator
         const delta_sec = rl.getFrameTime();
         gameboy.tick(delta_sec);
+        std.debug.print("{s}", .{gameboy.serialOutput()});
+        gameboy.clearSerial();
 
         const layout = ui.createLayout(&gameboy.ppu);
 
