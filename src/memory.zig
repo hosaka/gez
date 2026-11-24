@@ -35,7 +35,7 @@ pub const Mmu = struct {
 
     pub fn init(allocator: std.mem.Allocator) !Mmu {
         const block = try allocator.alloc(u8, memsize);
-        std.debug.print("Allocated {} bytes to MMU\n", .{block.len});
+        std.log.debug("allocated {} bytes to MMU", .{block.len});
         errdefer allocator.free(block);
 
         var mmu = Mmu{

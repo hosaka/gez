@@ -42,7 +42,7 @@ pub const Cart = struct {
 
     // Make a cart out of a ROM image. The cart keeps its own copy, so `rom_data` can be freed.
     pub fn init(allocator: std.mem.Allocator, rom_data: []const u8) !Cart {
-        std.debug.print("Cart size {} bytes\n", .{rom_data.len});
+        std.log.debug("cart size {} bytes", .{rom_data.len});
         if (rom_data.len < CartHeaderOffset + CartHeaderSize) {
             return error.RomTooSmall;
         }
@@ -127,7 +127,7 @@ const CartHardware = struct {
             0x02 => .{ .mbc = .Mbc1, .ram = true },
             0x03 => .{ .mbc = .Mbc1, .ram = true, .battery = true },
             else => {
-                std.debug.print("Unsupported cartridge type: 0x{X:0>2}\n", .{cart_type});
+                std.log.info("unsupported cartridge type: 0x{X:0>2}", .{cart_type});
                 return error.UnsupportedCartridge;
             },
         };

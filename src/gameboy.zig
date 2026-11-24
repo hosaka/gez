@@ -126,14 +126,7 @@ pub fn tick(self: *Gameboy, delta_sec: f32) void {
     var ticks_ran: usize = 0;
 
     while (ticks_ran < ticks_to_run) {
-        const cpu_ticks = self.cpu.tick();
-        // if (self.cpu.reg.pc == 0x0100) {
-        //     std.debug.print("CPU PC: {x}\n", .{self.cpu.reg.pc});
-        //     return;
-        // }
-        self.timer.tick(cpu_ticks);
-        self.ppu.tick(cpu_ticks);
-        ticks_ran += cpu_ticks;
+        ticks_ran += self.step();
     }
 }
 
@@ -142,11 +135,18 @@ pub fn tickOneFrame(self: *Gameboy) void {
 
     var ticks_ran: usize = 0;
     while (ticks_ran < Ppu.TicksPerFrame) {
-        const cpu_ticks = self.cpu.tick();
-        self.timer.tick(cpu_ticks);
-        self.ppu.tick(cpu_ticks);
-        ticks_ran += cpu_ticks;
+        ticks_ran += self.step();
     }
+}
+
+/// Runs one CPU instruction nd moves the timer and PPU on by the same amount.
+/// Returns how many ticks it took.
+pub fn step(self: *Gameboy) usize {
+    std.debug.assert(self.powered_on);
+    const cpu_ticks = self.cpu.tick();
+    self.timer.tick(cpu_ticks);
+    self.ppu.tick(cpu_ticks);
+    return cpu_ticks;
 }
 
 const testing = std.testing;

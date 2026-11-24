@@ -11,6 +11,8 @@ var gameboy: gb.Gameboy = undefined;
 test {
     // zig only runs tests in files that are referenced from a test, see gameboy.zig
     _ = gb;
+    _ = @import("./png.zig");
+    _ = @import("./testrom.zig");
 }
 
 pub fn main(init: std.process.Init) anyerror!void {

@@ -242,6 +242,7 @@ ime: bool, // interrupt master enable
 ime_scheduled: bool, // EI only enables IME after the next instruction
 halt: bool,
 halt_bug: bool,
+breakpoint: bool, // set when the CPU runs `LD B,B` (test ROMs and debuggers use it as a breakpoint)
 
 pub fn init(mmu: *Mmu) !Cpu {
     return Cpu{
@@ -253,6 +254,7 @@ pub fn init(mmu: *Mmu) !Cpu {
         .ime_scheduled = false,
         .halt = false,
         .halt_bug = false,
+        .breakpoint = false,
     };
 }
 
@@ -297,6 +299,8 @@ fn step(self: *Cpu) void {
     } else {
         self.reg.pc +%= 1;
     }
+
+    if (opcode == 0x40) self.breakpoint = true; // LD B,B
 
     // decode
     const instruction: Instruction = Instructions[opcode];
