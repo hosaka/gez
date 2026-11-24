@@ -1,6 +1,6 @@
 const std = @import("std");
 
-const Cart = @import("./cart.zig").Cart;
+pub const Cart = @import("./cart.zig").Cart;
 const Cpu = @import("./cpu.zig").Cpu;
 const IO = @import("./memory.zig").IO;
 const Mmu = @import("./memory.zig").Mmu;
@@ -30,28 +30,83 @@ test {
     _ = @import("./timer.zig");
 }
 
-cart: Cart,
 mmu: Mmu,
 cpu: Cpu,
 ppu: Ppu,
 timer: Timer,
 // apu: apu.Apu,
+powered_on: bool,
 
 pub const Options = struct {
     /// start at 0x0100 with the post-bootrom registers set
     skip_bootrom: bool = false,
 };
 
-pub fn init(self: *Gameboy, allocator: std.mem.Allocator, rom: []u8, options: Options) !void {
-    self.cart = try Cart.init(rom);
-    self.mmu = try Mmu.init(allocator, &self.cart);
-    self.cpu = try Cpu.init(&self.mmu);
-    self.ppu = try Ppu.init(&self.mmu);
-    self.timer = try Timer.init(&self.mmu);
+/// A console switched off, with nothing in the cartridge slot.
+pub fn init(self: *Gameboy, allocator: std.mem.Allocator) !void {
+    self.mmu = try Mmu.init(allocator);
+    self.powered_on = false;
+    try self.reset();
+}
 
+/// Doesn't free the cart, that belongs to whoever "inserted" it.
+pub fn deinit(self: *Gameboy) void {
+    self.mmu.deinit();
+}
+
+/// Push a cart into the slot. It stays owned by the caller, and has to stay alive
+/// until it's ejected. On a DMG the power switch physically locks the cart in, so
+/// this only works while the power is off.
+pub fn insertCart(self: *Gameboy, cart: *Cart) !void {
+    if (self.powered_on) return error.CartLocked;
+    if (self.mmu.cart != null) return error.SlotOccupied;
+    self.mmu.cart = cart;
+}
+
+/// Pull the cart out of the slot and hand it back, null if the slot was empty.
+/// Like inserting, this only works while the power is off.
+pub fn ejectCart(self: *Gameboy) !?*Cart {
+    if (self.powered_on) return error.CartLocked;
+    const cart = self.mmu.cart;
+    self.mmu.cart = null;
+    return cart;
+}
+
+/// The cart currently in the slot, if any.
+pub fn insertedCart(self: *const Gameboy) ?*Cart {
+    return self.mmu.cart;
+}
+
+/// Flip the power switch on. Works with an empty slot too like the real thing,
+/// the bootrom then fails its logo check and locks up.
+pub fn powerOn(self: *Gameboy, options: Options) !void {
+    if (self.powered_on) return;
+
+    try self.reset();
+    if (self.mmu.cart) |cart| {
+        cart.powerOn();
+    }
     if (options.skip_bootrom) {
         self.cpu.setup();
     }
+    self.powered_on = true;
+}
+
+/// Flip the power switch off. Nothing runs until it's switched back on.
+pub fn powerOff(self: *Gameboy) void {
+    self.powered_on = false;
+}
+
+pub fn isPoweredOn(self: *const Gameboy) bool {
+    return self.powered_on;
+}
+
+/// Everything back to how it is when the console runs `powerOn`.
+fn reset(self: *Gameboy) !void {
+    self.mmu.reset();
+    self.cpu = try Cpu.init(&self.mmu);
+    self.ppu = try Ppu.init(&self.mmu);
+    self.timer = try Timer.init(&self.mmu);
 }
 
 /// Bytes sent over the serial port
@@ -64,24 +119,9 @@ pub fn clearSerial(self: *Gameboy) void {
     self.mmu.serial_out.clearRetainingCapacity();
 }
 
-pub fn deinit(self: *Gameboy) void {
-    self.mmu.deinit();
-}
-
-pub fn load(self: *Gameboy) void {
-    // todo: load cart
-    _ = self;
-}
-
-pub fn run(self: *Gameboy) void {
-    self.cart.dump();
-
-    while (true) {
-        self.tick();
-    }
-}
-
 pub fn tick(self: *Gameboy, delta_sec: f32) void {
+    if (!self.powered_on) return;
+
     const ticks_to_run = @as(usize, @intFromFloat(delta_sec * MasterClock));
     var ticks_ran: usize = 0;
 
@@ -98,6 +138,8 @@ pub fn tick(self: *Gameboy, delta_sec: f32) void {
 }
 
 pub fn tickOneFrame(self: *Gameboy) void {
+    if (!self.powered_on) return;
+
     var ticks_ran: usize = 0;
     while (ticks_ran < Ppu.TicksPerFrame) {
         const cpu_ticks = self.cpu.tick();
@@ -105,4 +147,97 @@ pub fn tickOneFrame(self: *Gameboy) void {
         self.ppu.tick(cpu_ticks);
         ticks_ran += cpu_ticks;
     }
+}
+
+const testing = std.testing;
+
+/// A ROM image of a number of 16 KiB `banks`, where every byte of bank N is N, apart from the header.
+fn testRom(comptime banks: usize, cart_type: u8, ram_size: u8) [banks * 0x4000]u8 {
+    var rom: [banks * 0x4000]u8 = undefined;
+    for (0..banks) |bank| {
+        @memset(rom[bank * 0x4000 ..][0..0x4000], @intCast(bank));
+    }
+    rom[0x0147] = cart_type;
+    rom[0x0149] = ram_size;
+    return rom;
+}
+
+test "the cart is locked in while the power is on" {
+    var rom = testRom(2, 0x00, 0x00);
+    var cart = try Cart.init(testing.allocator, &rom);
+    defer cart.deinit();
+    var other = try Cart.init(testing.allocator, &rom);
+    defer other.deinit();
+
+    var gameboy: Gameboy = undefined;
+    try gameboy.init(testing.allocator);
+    defer gameboy.deinit();
+
+    try gameboy.insertCart(&cart);
+    try testing.expectError(error.SlotOccupied, gameboy.insertCart(&other));
+
+    try gameboy.powerOn(.{});
+    try testing.expectError(error.CartLocked, gameboy.ejectCart());
+
+    gameboy.powerOff();
+    try testing.expectEqual(&cart, try gameboy.ejectCart());
+    try testing.expectEqual(null, try gameboy.ejectCart());
+    try testing.expectEqual(null, gameboy.insertedCart());
+}
+
+test "an empty slot reads as 0xFF" {
+    var gameboy: Gameboy = undefined;
+    try gameboy.init(testing.allocator);
+    defer gameboy.deinit();
+    try gameboy.powerOn(.{});
+
+    try testing.expectEqual(0x31, gameboy.mmu.read(0x0000)); // the bootrom is still there
+    try testing.expectEqual(0xFF, gameboy.mmu.read(0x0104));
+    try testing.expectEqual(0xFF, gameboy.mmu.read(0x4000));
+    try testing.expectEqual(0xFF, gameboy.mmu.read(0xA000));
+}
+
+test "with no cart the bootrom locks up at the logo check" {
+    var gameboy: Gameboy = undefined;
+    try gameboy.init(testing.allocator);
+    defer gameboy.deinit();
+    try gameboy.powerOn(.{});
+
+    for (0..400) |_| gameboy.tickOneFrame();
+    // 0x00E9: `jr nz, @` right after comparing the logo
+    try testing.expectEqual(0x00E9, gameboy.cpu.reg.pc);
+}
+
+test "power cycling resets the mapper, and RAM survives only with a battery" {
+    inline for (.{ .{ 0x02, false }, .{ 0x03, true } }) |case| {
+        const cart_type, const battery = case;
+        var rom = testRom(4, cart_type, 0x02); // MBC1 + RAM (+ battery), 8 KiB
+        var cart = try Cart.init(testing.allocator, &rom);
+        defer cart.deinit();
+
+        var gameboy: Gameboy = undefined;
+        try gameboy.init(testing.allocator);
+        defer gameboy.deinit();
+        try gameboy.insertCart(&cart);
+        try gameboy.powerOn(.{ .skip_bootrom = true });
+
+        try testing.expectEqual(1, gameboy.mmu.read(0x4000));
+        gameboy.mmu.write(0x2000, 3); // switch to bank 3
+        try testing.expectEqual(3, gameboy.mmu.read(0x4000));
+        gameboy.mmu.write(0x0000, 0x0A); // enable RAM
+        gameboy.mmu.write(0xA000, 0x42);
+
+        gameboy.powerOff();
+        try gameboy.powerOn(.{ .skip_bootrom = true });
+
+        try testing.expectEqual(1, gameboy.mmu.read(0x4000));
+        try testing.expectEqual(0xFF, gameboy.mmu.read(0xA000)); // RAM is disabled again
+        gameboy.mmu.write(0x0000, 0x0A);
+        try testing.expectEqual(if (battery) 0x42 else 0x00, gameboy.mmu.read(0xA000));
+    }
+}
+
+test "a ROM too small to have a header isn't a cart" {
+    const rom: [0x100]u8 = @splat(0);
+    try testing.expectError(error.RomTooSmall, Cart.init(testing.allocator, &rom));
 }

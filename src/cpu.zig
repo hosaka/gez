@@ -164,9 +164,11 @@ fn testRom(code: []const u8) [0x8000]u8 {
 
 test "HALT waits for an interrupt, even with IME off" {
     var rom = testRom(&.{ 0x76, 0x3C }); // halt; inc a
-    var cart = try Cart.init(&rom);
-    var mmu = try Mmu.init(testing.allocator, &cart);
+    var cart = try Cart.init(testing.allocator, &rom);
+    defer cart.deinit();
+    var mmu = try Mmu.init(testing.allocator);
     defer mmu.deinit();
+    mmu.cart = &cart;
     var cpu = try Cpu.init(&mmu);
     cpu.setup();
     cpu.reg.write(.A, 0);
@@ -187,9 +189,11 @@ test "HALT waits for an interrupt, even with IME off" {
 
 test "HALT bug: byte after HALT is read twice" {
     var rom = testRom(&.{ 0x76, 0x3C, 0x00 }); // halt; inc a; nop
-    var cart = try Cart.init(&rom);
-    var mmu = try Mmu.init(testing.allocator, &cart);
+    var cart = try Cart.init(testing.allocator, &rom);
+    defer cart.deinit();
+    var mmu = try Mmu.init(testing.allocator);
     defer mmu.deinit();
+    mmu.cart = &cart;
     var cpu = try Cpu.init(&mmu);
     cpu.setup();
     cpu.reg.write(.A, 0);
@@ -208,9 +212,11 @@ test "HALT bug: byte after HALT is read twice" {
 
 test "HALT bug: EI right before HALT returns to the HALT" {
     var rom = testRom(&.{ 0xFB, 0x76, 0x00 }); // ei; halt; nop
-    var cart = try Cart.init(&rom);
-    var mmu = try Mmu.init(testing.allocator, &cart);
+    var cart = try Cart.init(testing.allocator, &rom);
+    defer cart.deinit();
+    var mmu = try Mmu.init(testing.allocator);
     defer mmu.deinit();
+    mmu.cart = &cart;
     var cpu = try Cpu.init(&mmu);
     cpu.setup();
     mmu.write(IO.IE, IRQ.VBLANK);

@@ -43,8 +43,14 @@ pub fn main(init: std.process.Init) anyerror!u8 {
     const rom_buffer = try std.Io.Dir.cwd().readFileAlloc(io, filename.?, allocator, .unlimited);
     defer allocator.free(rom_buffer);
 
-    try gameboy.init(allocator, rom_buffer, options);
+    // the cart keeps its own copy of the ROM
+    var cart = try gb.Cart.init(allocator, rom_buffer);
+    defer cart.deinit();
+
+    try gameboy.init(allocator);
     defer gameboy.deinit();
+    try gameboy.insertCart(&cart);
+    try gameboy.powerOn(options);
 
     // everything the ROM has sent over serial so far, to look for the result in
     var transcript: std.ArrayList(u8) = .empty;

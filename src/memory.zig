@@ -1,7 +1,6 @@
 const std = @import("std");
 const assert = std.debug.assert;
 
-const mbc = @import("./mbc.zig");
 const Cart = @import("./cart.zig").Cart;
 
 pub const Mmu = struct {
@@ -9,16 +8,18 @@ pub const Mmu = struct {
     const memsize = 0x10000;
 
     mem: []u8,
-    cart: *const Cart,
     allocator: std.mem.Allocator,
+
+    /// The cartridge slot, the cart sits on the bus at 0000-7FFF and A000-BFFF.
+    /// Use `Gameboy.insertCart()/ejectCart()` rather than setting this directly.
+    cart: ?*Cart,
 
     /// internal 16-bit system counter, DIV is its upper byte
     div_counter: u16,
 
-    /// bytes sent over the serial port, for the frontend to drain
+    /// bytes sent over the serial port
     serial_out: std.ArrayList(u8),
 
-    mbc: mbc.Mbc,
     rom0: []u8,
     rom1: []u8,
     vram: []u8,
@@ -32,24 +33,17 @@ pub const Mmu = struct {
     hram: []u8,
     ie: []u8,
 
-    pub fn init(allocator: std.mem.Allocator, cart: *const Cart) !Mmu {
+    pub fn init(allocator: std.mem.Allocator) !Mmu {
         const block = try allocator.alloc(u8, memsize);
         std.debug.print("Allocated {} bytes to MMU\n", .{block.len});
         errdefer allocator.free(block);
 
-        // memset to zero
-        @memset(block, 0);
-
-        // map bootrom
-        block[IO.BANK] = 0x00;
-
-        return Mmu{
+        var mmu = Mmu{
             .mem = block,
-            .cart = cart,
             .allocator = allocator,
+            .cart = null,
             .div_counter = 0,
             .serial_out = .empty,
-            .mbc = try mbc.Mbc.init(cart),
             .rom0 = block[0x0000..0x4000], // 16 KiB ROM (from cart, fixed bank)
             .rom1 = block[0x4000..0x8000], // 16 KiB ROM (from cart, switchable via mapper)
             .vram = block[0x8000..0xA000], // 8 KiB Video RAM
@@ -63,6 +57,20 @@ pub const Mmu = struct {
             .hram = block[0xFF80..0xFFFF], // High RAM (HRAM)
             .ie = block[0xFFFF..0x10000], // Interrupt Enable register (IE)
         };
+        mmu.reset();
+        return mmu;
+    }
+
+    /// Back to the power-on state. The cart, if any, stays in the slot.
+    pub fn reset(self: *Mmu) void {
+        // memset to zero
+        @memset(self.mem, 0);
+
+        // map bootrom
+        self.mem[IO.BANK] = 0x00;
+
+        self.div_counter = 0;
+        self.serial_out.clearRetainingCapacity();
     }
 
     pub fn deinit(self: *Mmu) void {
@@ -76,11 +84,11 @@ pub const Mmu = struct {
                 if (self.mem[IO.BANK] == 0x0) {
                     return Bootrom[addr];
                 }
-                return self.mbc.read(addr);
+                return self.readCart(addr);
             },
             // ROM/RAM
             0x0100...0x7FFF, 0xA000...0xBFFF => {
-                return self.mbc.read(addr);
+                return self.readCart(addr);
             },
             // Echo RAM, mirror of C000-DDFF
             0xE000...0xFDFF => {
@@ -95,6 +103,10 @@ pub const Mmu = struct {
             IO.DIV => {
                 return @truncate(self.div_counter >> 8);
             },
+            // only the bottom 5 bits of IF exist, the rest read as 1
+            IO.IF => {
+                return 0xE0 | self.mem[IO.IF];
+            },
             else => {
                 return self.mem[addr];
             },
@@ -105,7 +117,9 @@ pub const Mmu = struct {
         switch (addr) {
             // ROM/RAM, writes to the ROM area are MBC register writes
             0x0000...0x7FFF, 0xA000...0xBFFF => {
-                self.mbc.write(addr, value);
+                if (self.cart) |cart| {
+                    cart.write(addr, value);
+                }
             },
             // VRAM
             0x8000...0x9FFF => {
@@ -129,6 +143,9 @@ pub const Mmu = struct {
             IO.DIV => {
                 self.div_counter = 0;
             },
+            IO.IF => {
+                self.mem[IO.IF] = value & 0x1F;
+            },
             // Serial transfer, no link cable, so just collect whatever is sent
             IO.SC => {
                 if (value & 0x81 == 0x81) {
@@ -143,13 +160,17 @@ pub const Mmu = struct {
             // Unmap bootrom
             IO.BANK => {
                 self.mem[IO.BANK] = 0x1;
-                // var cart = mbc.Mbc.init(self.cart);
-                // std.mem.swap(mbc.Mbc, &self.mbc, &cart);
             },
             else => {
                 self.mem[addr] = value;
             },
         }
+    }
+
+    fn readCart(self: *Mmu, addr: u16) u8 {
+        // with nothing in the slot the data lines are pulled high
+        const cart = self.cart orelse return 0xFF;
+        return cart.read(addr);
     }
 };
 

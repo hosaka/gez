@@ -47,8 +47,14 @@ pub fn main(init: std.process.Init) anyerror!void {
     defer allocator.free(rom_buffer);
     std.debug.print("Loaded {} bytes from the ROM\n", .{rom_buffer.len});
 
-    try gameboy.init(allocator, rom_buffer, options);
+    // the cart keeps its own copy of the ROM
+    var cart = try gb.Cart.init(allocator, rom_buffer);
+    defer cart.deinit();
+
+    try gameboy.init(allocator);
     defer gameboy.deinit();
+    try gameboy.insertCart(&cart);
+    try gameboy.powerOn(options);
 
     const windowWidth = 800;
     const windowHeight = 450;

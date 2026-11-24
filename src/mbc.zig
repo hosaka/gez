@@ -1,23 +1,27 @@
 const std = @import("std");
-const Cart = @import("./cart.zig").Cart;
 
 const RomBankSize = 0x4000; // 16 KiB
 const RamBankSize = 0x2000; // 8 KiB
 
+/// The mapper chip on the cart, it sits between the console and the cart's ROM and RAM.
+/// The Cart owns the ROM and RAM, the mapper just gets to look at them.
 pub const Mbc = union(enum) {
     None: MbcNone,
     Mbc1: Mbc1,
 
-    // https://gbdev.io/pandocs/The_Cartridge_Header.html#0147--cartridge-type
-    pub fn init(cart: *const Cart) !Mbc {
-        return switch (cart.header.cart_type) {
-            0x00 => Mbc{ .None = MbcNone.init(cart.rom) },
-            0x01...0x03 => Mbc{ .Mbc1 = Mbc1.init(cart.rom) },
-            else => {
-                std.debug.print("Unsupported cartridge type: 0x{X:0>2}\n", .{cart.header.cart_type});
-                return error.UnsupportedCartridge;
-            },
+    pub const Kind = std.meta.Tag(Mbc);
+
+    pub fn init(kind: Kind, rom: []const u8, ram: []u8) Mbc {
+        return switch (kind) {
+            .None => Mbc{ .None = MbcNone.init(rom) },
+            .Mbc1 => Mbc{ .Mbc1 = Mbc1.init(rom, ram) },
         };
+    }
+
+    pub fn reset(self: *Mbc) void {
+        switch (self.*) {
+            inline else => |*m| m.reset(),
+        }
     }
 
     pub fn read(self: *Mbc, addr: u16) u8 {
@@ -36,10 +40,14 @@ pub const Mbc = union(enum) {
 
 /// ROM only, 32 KiB, no external RAM
 pub const MbcNone = struct {
-    rom: []u8,
+    rom: []const u8,
 
-    pub fn init(rom: []u8) MbcNone {
+    pub fn init(rom: []const u8) MbcNone {
         return MbcNone{ .rom = rom };
+    }
+
+    pub fn reset(mbc: *MbcNone) void {
+        _ = mbc; // no registers
     }
 
     pub fn read(mbc: *MbcNone, addr: u16) u8 {
@@ -73,8 +81,8 @@ pub const MbcNone = struct {
 
 /// https://gbdev.io/pandocs/MBC1.html
 pub const Mbc1 = struct {
-    rom: []u8,
-    ram: [4 * RamBankSize]u8, // up to 32 KiB of external RAM
+    rom: []const u8,
+    ram: []u8, // empty if the cart has no RAM
     ram_enabled: bool,
     /// 0x2000-0x3FFF: lower 5 bits of the ROM bank number
     rom_bank: u5,
@@ -83,15 +91,30 @@ pub const Mbc1 = struct {
     /// 0x6000-0x7FFF: banking mode select
     mode: u1,
 
-    pub fn init(rom: []u8) Mbc1 {
-        return Mbc1{
+    pub fn init(rom: []const u8, ram: []u8) Mbc1 {
+        var mbc = Mbc1{
             .rom = rom,
-            .ram = @splat(0),
-            .ram_enabled = false,
-            .rom_bank = 1,
-            .bank_hi = 0,
-            .mode = 0,
+            .ram = ram,
+            .ram_enabled = undefined,
+            .rom_bank = undefined,
+            .bank_hi = undefined,
+            .mode = undefined,
         };
+        mbc.reset();
+        return mbc;
+    }
+
+    pub fn reset(self: *Mbc1) void {
+        self.ram_enabled = false;
+        self.rom_bank = 1;
+        self.bank_hi = 0;
+        self.mode = 0;
+    }
+
+    fn ramOffset(self: *Mbc1, addr: u16) usize {
+        const bank: usize = if (self.mode == 1) self.bank_hi else 0;
+        // carts with less than 32 KiB of RAM just see it mirrored
+        return (bank * RamBankSize + (addr - 0xA000)) % self.ram.len;
     }
 
     fn romOffset(self: *Mbc1, bank: usize, addr: u16) usize {
@@ -113,9 +136,8 @@ pub const Mbc1 = struct {
                 return self.rom[self.romOffset(bank, addr)];
             },
             0xA000...0xBFFF => {
-                if (!self.ram_enabled) return 0xFF;
-                const bank: usize = if (self.mode == 1) self.bank_hi else 0;
-                return self.ram[bank * RamBankSize + (addr - 0xA000)];
+                if (!self.ram_enabled or self.ram.len == 0) return 0xFF;
+                return self.ram[self.ramOffset(addr)];
             },
             else => unreachable,
         }
@@ -133,9 +155,8 @@ pub const Mbc1 = struct {
             0x4000...0x5FFF => self.bank_hi = @truncate(value),
             0x6000...0x7FFF => self.mode = @truncate(value),
             0xA000...0xBFFF => {
-                if (!self.ram_enabled) return;
-                const bank: usize = if (self.mode == 1) self.bank_hi else 0;
-                self.ram[bank * RamBankSize + (addr - 0xA000)] = value;
+                if (!self.ram_enabled or self.ram.len == 0) return;
+                self.ram[self.ramOffset(addr)] = value;
             },
             else => unreachable,
         }
