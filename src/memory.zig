@@ -94,6 +94,12 @@ pub const Mmu = struct {
             0x0100...0x7FFF, 0xA000...0xBFFF => {
                 return self.readCart(addr);
             },
+            // while PPU is using VRAM and OAM the CPU gets 0xFF
+            // https://gbdev.io/pandocs/Accessing_VRAM_and_OAM.html
+            0x8000...0x9FFF, 0xFE00...0xFE9F => {
+                if (self.blockedByPpu(addr)) return 0xFF;
+                return self.mem[addr];
+            },
             // Echo RAM, mirror of C000-DDFF
             0xE000...0xFDFF => {
                 return self.mem[addr - 0x2000];
@@ -115,14 +121,9 @@ pub const Mmu = struct {
                     cart.write(addr, value);
                 }
             },
-            // VRAM
-            0x8000...0x9FFF => {
-                // const mode: u2 = @truncate(self.mem[IO.STAT]);
-                // switch (mode) {
-                //     0, 1, 2 => {
-                //     },
-                //     3 => {},
-                // }
+            // while PPU is using VRAM and OAM the writes go nowhere
+            0x8000...0x9FFF, 0xFE00...0xFE9F => {
+                if (self.blockedByPpu(addr)) return;
                 self.mem[addr] = value;
             },
             // Echo RAM, mirror of C000-DDFF
@@ -171,6 +172,16 @@ pub const Mmu = struct {
                 self.mem[addr] = value;
             },
         }
+    }
+
+    /// The PPU reads OAM during the OAM scan (mode 2), and VRAM and OAM while it draws (mode 3).
+    fn blockedByPpu(self: *const Mmu, addr: u16) bool {
+        const mode: u2 = @truncate(self.mem[IO.STAT]);
+        return switch (addr) {
+            0x8000...0x9FFF => mode == 3,
+            0xFE00...0xFE9F => mode == 2 or mode == 3,
+            else => false,
+        };
     }
 
     fn readIo(self: *Mmu, addr: u16) u8 {
@@ -371,6 +382,29 @@ test "the CPU can't change STAT's mode or LY, they belong to the PPU" {
 
     try testing.expectEqual(0xC1, mmu.read(IO.STAT)); // still VBlank, bit 7 reads 1
     try testing.expectEqual(144, mmu.read(IO.LY));
+}
+
+test "the CPU can't get at OAM during the OAM scan, or VRAM and OAM while the PPU draws" {
+    var mmu = try Mmu.init(testing.allocator);
+    defer mmu.deinit();
+    const vram = 0x8000;
+    const oam = 0xFE00;
+    mmu.write(vram, 0x11); // HBlank, both are free
+    mmu.write(oam, 0x22);
+
+    mmu.mem[IO.STAT] = 2; // OAM scan
+    try testing.expectEqual(0x11, mmu.read(vram));
+    try testing.expectEqual(0xFF, mmu.read(oam));
+    mmu.write(oam, 0x33);
+
+    mmu.mem[IO.STAT] = 3; // drawing
+    try testing.expectEqual(0xFF, mmu.read(vram));
+    try testing.expectEqual(0xFF, mmu.read(oam));
+    mmu.write(vram, 0x44);
+
+    mmu.mem[IO.STAT] = 0; // HBlank again, and the blocked writes went nowhere
+    try testing.expectEqual(0x11, mmu.read(vram));
+    try testing.expectEqual(0x22, mmu.read(oam));
 }
 
 test "DMA powers on as 0xFF" {

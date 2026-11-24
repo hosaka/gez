@@ -249,15 +249,16 @@ fn draw_scanline(self: *Ppu, ly: u16) void {
             const tile_x = (x / 8) % 32; // Wrap at 32 tiles
             const tile_map_index = tile_map_base + tile_y * 32 + tile_x;
 
-            var tile_id: u8 = self.mmu.read(tile_map_index);
+            // straight from VRAM, the CPU's locked out of it while the PPU draws but the PPU isn't
+            var tile_id: u8 = self.mmu.mem[tile_map_index];
             if (use_signed_index) {
                 const signed_id: i8 = @bitCast(tile_id);
                 tile_id = @as(u8, @intCast(@as(i16, signed_id) + 128));
             }
 
             const tile_address: u16 = tile_data_base + @as(u16, tile_id) * 16 + (y % 8) * 2;
-            const low_byte = self.mmu.read(tile_address);
-            const high_byte = self.mmu.read(tile_address + 1);
+            const low_byte = self.mmu.mem[tile_address];
+            const high_byte = self.mmu.mem[tile_address + 1];
 
             const pixel_index: u3 = @intCast(7 - (x % 8)); // MSB first
             const lo_bit: u8 = (low_byte >> pixel_index) & 1;
