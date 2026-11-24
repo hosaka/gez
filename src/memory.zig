@@ -44,18 +44,18 @@ pub const Mmu = struct {
             .cart = null,
             .div_counter = 0,
             .serial_out = .empty,
-            .rom0 = block[0x0000..0x4000], // 16 KiB ROM (from cart, fixed bank)
-            .rom1 = block[0x4000..0x8000], // 16 KiB ROM (from cart, switchable via mapper)
-            .vram = block[0x8000..0xA000], // 8 KiB Video RAM
-            .ram = block[0xA000..0xC000], // 8 KiB External RAM (from cart, switchable if any)
-            .wram0 = block[0xC000..0xD000], // 4 KiB Work RAM
-            .wram1 = block[0xD000..0xE000], // 4 KiB Work RAM
-            .echo = block[0xE000..0xFE00], // Echo RAM (mirror of C000..DDFF)
-            .oam = block[0xFE00..0xFEA0], // Object Attribute Memory (OAM)
-            .unused = block[0xFEA0..0xFF00], // Not Usable
-            .mmio = block[0xFF00..0xFF80], // IO Registers
-            .hram = block[0xFF80..0xFFFF], // High RAM (HRAM)
-            .ie = block[0xFFFF..0x10000], // Interrupt Enable register (IE)
+            .rom0 = Region.rom0.slice(block),
+            .rom1 = Region.rom1.slice(block),
+            .vram = Region.vram.slice(block),
+            .ram = Region.cart_ram.slice(block),
+            .wram0 = Region.wram0.slice(block),
+            .wram1 = Region.wram1.slice(block),
+            .echo = Region.echo.slice(block),
+            .oam = Region.oam.slice(block),
+            .unused = Region.unusable.slice(block),
+            .mmio = Region.io.slice(block),
+            .hram = Region.hram.slice(block),
+            .ie = Region.ie.slice(block),
         };
         mmu.reset();
         return mmu;
@@ -83,53 +83,86 @@ pub const Mmu = struct {
     }
 
     pub fn read(self: *Mmu, addr: u16) u8 {
-        return switch (addr) {
-            0x0000...0x00FF => {
-                if (self.mem[IO.BANK] == 0x0) {
+        return switch (Region.of(addr)) {
+            .rom0, .rom1 => {
+                // the bootrom sits over the start of the ROM until it unmaps itself
+                if (addr < Bootrom.len and self.mem[IO.BANK] == 0x0) {
                     return Bootrom[addr];
                 }
                 return self.readCart(addr);
             },
-            // ROM/RAM
-            0x0100...0x7FFF, 0xA000...0xBFFF => {
+            .cart_ram => {
                 return self.readCart(addr);
             },
             // while PPU is using VRAM and OAM the CPU gets 0xFF
             // https://gbdev.io/pandocs/Accessing_VRAM_and_OAM.html
-            0x8000...0x9FFF, 0xFE00...0xFE9F => {
+            .vram, .oam => {
                 if (self.blockedByPpu(addr)) return 0xFF;
                 return self.mem[addr];
             },
             // Echo RAM, mirror of C000-DDFF
-            0xE000...0xFDFF => {
+            .echo => {
                 return self.mem[addr - 0x2000];
             },
-            IO.P1...0xFF7F => {
+            .io => {
                 return self.readIo(addr);
             },
-            else => {
+            .wram0, .wram1, .unusable, .hram, .ie => {
                 return self.mem[addr];
             },
         };
     }
 
     pub fn write(self: *Mmu, addr: u16, value: u8) void {
-        switch (addr) {
+        switch (Region.of(addr)) {
             // ROM/RAM, writes to the ROM area are MBC register writes
-            0x0000...0x7FFF, 0xA000...0xBFFF => {
+            .rom0, .rom1, .cart_ram => {
                 if (self.cart) |cart| {
                     cart.write(addr, value);
                 }
             },
             // while PPU is using VRAM and OAM the writes go nowhere
-            0x8000...0x9FFF, 0xFE00...0xFE9F => {
+            .vram, .oam => {
                 if (self.blockedByPpu(addr)) return;
                 self.mem[addr] = value;
             },
             // Echo RAM, mirror of C000-DDFF
-            0xE000...0xFDFF => {
+            .echo => {
                 self.mem[addr - 0x2000] = value;
             },
+            .io => {
+                self.writeIo(addr, value);
+            },
+            .wram0, .wram1, .unusable, .hram, .ie => {
+                self.mem[addr] = value;
+            },
+        }
+    }
+
+    /// The PPU reads OAM during the OAM scan (mode 2), and VRAM and OAM while it draws (mode 3).
+    fn blockedByPpu(self: *const Mmu, addr: u16) bool {
+        const mode: u2 = @truncate(self.mem[IO.STAT]);
+        return switch (Region.of(addr)) {
+            .vram => mode == 3,
+            .oam => mode == 2 or mode == 3,
+            else => false,
+        };
+    }
+
+    fn readIo(self: *Mmu, addr: u16) u8 {
+        const value = switch (addr) {
+            // Joypad, there's no input yet so nothing is ever pressed
+            // https://gbdev.io/pandocs/Joypad_Input.html
+            // bits 5-4 select buttons/d-pad, 3-0 buttons (0 = pressed)
+            IO.P1 => (self.mem[IO.P1] & 0x30) | 0x0F,
+            IO.DIV => @as(u8, @truncate(self.div_counter >> 8)),
+            else => self.mem[addr],
+        };
+        return value | IoReadOnes[addr - IO.P1];
+    }
+
+    fn writeIo(self: *Mmu, addr: u16, value: u8) void {
+        switch (addr) {
             // Joypad, only the two select bits are writable
             IO.P1 => {
                 self.mem[IO.P1] = value & 0x30;
@@ -172,28 +205,6 @@ pub const Mmu = struct {
                 self.mem[addr] = value;
             },
         }
-    }
-
-    /// The PPU reads OAM during the OAM scan (mode 2), and VRAM and OAM while it draws (mode 3).
-    fn blockedByPpu(self: *const Mmu, addr: u16) bool {
-        const mode: u2 = @truncate(self.mem[IO.STAT]);
-        return switch (addr) {
-            0x8000...0x9FFF => mode == 3,
-            0xFE00...0xFE9F => mode == 2 or mode == 3,
-            else => false,
-        };
-    }
-
-    fn readIo(self: *Mmu, addr: u16) u8 {
-        const value = switch (addr) {
-            // Joypad, there's no input yet so nothing is ever pressed
-            // https://gbdev.io/pandocs/Joypad_Input.html
-            // bits 5-4 select buttons/d-pad, 3-0 buttons (0 = pressed)
-            IO.P1 => (self.mem[IO.P1] & 0x30) | 0x0F,
-            IO.DIV => @as(u8, @truncate(self.div_counter >> 8)),
-            else => self.mem[addr],
-        };
-        return value | IoReadOnes[addr - IO.P1];
     }
 
     fn readCart(self: *Mmu, addr: u16) u8 {
@@ -257,9 +268,70 @@ const IoReadOnes: [0x80]u8 = ones: {
         const addr, const mask = register;
         ones[addr - IO.P1] = mask;
     }
-    @memset(ones[0x30..0x40], 0x00); // wave RAM
+    @memset(ones[0x30..0x40], 0x00); // wave RAM, FF30-FF3F
     break :ones ones;
 };
+
+/// Where everything is on the CPU's bus
+pub const Region = enum {
+    rom0,
+    rom1,
+    vram,
+    cart_ram,
+    wram0,
+    wram1,
+    echo,
+    oam,
+    unusable,
+    io,
+    hram,
+    ie,
+
+    /// First and last address
+    /// https://gbdev.io/pandocs/Memory_Map.html
+    pub fn range(self: Region) struct { u16, u16 } {
+        return switch (self) {
+            .rom0 => .{ 0x0000, 0x3FFF }, // 16 KiB ROM (from cart, fixed bank)
+            .rom1 => .{ 0x4000, 0x7FFF }, // 16 KiB ROM (from cart, switchable via mapper)
+            .vram => .{ 0x8000, 0x9FFF }, // 8 KiB Video RAM
+            .cart_ram => .{ 0xA000, 0xBFFF }, // 8 KiB External RAM (from cart, switchable if any)
+            .wram0 => .{ 0xC000, 0xCFFF }, // 4 KiB Work RAM
+            .wram1 => .{ 0xD000, 0xDFFF }, // 4 KiB Work RAM
+            .echo => .{ 0xE000, 0xFDFF }, // Echo RAM (mirror of C000-DDFF)
+            .oam => .{ 0xFE00, 0xFE9F }, // Object Attribute Memory (OAM)
+            .unusable => .{ 0xFEA0, 0xFEFF }, // Not Usable
+            .io => .{ 0xFF00, 0xFF7F }, // IO Registers
+            .hram => .{ 0xFF80, 0xFFFE }, // High RAM (HRAM)
+            .ie => .{ 0xFFFF, 0xFFFF }, // Interrupt Enable register (IE)
+        };
+    }
+
+    pub fn of(addr: u16) Region {
+        // regions are in address order with no gaps
+        inline for (comptime std.enums.values(Region)) |region| {
+            const last = comptime region.range()[1];
+            if (addr <= last) return region;
+        }
+        unreachable;
+    }
+
+    /// The region's bytes in `mem`, the whole 64 KiB the CPU can see
+    pub fn slice(self: Region, mem: []u8) []u8 {
+        const first, const last = self.range();
+        return mem[first .. @as(usize, last) + 1];
+    }
+};
+
+// The regions follow on from each other, with no gaps or overlaps, and cover the whole bus
+comptime {
+    var next: usize = 0;
+    for (std.enums.values(Region)) |region| {
+        const first, const last = region.range();
+        assert(first == next and last >= first);
+        next = @as(usize, last) + 1;
+    }
+    assert(next == 0x10000);
+}
 
 pub const IRQ = struct {
     pub const JOYPAD = 1 << 4;
@@ -405,6 +477,17 @@ test "the CPU can't get at OAM during the OAM scan, or VRAM and OAM while the PP
     mmu.mem[IO.STAT] = 0; // HBlank again, and the blocked writes went nowhere
     try testing.expectEqual(0x11, mmu.read(vram));
     try testing.expectEqual(0x22, mmu.read(oam));
+}
+
+test "addresses land in the right region, right up to the edges" {
+    try testing.expectEqual(.rom0, Region.of(0x0000));
+    try testing.expectEqual(.rom1, Region.of(0x7FFF));
+    try testing.expectEqual(.vram, Region.of(0x8000));
+    try testing.expectEqual(.echo, Region.of(0xFDFF));
+    try testing.expectEqual(.oam, Region.of(0xFE9F));
+    try testing.expectEqual(.unusable, Region.of(0xFEA0));
+    try testing.expectEqual(.io, Region.of(0xFF7F));
+    try testing.expectEqual(.ie, Region.of(0xFFFF));
 }
 
 test "DMA powers on as 0xFF" {
