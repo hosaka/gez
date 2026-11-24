@@ -108,6 +108,9 @@ fn reset(self: *Gameboy) !void {
     self.cpu = try Cpu.init(&self.mmu);
     self.ppu = try Ppu.init(&self.mmu);
     self.timer = try Timer.init(&self.mmu);
+    // the CPU runs the timer with every M-cycle it spends
+    self.cpu.timer = &self.timer;
+    self.cpu.ppu = &self.ppu;
 }
 
 /// Bytes sent over the serial port
@@ -140,14 +143,11 @@ pub fn tickOneFrame(self: *Gameboy) void {
     }
 }
 
-/// Runs one CPU instruction nd moves the timer and PPU on by the same amount.
+/// Runs one CPU instruction and moves the timer and PPU on by the same amount.
 /// Returns how many ticks it took.
 pub fn step(self: *Gameboy) usize {
     std.debug.assert(self.powered_on);
-    const cpu_ticks = self.cpu.tick();
-    self.timer.tick(cpu_ticks);
-    self.ppu.tick(cpu_ticks);
-    return cpu_ticks;
+    return self.cpu.tick();
 }
 
 const testing = std.testing;
@@ -235,6 +235,28 @@ test "power cycling resets the mapper, and RAM survives only with a battery" {
         try testing.expectEqual(0xFF, gameboy.mmu.read(0xA000)); // RAM is disabled again
         gameboy.mmu.write(0x0000, 0x0A);
         try testing.expectEqual(if (battery) 0x42 else 0x00, gameboy.mmu.read(0xA000));
+    }
+}
+
+test "a read happens in its own M-cycle, after the timer and PPU have caught up to it" {
+    // DIV is the top byte of a counter that goes up every T-cycle. `ldh a,(DIV)` reads it in its
+    // third M-cycle, so it sees the counter 12 T-cycles on from the start of the instruction.
+    inline for (.{ .{ 0x0100 - 12, 0x01 }, .{ 0x0100 - 13, 0x00 } }) |case| {
+        const counter, const div = case;
+        var rom = testRom(2, 0x00, 0x00);
+        rom[0x0100..0x0102].* = .{ 0xF0, 0x04 }; // ldh a, (DIV)
+        var cart = try Cart.init(testing.allocator, &rom);
+        defer cart.deinit();
+
+        var gameboy: Gameboy = undefined;
+        try gameboy.init(testing.allocator);
+        defer gameboy.deinit();
+        try gameboy.insertCart(&cart);
+        try gameboy.powerOn(.{ .skip_bootrom = true });
+
+        gameboy.mmu.div_counter = counter;
+        try testing.expectEqual(12, gameboy.step());
+        try testing.expectEqual(div, gameboy.cpu.reg.read(.A));
     }
 }
 

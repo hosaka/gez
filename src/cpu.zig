@@ -4,6 +4,8 @@ const assert = std.debug.assert;
 
 const Cart = @import("./cart.zig").Cart;
 const Mmu = @import("./memory.zig").Mmu;
+const Ppu = @import("./ppu.zig").Ppu;
+const Timer = @import("./timer.zig").Timer;
 const IO = @import("./memory.zig").IO;
 const IRQ = @import("./memory.zig").IRQ;
 const Instruction = @import("./instructions.zig").Instruction;
@@ -243,6 +245,8 @@ ime_scheduled: bool, // EI only enables IME after the next instruction
 halt: bool,
 halt_bug: bool,
 breakpoint: bool, // set when the CPU runs `LD B,B` (test ROMs and debuggers use it as a breakpoint)
+timer: ?*Timer, // the hardware runs off the same clock, null for CPU only tests
+ppu: ?*Ppu,
 
 pub fn init(mmu: *Mmu) !Cpu {
     return Cpu{
@@ -255,6 +259,8 @@ pub fn init(mmu: *Mmu) !Cpu {
         .halt = false,
         .halt_bug = false,
         .breakpoint = false,
+        .timer = null,
+        .ppu = null,
     };
 }
 
@@ -337,20 +343,19 @@ fn serviceInterrupt(self: *Cpu, pending: u8) void {
     // 5 M-cycles: 2 wait states, push PC (2), set PC (1)
     self.cycle();
     self.cycle();
-    self.reg.sp -%= 2;
-    self.write16(self.reg.sp, self.reg.pc);
+    self.push16(self.reg.pc);
     self.cycle();
     self.reg.pc = 0x0040 + @as(u16, bit) * 8;
     assert(self.ticks == 20);
 }
 
 pub fn read8(self: *Cpu, address: u16) u8 {
-    self.ticks += 4;
+    self.cycle();
     return self.mmu.read(address);
 }
 
 pub fn write8(self: *Cpu, address: u16, value: u8) void {
-    self.ticks += 4;
+    self.cycle();
     self.mmu.write(address, value);
 }
 
@@ -363,7 +368,16 @@ pub fn write16(self: *Cpu, address: u16, value: u16) void {
     self.write8(address +% 1, @intCast(value >> 8));
 }
 
+pub fn push16(self: *Cpu, value: u16) void {
+    self.reg.sp -%= 1;
+    self.write8(self.reg.sp, @intCast(value >> 8));
+    self.reg.sp -%= 1;
+    self.write8(self.reg.sp, @truncate(value));
+}
+
 pub fn cycle(self: *Cpu) void {
+    if (self.timer) |timer| timer.tick(4);
+    if (self.ppu) |ppu| ppu.tick(4);
     self.ticks += 4;
 }
 

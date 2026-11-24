@@ -838,8 +838,7 @@ fn call_cc(comptime flag: u8, comptime when_set: bool) Instruction {
             cpu.reg.pc +%= 2;
             if (is_flag(cpu, flag, when_set)) {
                 cpu.cycle();
-                cpu.reg.sp -%= 2;
-                cpu.write16(cpu.reg.sp, cpu.reg.pc);
+                cpu.push16(cpu.reg.pc);
                 cpu.reg.pc = address;
                 assert(cpu.ticks == 24);
             } else {
@@ -859,8 +858,7 @@ fn call(cpu: *Cpu) void {
     const address = cpu.read16(cpu.reg.pc);
     cpu.reg.pc +%= 2;
     cpu.cycle();
-    cpu.reg.sp -%= 2;
-    cpu.write16(cpu.reg.sp, cpu.reg.pc);
+    cpu.push16(cpu.reg.pc);
     cpu.reg.pc = address;
     assert(cpu.ticks == 24);
 }
@@ -891,14 +889,13 @@ fn push(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
             cpu.cycle();
-            cpu.reg.sp -%= 2;
 
             if (reg == .AF) {
                 // combine A<<8 | (F & 0xF0)
                 const address = (@as(u16, cpu.reg.read(.A)) << 8) | (@as(u16, cpu.reg.read(.F)) & 0xF0);
-                cpu.write16(cpu.reg.sp, address);
+                cpu.push16(address);
             } else {
-                cpu.write16(cpu.reg.sp, cpu.reg.read(reg));
+                cpu.push16(cpu.reg.read(reg));
             }
 
             assert(cpu.ticks == 16);
@@ -911,8 +908,7 @@ fn rst(comptime address: u8) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
             cpu.cycle();
-            cpu.reg.sp -%= 2;
-            cpu.write16(cpu.reg.sp, cpu.reg.pc);
+            cpu.push16(cpu.reg.pc);
             cpu.reg.pc = address;
             assert(cpu.ticks == 16);
         }
