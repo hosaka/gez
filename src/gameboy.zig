@@ -5,7 +5,6 @@ const Cpu = @import("./cpu.zig").Cpu;
 const IO = @import("./memory.zig").IO;
 const Mmu = @import("./memory.zig").Mmu;
 const Ppu = @import("./ppu.zig").Ppu;
-const Timer = @import("./timer.zig").Timer;
 
 const MasterClock = 4_194_304; // Hz
 
@@ -23,6 +22,7 @@ test {
     // pull in all the tests
     _ = @import("./cart.zig");
     _ = @import("./cpu.zig");
+    _ = @import("./dma.zig");
     _ = @import("./instructions.zig");
     _ = @import("./mbc.zig");
     _ = @import("./memory.zig");
@@ -33,7 +33,6 @@ test {
 mmu: Mmu,
 cpu: Cpu,
 ppu: Ppu,
-timer: Timer,
 // apu: apu.Apu,
 powered_on: bool,
 
@@ -107,9 +106,7 @@ fn reset(self: *Gameboy) !void {
     self.mmu.reset();
     self.cpu = try Cpu.init(&self.mmu);
     self.ppu = try Ppu.init(&self.mmu);
-    self.timer = try Timer.init(&self.mmu);
-    // the CPU runs the timer with every M-cycle it spends
-    self.cpu.timer = &self.timer;
+    // the CPU runs the PPU with every M-cycle it spends (the timer and DMA come with the MMU)
     self.cpu.ppu = &self.ppu;
 }
 
@@ -254,7 +251,7 @@ test "a read happens in its own M-cycle, after the timer and PPU have caught up 
         try gameboy.insertCart(&cart);
         try gameboy.powerOn(.{ .skip_bootrom = true });
 
-        gameboy.mmu.div_counter = counter;
+        gameboy.mmu.timer.counter = counter;
         try testing.expectEqual(12, gameboy.step());
         try testing.expectEqual(div, gameboy.cpu.reg.read(.A));
     }

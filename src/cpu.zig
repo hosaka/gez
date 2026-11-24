@@ -5,7 +5,6 @@ const assert = std.debug.assert;
 const Cart = @import("./cart.zig").Cart;
 const Mmu = @import("./memory.zig").Mmu;
 const Ppu = @import("./ppu.zig").Ppu;
-const Timer = @import("./timer.zig").Timer;
 const IO = @import("./memory.zig").IO;
 const IRQ = @import("./memory.zig").IRQ;
 const Instruction = @import("./instructions.zig").Instruction;
@@ -183,7 +182,7 @@ test "HALT waits for an interrupt, even with IME off" {
     try testing.expectEqual(0x0101, cpu.reg.pc);
 
     mmu.write(IO.IF, IRQ.TIMER);
-    _ = cpu.tick(); // wakes up, IME is off so no handler
+    _ = cpu.tick(); // wakes up, IME is off so no handler, it just runs the next instruction
     try testing.expect(!cpu.halt);
     try testing.expectEqual(1, cpu.reg.read(.A));
     try testing.expectEqual(0x0102, cpu.reg.pc);
@@ -245,8 +244,7 @@ ime_scheduled: bool, // EI only enables IME after the next instruction
 halt: bool,
 halt_bug: bool,
 breakpoint: bool, // set when the CPU runs `LD B,B` (test ROMs and debuggers use it as a breakpoint)
-timer: ?*Timer, // the hardware runs off the same clock, null for CPU only tests
-ppu: ?*Ppu,
+ppu: ?*Ppu, // the hardware runs off the same clock, null for CPU only tests
 
 pub fn init(mmu: *Mmu) !Cpu {
     return Cpu{
@@ -259,7 +257,6 @@ pub fn init(mmu: *Mmu) !Cpu {
         .halt = false,
         .halt_bug = false,
         .breakpoint = false,
-        .timer = null,
         .ppu = null,
     };
 }
@@ -273,14 +270,16 @@ pub fn tick(self: *Cpu) usize {
 }
 
 fn step(self: *Cpu) void {
+    // was there an EI right before this instruction?
+    const enable_ime = self.ime_scheduled;
+
+    // fetch
+    const opcode: u8 = self.read8(self.reg.pc);
     const pending = self.pendingInterrupts();
 
-    // HALT sleeps until an interrupt is pending, this happens even when IME is off
+    // HALT keeps doing this fetch and throwing it away until an interrupt is pending
     if (self.halt) {
-        if (pending == 0) {
-            self.cycle();
-            return;
-        }
+        if (pending == 0) return;
         self.halt = false;
     }
 
@@ -288,12 +287,6 @@ fn step(self: *Cpu) void {
         self.serviceInterrupt(pending);
         return;
     }
-
-    // was there an EI right before this instruction?
-    const enable_ime = self.ime_scheduled;
-
-    // fetch
-    const opcode: u8 = self.read8(self.reg.pc);
     // if (opcode == 0xCB) {
     //     const cb_opcode: u8 = self.mmu.read(self.reg.pc + 1);
     //     std.debug.print("PC 0x{X:0>4} 0x{X:0>2} {s}\n", .{ self.reg.pc, opcode, CBInstructionNames[cb_opcode] });
@@ -340,8 +333,6 @@ fn serviceInterrupt(self: *Cpu, pending: u8) void {
     const bit: u3 = @intCast(@ctz(pending));
     self.mmu.write(IO.IF, self.mmu.read(IO.IF) & ~(@as(u8, 1) << bit));
 
-    // 5 M-cycles: 2 wait states, push PC (2), set PC (1)
-    self.cycle();
     self.cycle();
     self.push16(self.reg.pc);
     self.cycle();
@@ -376,7 +367,7 @@ pub fn push16(self: *Cpu, value: u16) void {
 }
 
 pub fn cycle(self: *Cpu) void {
-    if (self.timer) |timer| timer.tick(4);
+    self.mmu.tick(); // timer, DMA
     if (self.ppu) |ppu| ppu.tick(4);
     self.ticks += 4;
 }
@@ -403,10 +394,7 @@ pub fn setup(self: *Cpu) void {
     self.mmu.mem[IO.P1] = 0xCF;
     self.mmu.mem[IO.SB] = 0x00;
     self.mmu.mem[IO.SC] = 0x7E;
-    self.mmu.div_counter = 0xAB00; // DIV is the upper byte of the counter
-    self.mmu.mem[IO.TIMA] = 0x00;
-    self.mmu.mem[IO.TMA] = 0x00;
-    self.mmu.mem[IO.TAC] = 0xF8;
+    self.mmu.timer = .{ .counter = 0xAB00, .tima = 0x00, .tma = 0x00, .tac = 0xF8 }; // DIV is the counter's top byte
     self.mmu.mem[IO.IF] = 0xE1;
     self.mmu.mem[IO.NR10] = 0x80;
     self.mmu.mem[IO.NR11] = 0xBF;

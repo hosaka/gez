@@ -2,6 +2,8 @@ const std = @import("std");
 const assert = std.debug.assert;
 
 const Cart = @import("./cart.zig").Cart;
+const Dma = @import("./dma.zig").Dma;
+const Timer = @import("./timer.zig").Timer;
 
 pub const Mmu = struct {
     // 65,536 bits can be accessed by the 8 bit cpu with a 16 bit bus
@@ -14,11 +16,14 @@ pub const Mmu = struct {
     /// Use `Gameboy.insertCart()/ejectCart()` rather than setting this directly.
     cart: ?*Cart,
 
-    /// internal 16-bit system counter, DIV is its upper byte
-    div_counter: u16,
+    /// DIV, TIMA, TMA and TAC
+    timer: Timer,
 
     /// bytes sent over the serial port
     serial_out: std.ArrayList(u8),
+
+    /// OAM DMA, it copies into OAM over the bus
+    dma: Dma,
 
     rom0: []u8,
     rom1: []u8,
@@ -42,7 +47,8 @@ pub const Mmu = struct {
             .mem = block,
             .allocator = allocator,
             .cart = null,
-            .div_counter = 0,
+            .timer = .{},
+            .dma = .{},
             .serial_out = .empty,
             .rom0 = Region.rom0.slice(block),
             .rom1 = Region.rom1.slice(block),
@@ -73,7 +79,8 @@ pub const Mmu = struct {
         // https://gbdev.io/pandocs/Power_Up_Sequence.html#hardware-registers
         self.mem[IO.DMA] = 0xFF;
 
-        self.div_counter = 0;
+        self.timer = .{};
+        self.dma = .{};
         self.serial_out.clearRetainingCapacity();
     }
 
@@ -94,10 +101,10 @@ pub const Mmu = struct {
             .cart_ram => {
                 return self.readCart(addr);
             },
-            // while PPU is using VRAM and OAM the CPU gets 0xFF
+            // while the PPU or DMA are using VRAM and OAM the CPU gets 0xFF
             // https://gbdev.io/pandocs/Accessing_VRAM_and_OAM.html
             .vram, .oam => {
-                if (self.blockedByPpu(addr)) return 0xFF;
+                if (self.blockedForCpu(addr)) return 0xFF;
                 return self.mem[addr];
             },
             // Echo RAM, mirror of C000-DDFF
@@ -121,9 +128,9 @@ pub const Mmu = struct {
                     cart.write(addr, value);
                 }
             },
-            // while PPU is using VRAM and OAM the writes go nowhere
+            // while the PPU or DMA are using VRAM and OAM the writes go nowhere
             .vram, .oam => {
-                if (self.blockedByPpu(addr)) return;
+                if (self.blockedForCpu(addr)) return;
                 self.mem[addr] = value;
             },
             // Echo RAM, mirror of C000-DDFF
@@ -140,12 +147,26 @@ pub const Mmu = struct {
     }
 
     /// The PPU reads OAM during the OAM scan (mode 2), and VRAM and OAM while it draws (mode 3).
-    fn blockedByPpu(self: *const Mmu, addr: u16) bool {
+    fn blockedForCpu(self: *const Mmu, addr: u16) bool {
         const mode: u2 = @truncate(self.mem[IO.STAT]);
         return switch (Region.of(addr)) {
             .vram => mode == 3,
-            .oam => mode == 2 or mode == 3,
+            .oam => mode == 2 or mode == 3 or self.dma.isCopying(),
             else => false,
+        };
+    }
+
+    pub fn tick(self: *Mmu) void {
+        if (self.timer.tick()) self.mem[IO.IF] |= IRQ.TIMER;
+        self.dma.tick(self);
+    }
+
+    /// What OAM DMA reads from `addr`.
+    pub fn dmaRead(self: *Mmu, addr: u16) u8 {
+        return switch (Region.of(addr)) {
+            .rom0, .rom1, .cart_ram => self.readCart(addr),
+            .vram, .wram0, .wram1 => self.mem[addr],
+            .echo, .oam, .unusable, .io, .hram, .ie => self.mem[addr - 0x2000],
         };
     }
 
@@ -155,7 +176,7 @@ pub const Mmu = struct {
             // https://gbdev.io/pandocs/Joypad_Input.html
             // bits 5-4 select buttons/d-pad, 3-0 buttons (0 = pressed)
             IO.P1 => (self.mem[IO.P1] & 0x30) | 0x0F,
-            IO.DIV => @as(u8, @truncate(self.div_counter >> 8)),
+            IO.DIV, IO.TIMA, IO.TMA, IO.TAC => self.timer.read(addr),
             else => self.mem[addr],
         };
         return value | IoReadOnes[addr - IO.P1];
@@ -167,12 +188,16 @@ pub const Mmu = struct {
             IO.P1 => {
                 self.mem[IO.P1] = value & 0x30;
             },
-            // writing anything to DIV resets the whole internal counter
-            IO.DIV => {
-                self.div_counter = 0;
+            IO.DIV, IO.TIMA, IO.TMA, IO.TAC => {
+                self.timer.write(addr, value);
             },
             IO.IF => {
                 self.mem[IO.IF] = value & 0x1F;
+            },
+            // copies XX00-XX9F into OAM, and reads back as what was written
+            IO.DMA => {
+                self.mem[IO.DMA] = value;
+                self.dma.start(value);
             },
             // The CPU can only pick which STAT interrupts it wants (bits 3-6). The mode (bits 0-1)
             // and LY=LYC (bit 2) are what the PPU is doing, so they're left alone.
