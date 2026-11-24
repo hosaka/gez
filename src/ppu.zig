@@ -81,6 +81,7 @@ pub const TicksPerFrame = 70224;
 
 mmu: *Mmu,
 ticks: usize, // aka dots
+lcd_just_on: bool, // the LCD has just been switched on
 bg_fifo: [PixelFifoSize]Pixel,
 sprite_fifo: [PixelFifoSize]Pixel,
 framebuffer: [ScreenHeight][ScreenWidth]Shade,
@@ -94,6 +95,7 @@ pub fn init(mmu: *Mmu) !Ppu {
     return Ppu{
         .mmu = mmu,
         .ticks = 0,
+        .lcd_just_on = false,
         .bg_fifo = @splat(pixel),
         .sprite_fifo = @splat(pixel),
         .framebuffer = @splat(@splat(.white)),
@@ -103,8 +105,12 @@ pub fn init(mmu: *Mmu) !Ppu {
 pub fn tick(self: *Ppu, cpu_ticks: usize) void {
     const lcdc = self.mmu.read(IO.LCDC);
     if ((lcdc & LCDC.PPU_ENABLE) == 0) {
+        // switched off, the PPU waits at the start of line 0 and STAT reads as mode 0
+        // https://gbdev.io/pandocs/STAT.html
         self.ticks = 0;
         self.mmu.mem[IO.LY] = 0;
+        self.mmu.mem[IO.STAT] &= ~STAT.PPU_MODE;
+        self.lcd_just_on = true;
         return;
     }
 
@@ -157,7 +163,16 @@ pub fn tick(self: *Ppu, cpu_ticks: usize) void {
         },
         MODE.HBLANK => {
             // todo: technically hblank is entered when LX == 160 no?
-            if (self.ticks >= 204) {
+            if (self.lcd_just_on) {
+                // where the OAM scan would be on the first line, then on to drawing it
+                if (self.ticks >= 80) {
+                    self.ticks -= 80;
+                    self.lcd_just_on = false;
+                    status |= MODE.DRAW;
+                } else {
+                    status |= MODE.HBLANK;
+                }
+            } else if (self.ticks >= 204) {
                 self.ticks -= 204;
 
                 ly += 1;
@@ -256,4 +271,37 @@ fn draw_scanline(self: *Ppu, ly: u16) void {
 
 pub fn isEnabled(self: *Ppu) bool {
     return self.mmu.read(IO.LCDC) & LCDC.PPU_ENABLE != 0;
+}
+
+const testing = std.testing;
+
+fn modeOf(mmu: *Mmu) u8 {
+    return mmu.read(IO.STAT) & STAT.PPU_MODE;
+}
+
+test "with the LCD off it's line 0 in mode 0, and the first line back on has no OAM scan" {
+    var mmu = try Mmu.init(testing.allocator);
+    defer mmu.deinit();
+    var ppu = try Ppu.init(&mmu);
+
+    mmu.write(IO.LCDC, LCDC.PPU_ENABLE);
+    while (mmu.read(IO.LY) != 144) ppu.tick(4);
+    try testing.expectEqual(MODE.VBLANK, modeOf(&mmu));
+
+    // games switch the LCD off during VBlank
+    mmu.write(IO.LCDC, 0);
+    ppu.tick(4);
+    try testing.expectEqual(0, mmu.read(IO.LY));
+    try testing.expectEqual(MODE.HBLANK, modeOf(&mmu));
+
+    mmu.write(IO.LCDC, LCDC.PPU_ENABLE);
+    var dots: usize = 0;
+    while (modeOf(&mmu) == MODE.HBLANK) : (dots += 4) ppu.tick(4);
+    try testing.expectEqual(80, dots);
+    try testing.expectEqual(MODE.DRAW, modeOf(&mmu));
+
+    // and it's still a whole line long
+    while (mmu.read(IO.LY) == 0) : (dots += 4) ppu.tick(4);
+    try testing.expectEqual(456, dots);
+    try testing.expectEqual(MODE.OAM, modeOf(&mmu));
 }

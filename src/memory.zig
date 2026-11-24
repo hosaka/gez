@@ -94,22 +94,8 @@ pub const Mmu = struct {
             0xE000...0xFDFF => {
                 return self.mem[addr - 0x2000];
             },
-            // Joypad, there's no input yet so nothing is ever pressed
-            // https://gbdev.io/pandocs/Joypad_Input.html
-            IO.P1 => {
-                // bits 7-6 unused (read 1), 5-4 select buttons/d-pad, 3-0 buttons (0 = pressed)
-                return 0xC0 | (self.mem[IO.P1] & 0x30) | 0x0F;
-            },
-            IO.DIV => {
-                return @truncate(self.div_counter >> 8);
-            },
-            // only the bottom 5 bits of IF exist, the rest read as 1
-            IO.IF => {
-                return 0xE0 | self.mem[IO.IF];
-            },
-            // bit 7 of STAT doesn't exist and reads as 1
-            IO.STAT => {
-                return 0x80 | self.mem[IO.STAT];
+            IO.P1...0xFF7F => {
+                return self.readIo(addr);
             },
             else => {
                 return self.mem[addr];
@@ -158,6 +144,10 @@ pub const Mmu = struct {
             },
             // LY is the line the PPU is on, it's read-only
             IO.LY => {},
+            // only the power switch (bit 7) is writable, bits 0-3 say which channels are playing
+            IO.NR52 => {
+                self.mem[IO.NR52] = value & 0x80;
+            },
             // Serial transfer, no link cable, so just collect whatever is sent
             IO.SC => {
                 if (value & 0x81 == 0x81) {
@@ -179,11 +169,81 @@ pub const Mmu = struct {
         }
     }
 
+    fn readIo(self: *Mmu, addr: u16) u8 {
+        const value = switch (addr) {
+            // Joypad, there's no input yet so nothing is ever pressed
+            // https://gbdev.io/pandocs/Joypad_Input.html
+            // bits 5-4 select buttons/d-pad, 3-0 buttons (0 = pressed)
+            IO.P1 => (self.mem[IO.P1] & 0x30) | 0x0F,
+            IO.DIV => @as(u8, @truncate(self.div_counter >> 8)),
+            else => self.mem[addr],
+        };
+        return value | IoReadOnes[addr - IO.P1];
+    }
+
     fn readCart(self: *Mmu, addr: u16) u8 {
         // with nothing in the slot the data lines are pulled high
         const cart = self.cart orelse return 0xFF;
         return cart.read(addr);
     }
+};
+
+/// The bits of FF00-FF7F that always read as 1.
+/// Bits that don't exist, write-only bits, and whole registers that aren't there on a DMG.
+/// https://gbdev.io/pandocs/Hardware_Reg_List.html
+/// https://gbdev.io/pandocs/Audio_Registers.html
+const IoReadOnes: [0x80]u8 = ones: {
+    var ones: [0x80]u8 = @splat(0xFF); // nothing there
+    const registers = [_]struct { u16, u8 }{
+        .{ IO.P1, 0xC0 },
+        .{ IO.SB, 0x00 },
+        .{ IO.SC, 0x7E },
+        .{ IO.DIV, 0x00 },
+        .{ IO.TIMA, 0x00 },
+        .{ IO.TMA, 0x00 },
+        .{ IO.TAC, 0xF8 },
+        .{ IO.IF, 0xE0 },
+        // sound: the length timers, periods and trigger bits are write-only
+        .{ IO.NR10, 0x80 },
+        .{ IO.NR11, 0x3F },
+        .{ IO.NR12, 0x00 },
+        .{ IO.NR13, 0xFF },
+        .{ IO.NR14, 0xBF },
+        .{ IO.NR21, 0x3F },
+        .{ IO.NR22, 0x00 },
+        .{ IO.NR23, 0xFF },
+        .{ IO.NR24, 0xBF },
+        .{ IO.NR30, 0x7F },
+        .{ IO.NR31, 0xFF },
+        .{ IO.NR32, 0x9F },
+        .{ IO.NR33, 0xFF },
+        .{ IO.NR34, 0xBF },
+        .{ IO.NR41, 0xFF },
+        .{ IO.NR42, 0x00 },
+        .{ IO.NR43, 0x00 },
+        .{ IO.NR44, 0xBF },
+        .{ IO.NR50, 0x00 },
+        .{ IO.NR51, 0x00 },
+        .{ IO.NR52, 0x70 },
+        .{ IO.LCDC, 0x00 },
+        .{ IO.STAT, 0x80 },
+        .{ IO.SCY, 0x00 },
+        .{ IO.SCX, 0x00 },
+        .{ IO.LY, 0x00 },
+        .{ IO.LYC, 0x00 },
+        .{ IO.DMA, 0x00 },
+        .{ IO.BGP, 0x00 },
+        .{ IO.OBP0, 0x00 },
+        .{ IO.OBP1, 0x00 },
+        .{ IO.WY, 0x00 },
+        .{ IO.WX, 0x00 },
+    };
+    for (registers) |register| {
+        const addr, const mask = register;
+        ones[addr - IO.P1] = mask;
+    }
+    @memset(ones[0x30..0x40], 0x00); // wave RAM
+    break :ones ones;
 };
 
 pub const IRQ = struct {
@@ -307,4 +367,31 @@ test "the CPU can't change STAT's mode or LY, they belong to the PPU" {
 
     try testing.expectEqual(0xC1, mmu.read(IO.STAT)); // still VBlank, bit 7 reads 1
     try testing.expectEqual(144, mmu.read(IO.LY));
+}
+
+test "bits that don't exist or are write-only read as 1" {
+    var mmu = try Mmu.init(testing.allocator);
+    defer mmu.deinit();
+
+    const cases = [_]struct { u16, u8 }{
+        .{ IO.SC, 0x7E },
+        .{ IO.TAC, 0xF8 },
+        .{ IO.IF, 0xE0 },
+        .{ IO.NR13, 0xFF }, // write-only
+        .{ IO.NR52, 0x70 },
+        .{ 0xFF03, 0xFF }, // nothing there
+        .{ IO.BANK, 0xFF }, // only the bootrom sees it
+        .{ IO.VBK, 0xFF }, // CGB only
+    };
+    for (cases) |case| {
+        const addr, const ones = case;
+        mmu.write(addr, 0x00);
+        try testing.expectEqual(ones, mmu.read(addr));
+    }
+
+    // NR52's channel bits can't be written, all of IE can
+    mmu.write(IO.NR52, 0xFF);
+    try testing.expectEqual(0xF0, mmu.read(IO.NR52));
+    mmu.write(IO.IE, 0xFF);
+    try testing.expectEqual(0xFF, mmu.read(IO.IE));
 }
