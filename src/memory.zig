@@ -25,6 +25,9 @@ pub const Mmu = struct {
     /// OAM DMA, it copies into OAM over the bus
     dma: Dma,
 
+    /// what the PPU's using, so the CPU can't
+    ppu_locks: PpuLocks,
+
     rom0: []u8,
     rom1: []u8,
     vram: []u8,
@@ -49,6 +52,7 @@ pub const Mmu = struct {
             .cart = null,
             .timer = .{},
             .dma = .{},
+            .ppu_locks = .{},
             .serial_out = .empty,
             .rom0 = Region.rom0.slice(block),
             .rom1 = Region.rom1.slice(block),
@@ -81,6 +85,7 @@ pub const Mmu = struct {
 
         self.timer = .{};
         self.dma = .{};
+        self.ppu_locks = .{};
         self.serial_out.clearRetainingCapacity();
     }
 
@@ -104,7 +109,7 @@ pub const Mmu = struct {
             // while the PPU or DMA are using VRAM and OAM the CPU gets 0xFF
             // https://gbdev.io/pandocs/Accessing_VRAM_and_OAM.html
             .vram, .oam => {
-                if (self.blockedForCpu(addr)) return 0xFF;
+                if (self.blockedForCpu(addr, .read)) return 0xFF;
                 return self.mem[addr];
             },
             // Echo RAM, mirror of C000-DDFF
@@ -130,7 +135,7 @@ pub const Mmu = struct {
             },
             // while the PPU or DMA are using VRAM and OAM the writes go nowhere
             .vram, .oam => {
-                if (self.blockedForCpu(addr)) return;
+                if (self.blockedForCpu(addr, .write)) return;
                 self.mem[addr] = value;
             },
             // Echo RAM, mirror of C000-DDFF
@@ -146,12 +151,12 @@ pub const Mmu = struct {
         }
     }
 
-    /// The PPU reads OAM during the OAM scan (mode 2), and VRAM and OAM while it draws (mode 3).
-    fn blockedForCpu(self: *const Mmu, addr: u16) bool {
-        const mode: u2 = @truncate(self.mem[IO.STAT]);
+    /// The PPU locks OAM for the OAM scan, and OAM and VRAM while it draws.
+    fn blockedForCpu(self: *const Mmu, addr: u16, comptime access: enum { read, write }) bool {
+        const locks = self.ppu_locks;
         return switch (Region.of(addr)) {
-            .vram => mode == 3,
-            .oam => mode == 2 or mode == 3 or self.dma.isCopying(),
+            .vram => if (access == .read) locks.vram_read else locks.vram_write,
+            .oam => self.dma.isCopying() or (if (access == .read) locks.oam_read else locks.oam_write),
             else => false,
         };
     }
@@ -358,6 +363,15 @@ comptime {
     assert(next == 0x10000);
 }
 
+/// What locks the PPU imposes on the CPU. Reads are locked a little earlier than writes.
+/// https://gbdev.io/pandocs/Accessing_VRAM_and_OAM.html
+pub const PpuLocks = struct {
+    oam_read: bool = false,
+    oam_write: bool = false,
+    vram_read: bool = false,
+    vram_write: bool = false,
+};
+
 pub const IRQ = struct {
     pub const JOYPAD = 1 << 4;
     pub const SERIAL = 1 << 3;
@@ -481,27 +495,25 @@ test "the CPU can't change STAT's mode or LY, they belong to the PPU" {
     try testing.expectEqual(144, mmu.read(IO.LY));
 }
 
-test "the CPU can't get at OAM during the OAM scan, or VRAM and OAM while the PPU draws" {
+test "the CPU can't get at OAM or VRAM while the PPU has them locked" {
     var mmu = try Mmu.init(testing.allocator);
     defer mmu.deinit();
     const vram = 0x8000;
     const oam = 0xFE00;
-    mmu.write(vram, 0x11); // HBlank, both are free
+    mmu.write(vram, 0x11); // both are free
     mmu.write(oam, 0x22);
 
-    mmu.mem[IO.STAT] = 2; // OAM scan
-    try testing.expectEqual(0x11, mmu.read(vram));
+    mmu.ppu_locks = .{ .oam_read = true }; // OAM reads get locked first
     try testing.expectEqual(0xFF, mmu.read(oam));
     mmu.write(oam, 0x33);
-
-    mmu.mem[IO.STAT] = 3; // drawing
+    mmu.ppu_locks = .{ .oam_read = true, .oam_write = true, .vram_read = true, .vram_write = true };
     try testing.expectEqual(0xFF, mmu.read(vram));
-    try testing.expectEqual(0xFF, mmu.read(oam));
     mmu.write(vram, 0x44);
+    mmu.write(oam, 0x55);
 
-    mmu.mem[IO.STAT] = 0; // HBlank again, and the blocked writes went nowhere
+    mmu.ppu_locks = .{};
     try testing.expectEqual(0x11, mmu.read(vram));
-    try testing.expectEqual(0x22, mmu.read(oam));
+    try testing.expectEqual(0x33, mmu.read(oam)); // only the write while it was all locked went nowhere
 }
 
 test "addresses land in the right region, right up to the edges" {

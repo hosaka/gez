@@ -80,9 +80,11 @@ pub const ScreenHeight: u8 = 144;
 pub const TicksPerFrame = 70224;
 
 mmu: *Mmu,
-ticks: usize, // aka dots
 line: u8, // the line the PPU is on
-lcd_just_on: bool, // the LCD has just been switched on
+dot: u16, // dots into the line, 0-455
+lcd_just_on: bool, // on the first line since the LCD was switched on
+mode3_length: u16, // drawing takes longer with fine scrolling
+stat_irq: bool, // the STAT interrupt line, it fires on the way up
 bg_fifo: [PixelFifoSize]Pixel,
 sprite_fifo: [PixelFifoSize]Pixel,
 framebuffer: [ScreenHeight][ScreenWidth]Shade,
@@ -95,9 +97,11 @@ pub fn init(mmu: *Mmu) !Ppu {
     };
     return Ppu{
         .mmu = mmu,
-        .ticks = 0,
         .line = 0,
+        .dot = 0,
         .lcd_just_on = false,
+        .mode3_length = 172,
+        .stat_irq = false,
         .bg_fifo = @splat(pixel),
         .sprite_fifo = @splat(pixel),
         .framebuffer = @splat(@splat(.white)),
@@ -108,128 +112,101 @@ pub fn init(mmu: *Mmu) !Ppu {
 /// line 153, where LY already reads 0. LY goes to 1 120 M-cycles after 0x0100.
 pub fn setup(self: *Ppu) void {
     self.line = 153;
-    self.ticks = 456 - 24;
+    self.dot = TicksPerScanline - 24;
 }
 
 pub fn tick(self: *Ppu, cpu_ticks: usize) void {
-    const lcdc = self.mmu.read(IO.LCDC);
+    const lcdc = self.mmu.mem[IO.LCDC];
     if ((lcdc & LCDC.PPU_ENABLE) == 0) {
         // switched off, the PPU waits at the start of line 0 and STAT reads as mode 0
+        // the LY=LYC flag keeps whatever it was, as nothing's comparing
         // https://gbdev.io/pandocs/STAT.html
-        self.ticks = 0;
         self.line = 0;
+        self.dot = 0;
         self.mmu.mem[IO.LY] = 0;
         self.mmu.mem[IO.STAT] &= ~STAT.PPU_MODE;
+        self.mmu.ppu_locks = .{};
         self.lcd_just_on = true;
         return;
     }
 
-    self.ticks += cpu_ticks;
-
-    var status = self.mmu.mem[IO.STAT];
-    status &= ~STAT.LYC_LY_EQUAL;
-
-    const mode = status & STAT.PPU_MODE;
-    status &= ~STAT.PPU_MODE;
-
-    var line = self.line;
-
-    // lyc interrupt, against LY rather than the line, so LYC=0 already matches on line 153
-    if (self.mmu.mem[IO.LY] == self.mmu.read(IO.LYC)) {
-        status |= STAT.LYC_LY_EQUAL;
-        if (status & STAT.LYC_IRQ != 0) {
-            self.mmu.write(IO.IF, self.mmu.read(IO.IF) | IRQ.LCD);
-        }
+    const before = self.dot;
+    self.dot += @intCast(cpu_ticks);
+    if (before < TicksPerOAM and self.dot >= TicksPerOAM) {
+        // the low 3 bits of SCX make drawing take longer, with the pixels it throws away
+        self.mode3_length = 172 + (self.mmu.mem[IO.SCX] & 0x07);
+    }
+    if (self.dot >= TicksPerScanline) {
+        self.dot -= TicksPerScanline;
+        self.line = if (self.line == 153) 0 else self.line + 1;
+        self.lcd_just_on = false;
     }
 
-    switch (mode) {
-        MODE.OAM => {
-            if (self.ticks >= 80) {
-                self.ticks -= 80;
-
-                if (status & STAT.OAM_IRQ != 0) {
-                    self.mmu.write(IO.IF, self.mmu.read(IO.IF) | IRQ.LCD);
-                }
-                status |= MODE.DRAW;
-            } else {
-                status |= MODE.OAM;
-            }
-        },
-        MODE.DRAW => {
-            if (self.ticks >= 172) {
-                self.ticks -= 172;
-
-                if (status & STAT.HBLANK_IRQ != 0) {
-                    self.mmu.write(IO.IF, self.mmu.read(IO.IF) | IRQ.LCD);
-                }
-                status |= MODE.HBLANK;
-
-                if (line < 144) {
-                    self.draw_scanline(line);
-                }
-            } else {
-                status |= MODE.DRAW;
-            }
-        },
-        MODE.HBLANK => {
-            // todo: technically hblank is entered when LX == 160 no?
-            if (self.lcd_just_on) {
-                // where the OAM scan would be on the first line, then on to drawing it
-                if (self.ticks >= 80) {
-                    self.ticks -= 80;
-                    self.lcd_just_on = false;
-                    status |= MODE.DRAW;
-                } else {
-                    status |= MODE.HBLANK;
-                }
-            } else if (self.ticks >= 204) {
-                self.ticks -= 204;
-
-                line += 1;
-
-                if (line == 144) {
-                    status |= MODE.VBLANK;
-                    if (status & STAT.VBLANK_IRQ != 0) {
-                        self.mmu.write(IO.IF, self.mmu.read(IO.IF) | IRQ.LCD);
-                    }
-                    self.mmu.write(IO.IF, self.mmu.read(IO.IF) | IRQ.VBLANK);
-                } else {
-                    status |= MODE.OAM;
-                }
-                self.line = line;
-                self.mmu.mem[IO.LY] = line;
-            } else {
-                status |= MODE.HBLANK;
-            }
-        },
-        MODE.VBLANK => {
-            if (self.ticks >= 456) {
-                self.ticks -= 456;
-
-                if (line == 153) {
-                    line = 0;
-                    status |= MODE.OAM;
-                } else {
-                    line += 1;
-                    status |= MODE.VBLANK;
-                }
-                self.line = line;
-                self.mmu.mem[IO.LY] = line;
-            } else {
-                status |= MODE.VBLANK;
-            }
-            // LY only reads 153 for the first M-cycle of line 153, then 0 for the rest of it
-            // (gbmicrotest line_153_ly_*)
-            if (line == 153 and self.ticks >= 4) {
-                self.mmu.mem[IO.LY] = 0;
-            }
-        },
-        else => unreachable,
+    const status = self.mmu.mem[IO.STAT];
+    const old_mode = status & STAT.PPU_MODE;
+    const mode = self.currentMode();
+    if (mode != old_mode) {
+        if (mode == MODE.HBLANK and old_mode == MODE.DRAW) self.drawScanline(self.line);
+        if (mode == MODE.VBLANK) self.mmu.mem[IO.IF] |= IRQ.VBLANK;
     }
-    self.mmu.mem[IO.STAT] = status;
+
+    const ly = self.currentLy();
+    self.mmu.mem[IO.LY] = ly;
+
+    // LY changes 4 dots before the line does, and LY=LYC is false for those 4 dots,
+    // apart from line 153 where LY has been 0 for a while already
+    const ly_changing = self.dot >= TicksPerScanline - 4 and self.line != 153;
+    const lyc_equal = !ly_changing and ly == self.mmu.mem[IO.LYC];
+
+    // The STAT interrupt goes off when any of the conditions it's watching becomes true, while
+    // none of them were, so one that stays true blocks the others. The OAM one also goes off
+    // as VBlank starts.
+    // https://gbdev.io/pandocs/Interrupt_Sources.html#int-48--stat-interrupt
+    const oam_start = mode == MODE.OAM or (self.line == 144 and self.dot == 0);
+    const stat_irq = (lyc_equal and status & STAT.LYC_IRQ != 0) or
+        (oam_start and status & STAT.OAM_IRQ != 0) or
+        (mode == MODE.VBLANK and status & STAT.VBLANK_IRQ != 0) or
+        (mode == MODE.HBLANK and status & STAT.HBLANK_IRQ != 0);
+    if (stat_irq and !self.stat_irq) self.mmu.mem[IO.IF] |= IRQ.LCD;
+    self.stat_irq = stat_irq;
+
+    self.mmu.mem[IO.STAT] = (status & ~(STAT.PPU_MODE | STAT.LYC_LY_EQUAL)) |
+        (if (lyc_equal) STAT.LYC_LY_EQUAL else 0) | mode;
+
+    // What the CPU's locked out of doesn't quite line up with STAT. Reads of OAM are locked from
+    // when LY changes for the next line's OAM scan, and reads of VRAM 4 dots before drawing.
+    // Writes to OAM are locked for the OAM scan apart from its last 4 dots, and both are
+    // locked while drawing. The first line after switching on has no OAM scan.
+    const visible = self.line < ScreenHeight;
+    const drawn = self.dot >= TicksPerOAM + self.mode3_length;
+    const drawing = visible and self.dot >= TicksPerOAM and !drawn;
+    const oam_scan = visible and self.dot < TicksPerOAM and !self.lcd_just_on;
+    const next_line_visible = self.line < ScreenHeight - 1 or self.line == 153;
+    const vram_read_from: u16 = if (self.lcd_just_on) TicksPerOAM else TicksPerOAM - 4;
+    self.mmu.ppu_locks = .{
+        .oam_read = oam_scan or drawing or (ly_changing and next_line_visible),
+        .oam_write = (oam_scan and self.dot < TicksPerOAM - 4) or drawing,
+        .vram_read = visible and self.dot >= vram_read_from and !drawn,
+        .vram_write = drawing,
+    };
 }
 
-fn draw_scanline(self: *Ppu, ly: u16) void {
+fn currentMode(self: *const Ppu) u8 {
+    if (self.line >= ScreenHeight) return MODE.VBLANK;
+    if (self.dot < TicksPerOAM) return if (self.lcd_just_on) MODE.HBLANK else MODE.OAM;
+    if (self.dot < TicksPerOAM + self.mode3_length) return MODE.DRAW;
+    return MODE.HBLANK;
+}
+
+/// LY goes up 4 dots before the line ends, and on line 153 it only reads 153 for the first
+/// M-cycle before it's 0
+fn currentLy(self: *const Ppu) u8 {
+    if (self.line == 153 and self.dot >= 4) return 0;
+    if (self.dot >= TicksPerScanline - 4) return self.line + 1;
+    return self.line;
+}
+
+fn drawScanline(self: *Ppu, ly: u16) void {
     const lcdc = self.mmu.read(IO.LCDC);
 
     // background tiles
@@ -303,8 +280,7 @@ test "with the LCD off it's line 0 in mode 0, and the first line back on has no 
     var ppu = try Ppu.init(&mmu);
 
     mmu.write(IO.LCDC, LCDC.PPU_ENABLE);
-    while (mmu.read(IO.LY) != 144) ppu.tick(4);
-    try testing.expectEqual(MODE.VBLANK, modeOf(&mmu));
+    while (modeOf(&mmu) != MODE.VBLANK) ppu.tick(4);
 
     // games switch the LCD off during VBlank
     mmu.write(IO.LCDC, 0);
@@ -318,9 +294,11 @@ test "with the LCD off it's line 0 in mode 0, and the first line back on has no 
     try testing.expectEqual(80, dots);
     try testing.expectEqual(MODE.DRAW, modeOf(&mmu));
 
-    // and it's still a whole line long
+    // and it's still a whole line long, though LY gets to 1 4 dots early
     while (mmu.read(IO.LY) == 0) : (dots += 4) ppu.tick(4);
-    try testing.expectEqual(456, dots);
+    try testing.expectEqual(452, dots);
+    try testing.expectEqual(MODE.HBLANK, modeOf(&mmu));
+    ppu.tick(4);
     try testing.expectEqual(MODE.OAM, modeOf(&mmu));
 }
 

@@ -141,8 +141,7 @@ fn ramSize(code: u8) usize {
         0x03 => 32 * 1024,
         0x04 => 128 * 1024,
         0x05 => 64 * 1024,
-        // 0x00, or 0x01 (unused): some carts, including a couple of blargg's tests,
-        // say they have RAM in the cart type but 0 here, so give them a bank anyway
+        // 0x00, or 0x01 (unused), some carts say they have RAM in the cart type but 0 here
         else => 8 * 1024,
     };
 }
