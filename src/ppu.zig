@@ -102,6 +102,9 @@ lcd_just_on: bool, // on the first line since the LCD was switched on
 mode3_length: u16, // drawing takes longer with fine scrolling and objects
 sprites: [SpritesPerLine]Sprite, // OAM scan found these on this line, in drawing order
 sprite_count: u8,
+wy_matched: bool, // WY has equalled LY at the start of a line this frame
+window_line: u8, // the window's own line counter, it only goes up on lines the window's drawn on
+window_x: ?u8, // WX, if the window's drawn on this line
 stat_irq: bool, // the STAT interrupt line, it fires on the way up
 bg_fifo: [PixelFifoSize]Pixel,
 sprite_fifo: [PixelFifoSize]Pixel,
@@ -121,6 +124,9 @@ pub fn init(mmu: *Mmu) !Ppu {
         .mode3_length = 172,
         .sprites = undefined,
         .sprite_count = 0,
+        .wy_matched = false,
+        .window_line = 0,
+        .window_x = null,
         .stat_irq = false,
         .bg_fifo = @splat(pixel),
         .sprite_fifo = @splat(pixel),
@@ -147,13 +153,17 @@ pub fn tick(self: *Ppu, cpu_ticks: usize) void {
         self.mmu.mem[IO.STAT] &= ~STAT.PPU_MODE;
         self.mmu.ppu_locks = .{};
         self.lcd_just_on = true;
+        self.wy_matched = false;
+        self.window_line = 0;
         return;
     }
 
+    if (self.dot == 0) self.startLine();
     const before = self.dot;
     self.dot += @intCast(cpu_ticks);
     if (before < TicksPerOAM and self.dot >= TicksPerOAM and self.line < ScreenHeight) {
         self.scanOam();
+        self.window_x = self.windowOnLine();
         self.mode3_length = self.drawingLength();
     }
     if (self.dot >= TicksPerScanline) {
@@ -239,6 +249,53 @@ fn currentLy(self: *const Ppu) u8 {
     return self.line;
 }
 
+/// WY is compared with LY as each line starts. Once they've matched, the window can show for the
+/// rest of the frame.
+/// https://gbdev.io/pandocs/Window.html#window-rendering-criteria
+fn startLine(self: *Ppu) void {
+    if (self.line == ScreenHeight) {
+        // VBlank, the next frame starts over
+        self.wy_matched = false;
+        self.window_line = 0;
+    } else if (self.line < ScreenHeight and self.mmu.mem[IO.WY] == self.line) {
+        self.wy_matched = true;
+    }
+}
+
+/// WX, if the window's drawn on this line: it's enabled, WY has matched this frame, and WX is on
+/// screen. On a DMG LCDC.0 blanks the window but it's still fetched, so it still counts.
+fn windowOnLine(self: *const Ppu) ?u8 {
+    const wx = self.mmu.mem[IO.WX];
+    if (self.mmu.mem[IO.LCDC] & LCDC.WINDOW_ENABLE == 0 or !self.wy_matched or wx > 166) return null;
+    return wx;
+}
+
+/// How far into the window's line pixel `x` of the screen is. The window's left edge is at WX - 7,
+/// and at WX = 0 it also loses the SCX % 8 pixels that are thrown away at the start of the line.
+fn windowColumn(self: *const Ppu, wx: u8, x: i16) i16 {
+    const thrown_away: u8 = if (wx == 0) self.mmu.mem[IO.SCX] & 0x07 else 0;
+    return x + 7 - wx + thrown_away;
+}
+
+/// A BG or window tile, along this line
+const LineTile = struct {
+    window: bool,
+    index: i16,
+    column: u3, // of the pixel in it
+};
+
+/// The BG or window tile pixel `x` of the screen comes from, on this line
+fn tileAt(self: *const Ppu, x: i16) LineTile {
+    if (self.window_x) |wx| {
+        if (x >= @as(i16, wx) - 7) {
+            const column = self.windowColumn(wx, x);
+            return .{ .window = true, .index = @divFloor(column, 8), .column = @intCast(@mod(column, 8)) };
+        }
+    }
+    const bg_x = x + self.mmu.mem[IO.SCX];
+    return .{ .window = false, .index = @divFloor(bg_x, 8), .column = @intCast(@mod(bg_x, 8)) };
+}
+
 /// The OAM scan: the first 10 objects on this line, in OAM order, then sorted into the order
 /// they're drawn in, left to right (OAM order breaks ties).
 /// https://gbdev.io/pandocs/OAM.html#selection-priority
@@ -272,30 +329,32 @@ fn spriteHeight(self: *const Ppu) u8 {
 }
 
 /// How long drawing this line takes: 172 dots, plus SCX % 8 for the pixels thrown away at the
-/// start, plus 6 to 11 for each object fetched.
+/// start, plus 6 for the window, plus 6 to 11 for each object fetched.
 /// https://gbdev.io/pandocs/Rendering.html#mode-3-length
 fn drawingLength(self: *const Ppu) u16 {
-    const scx = self.mmu.mem[IO.SCX];
-    const length: u16 = 172 + (scx & 0x07);
+    var length: u16 = 172 + (self.mmu.mem[IO.SCX] & 0x07);
+    if (self.window_x != null) length += 6; // the fetcher starting over on the window
     if (self.mmu.mem[IO.LCDC] & LCDC.OBJ_ENABLE == 0) return length;
 
-    var penalty: u16 = 0;
-    var last_tile: ?i16 = null;
+    var last_tile: ?LineTile = null;
     for (self.sprites[0..self.sprite_count]) |sprite| {
         if (sprite.x >= ScreenWidth + 8) continue; // never reached, so never fetched
 
-        // The PPU waits for the BG tile under the object's leftmost pixel to finish fetching,
-        // once per tile. X=0 is all the way off to the left, and waits the longest whatever SCX is.
-        const bg_x: i16 = if (sprite.x == 0) -8 else @as(i16, sprite.x) - 8 + scx;
-        const tile: i16 = if (sprite.x == 0) std.math.minInt(i16) else @divFloor(bg_x, 8);
-        if (tile != last_tile) {
-            const pixels_right = 7 - @mod(bg_x, 8);
-            penalty += @intCast(@max(0, pixels_right - 2));
+        // The PPU waits for the BG or window tile under the object's leftmost pixel to finish
+        // fetching, once per tile. X=0 is all the way off to the left, and waits the longest
+        // whatever SCX is.
+        const tile: LineTile = if (sprite.x == 0)
+            .{ .window = false, .index = std.math.minInt(i16), .column = 0 }
+        else
+            self.tileAt(@as(i16, sprite.x) - 8);
+        const new_tile = if (last_tile) |last| last.window != tile.window or last.index != tile.index else true;
+        if (new_tile) {
+            length += 5 -| tile.column; // the pixels to its right in the tile, less 2
             last_tile = tile;
         }
-        penalty += 6; // fetching the object's tile
+        length += 6; // fetching the object's tile
     }
-    return length + penalty;
+    return length;
 }
 
 /// The tile gives a colour *index*, the palette maps each one to an actual shade
@@ -304,74 +363,79 @@ fn shadeOf(palette: u8, color: u2) Shade {
     return @fromBackingInt(@as(u2, @truncate(palette >> (@as(u3, color) * 2))));
 }
 
-fn drawScanline(self: *Ppu, ly: u16) void {
-    const lcdc = self.mmu.read(IO.LCDC);
-    // the BG's colour indices, objects need them to know whether they're behind it
+fn drawScanline(self: *Ppu, ly: u8) void {
+    const lcdc = self.mmu.mem[IO.LCDC];
+    // the BG and window's colour indices, objects need them to know whether they're behind
     var bg_colors: [ScreenWidth]u2 = @splat(0);
 
-    // background tiles
     if (lcdc & LCDC.BG_WINDOW_ENABLE != 0) {
-        const scroll_x = self.mmu.read(IO.SCX);
-        const scroll_y = self.mmu.read(IO.SCY);
-
-        const use_signed_index = (lcdc & LCDC.BG_WINDOW_TILES) == 0;
-        const tile_data_base: u16 = if (use_signed_index) VRAM.TILE_BLOCK_1 else VRAM.TILE_BLOCK_0;
-        const tile_map_base: u16 = if (lcdc & LCDC.BG_TILE_MAP != 0) VRAM.TILE_MAP_1 else VRAM.TILE_MAP_0;
-
-        const y = scroll_y +% @as(u8, @intCast(ly)); // vertical position on screen (with wrapping)
-        const tile_y: u16 = (y / 8) % 32; // Wrap at 32 tiles
-
-        for (0..ScreenWidth) |screen_x| {
-            const x = @as(u8, @intCast(screen_x)) +% scroll_x; // horizontal position on screen (with wrapping)
-            const tile_x = (x / 8) % 32; // Wrap at 32 tiles
-            const tile_map_index = tile_map_base + tile_y * 32 + tile_x;
-
-            // straight from VRAM, the CPU's locked out of it while the PPU draws but the PPU isn't
-            var tile_id: u8 = self.mmu.mem[tile_map_index];
-            if (use_signed_index) {
-                const signed_id: i8 = @bitCast(tile_id);
-                tile_id = @as(u8, @intCast(@as(i16, signed_id) + 128));
-            }
-
-            const tile_address: u16 = tile_data_base + @as(u16, tile_id) * 16 + (y % 8) * 2;
-            const low_byte = self.mmu.mem[tile_address];
-            const high_byte = self.mmu.mem[tile_address + 1];
-
-            const pixel_index: u3 = @intCast(7 - (x % 8)); // MSB first
-            const lo_bit: u8 = (low_byte >> pixel_index) & 1;
-            const hi_bit: u8 = (high_byte >> pixel_index) & 1;
-            const color_id: u2 = @truncate((hi_bit << 1) | lo_bit);
-
-            bg_colors[screen_x] = color_id;
-            self.framebuffer[ly][screen_x] = shadeOf(self.mmu.read(IO.BGP), color_id);
+        const scx = self.mmu.mem[IO.SCX];
+        const bg_y = self.mmu.mem[IO.SCY] +% ly;
+        const bg_map = if (lcdc & LCDC.BG_TILE_MAP != 0) VRAM.TILE_MAP_1 else VRAM.TILE_MAP_0;
+        for (&bg_colors, 0..) |*color, x| {
+            color.* = self.mapPixel(bg_map, @as(u8, @intCast(x)) +% scx, bg_y);
         }
+
+        // the window covers the BG from its left edge to the end of the line
+        if (self.window_x) |wx| {
+            const window_map = if (lcdc & LCDC.WINDOW_TILEMAP != 0) VRAM.TILE_MAP_1 else VRAM.TILE_MAP_0;
+            const left = wx -| 7;
+            for (bg_colors[left..], left..) |*color, x| {
+                const column = self.windowColumn(wx, @intCast(x));
+                color.* = self.mapPixel(window_map, @intCast(column), self.window_line);
+            }
+        }
+
+        const bgp = self.mmu.mem[IO.BGP];
+        for (bg_colors, &self.framebuffer[ly]) |color, *shade| shade.* = shadeOf(bgp, color);
     } else {
         // on a DMG the BG and window go blank, objects still show
         // https://gbdev.io/pandocs/LCDC.html#non-cgb-mode-dmg-sgb-and-cgb-in-compatibility-mode-bg-and-window-display
         @memset(&self.framebuffer[ly], .white);
     }
 
-    // window tiles
-    // if (lcdc & LCDC.WINDOW_ENABLE != 0) {
-    //     const window_x = self.mmu.read(IO.WX);
-    //     const window_y = self.mmu.read(IO.WY);
-    // }
-
     if (lcdc & LCDC.OBJ_ENABLE != 0) {
         self.drawSprites(ly, &bg_colors);
     }
+
+    // the window carries on from its next line wherever it's drawn next, however many lines later
+    if (self.window_x != null) self.window_line +%= 1;
+}
+
+/// The colour index at (x, y) of the 256x256 picture a tile map makes. The BG and the window
+/// share their tiles, at 8000-8FFF or 8800-97FF.
+/// https://gbdev.io/pandocs/Tile_Maps.html
+fn mapPixel(self: *const Ppu, map: u16, x: u8, y: u8) u2 {
+    // straight from VRAM, the CPU's locked out of it while the PPU draws but the PPU isn't
+    const tile_id = self.mmu.mem[map + @as(u16, y / 8) * 32 + x / 8];
+    const tile = if (self.mmu.mem[IO.LCDC] & LCDC.BG_WINDOW_TILES != 0)
+        VRAM.TILE_BLOCK_0 + @as(u16, tile_id) * 16
+    else
+        // tile IDs are signed from 9000: 0-127 are at 9000-97FF and 128-255 at 8800-8FFF
+        VRAM.TILE_BLOCK_1 + @as(u16, tile_id ^ 0x80) * 16;
+    return self.tilePixel(tile + (y % 8) * 2, @intCast(x % 8));
+}
+
+/// The colour index of a pixel in one row of a tile, which is 2 bytes: the colour index's low
+/// bits then its high bits, with the leftmost pixel in bit 7.
+/// https://gbdev.io/pandocs/Tile_Data.html
+fn tilePixel(self: *const Ppu, row: u16, column: u3) u2 {
+    const bit = 7 - column;
+    const lo: u2 = @truncate(self.mmu.mem[row] >> bit);
+    const hi: u2 = @truncate(self.mmu.mem[row + 1] >> bit);
+    return (hi & 1) << 1 | (lo & 1);
 }
 
 /// For each pixel the first object in drawing order with a colour there wins. Only then is its
 /// "behind BG" flag looked at, so it can hide objects under it behind the BG too.
 /// https://gbdev.io/pandocs/OAM.html#drawing-priority
-fn drawSprites(self: *Ppu, ly: u16, bg_colors: *const [ScreenWidth]u2) void {
+fn drawSprites(self: *Ppu, ly: u8, bg_colors: *const [ScreenWidth]u2) void {
     const height = self.spriteHeight();
     for (0..ScreenWidth) |screen_x| {
         for (self.sprites[0..self.sprite_count]) |sprite| {
             const column = @as(i16, @intCast(screen_x)) + 8 - sprite.x;
             if (column < 0 or column >= 8) continue;
-            const row = @as(i16, @intCast(ly)) + 16 - sprite.y;
+            const row = @as(i16, ly) + 16 - sprite.y;
             if (row < 0 or row >= height) continue;
 
             const color = self.spritePixel(sprite, @intCast(column), @intCast(row), height);
@@ -392,12 +456,7 @@ fn spritePixel(self: *const Ppu, sprite: Sprite, column: u3, row: u4, height: u8
     const y = if (sprite.flags.y_flip) @as(u4, @intCast(height - 1)) - row else row;
     const x = if (sprite.flags.x_flip) 7 - column else column;
     const tile: u8 = if (height == 16) (sprite.tile_id & 0xFE) | (y >> 3) else sprite.tile_id;
-
-    const address = VRAM.TILE_BLOCK_0 + @as(u16, tile) * 16 + @as(u16, y & 7) * 2;
-    const bit: u3 = 7 - x; // MSB first
-    const lo: u2 = @truncate(self.mmu.mem[address] >> bit);
-    const hi: u2 = @truncate(self.mmu.mem[address + 1] >> bit);
-    return (hi & 1) << 1 | (lo & 1);
+    return self.tilePixel(VRAM.TILE_BLOCK_0 + @as(u16, tile) * 16 + @as(u16, y & 7) * 2, x);
 }
 
 pub fn isEnabled(self: *Ppu) bool {
@@ -558,4 +617,70 @@ test "objects make drawing take longer, more so at the start of a BG tile" {
     writeSprite(&mmu, 2, 17, 0, HalfTile, 0); // all the way off to the left: 5 + 6
     ppu.scanOam();
     try testing.expectEqual(172 + 11 + 11 + 6, ppu.drawingLength());
+}
+
+/// The window on at WX, from the 9C00 map, with every tile on window lines 0-7 colour 1 and every
+/// one on 8-15 colour 3
+fn testWindow(mmu: *Mmu, wx: u8, wy: u8) void {
+    writeTile(mmu, LightTile, 0xFF, 0x00);
+    writeTile(mmu, SolidTile, 0xFF, 0xFF);
+    @memset(mmu.mem[VRAM.TILE_MAP_1..][0..32], LightTile);
+    @memset(mmu.mem[VRAM.TILE_MAP_1 + 32 ..][0..32], SolidTile);
+    mmu.mem[IO.LCDC] |= LCDC.WINDOW_ENABLE | LCDC.WINDOW_TILEMAP;
+    mmu.mem[IO.WX] = wx;
+    mmu.mem[IO.WY] = wy;
+}
+
+const LightTile = 3; // colour 1
+
+test "the window starts at WX - 7, and its line counter only goes up on lines it's drawn on" {
+    var mmu = try Mmu.init(testing.allocator);
+    defer mmu.deinit();
+    var ppu = try testPpu(&mmu);
+    testWindow(&mmu, 7 + 100, 2);
+
+    drawLine(&ppu, 9); // window lines 0-7
+    try testing.expectEqual(.white, ppu.framebuffer[1][100]);
+    try testing.expectEqual(.white, ppu.framebuffer[9][99]);
+    try testing.expectEqual(.light, ppu.framebuffer[9][100]);
+
+    // hidden for 10 lines, then it carries on from window line 8
+    mmu.mem[IO.WX] = 200;
+    drawLine(&ppu, 19);
+    try testing.expectEqual(.white, ppu.framebuffer[19][100]);
+    mmu.mem[IO.WX] = 7;
+    drawLine(&ppu, 20);
+    try testing.expectEqual(.black, ppu.framebuffer[20][0]);
+}
+
+test "once WY has matched LY the window shows for the rest of the frame, and not the next" {
+    var mmu = try Mmu.init(testing.allocator);
+    defer mmu.deinit();
+    var ppu = try testPpu(&mmu);
+    testWindow(&mmu, 7, 5);
+
+    drawLine(&ppu, 4);
+    try testing.expectEqual(.white, ppu.framebuffer[4][0]);
+    drawLine(&ppu, 5);
+    try testing.expectEqual(.light, ppu.framebuffer[5][0]);
+    mmu.mem[IO.WY] = 100;
+    drawLine(&ppu, 6);
+    try testing.expectEqual(.light, ppu.framebuffer[6][0]);
+
+    while (ppu.line != 0) ppu.tick(4);
+    drawLine(&ppu, 6);
+    try testing.expectEqual(.white, ppu.framebuffer[6][0]);
+}
+
+test "the window makes drawing take longer, and objects on it wait for its tiles" {
+    var mmu = try Mmu.init(testing.allocator);
+    defer mmu.deinit();
+    var ppu = try testPpu(&mmu);
+    ppu.line = 1;
+    writeSprite(&mmu, 0, 17, 8 + 3, HalfTile, 0); // x 3, 3 pixels into a BG tile: 2 + 6
+    ppu.scanOam();
+    try testing.expectEqual(172 + 8, ppu.drawingLength());
+
+    ppu.window_x = 7 + 3; // the start of the window's first tile: 6, then 5 + 6
+    try testing.expectEqual(172 + 6 + 11, ppu.drawingLength());
 }
