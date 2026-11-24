@@ -88,6 +88,7 @@ pub fn powerOn(self: *Gameboy, options: Options) !void {
     }
     if (options.skip_bootrom) {
         self.cpu.setup();
+        self.ppu.setup();
     }
     self.powered_on = true;
 }

@@ -69,6 +69,10 @@ pub const Mmu = struct {
         // map bootrom
         self.mem[IO.BANK] = 0x00;
 
+        // DMA powers on as 0xFF
+        // https://gbdev.io/pandocs/Power_Up_Sequence.html#hardware-registers
+        self.mem[IO.DMA] = 0xFF;
+
         self.div_counter = 0;
         self.serial_out.clearRetainingCapacity();
     }
@@ -367,6 +371,12 @@ test "the CPU can't change STAT's mode or LY, they belong to the PPU" {
 
     try testing.expectEqual(0xC1, mmu.read(IO.STAT)); // still VBlank, bit 7 reads 1
     try testing.expectEqual(144, mmu.read(IO.LY));
+}
+
+test "DMA powers on as 0xFF" {
+    var mmu = try Mmu.init(testing.allocator);
+    defer mmu.deinit();
+    try testing.expectEqual(0xFF, mmu.read(IO.DMA));
 }
 
 test "bits that don't exist or are write-only read as 1" {

@@ -81,6 +81,7 @@ pub const TicksPerFrame = 70224;
 
 mmu: *Mmu,
 ticks: usize, // aka dots
+line: u8, // the line the PPU is on
 lcd_just_on: bool, // the LCD has just been switched on
 bg_fifo: [PixelFifoSize]Pixel,
 sprite_fifo: [PixelFifoSize]Pixel,
@@ -95,11 +96,19 @@ pub fn init(mmu: *Mmu) !Ppu {
     return Ppu{
         .mmu = mmu,
         .ticks = 0,
+        .line = 0,
         .lcd_just_on = false,
         .bg_fifo = @splat(pixel),
         .sprite_fifo = @splat(pixel),
         .framebuffer = @splat(@splat(.white)),
     };
+}
+
+/// Where the PPU is when the bootrom hands over, for skipping it: 24 dots before the end of
+/// line 153, where LY already reads 0. LY goes to 1 120 M-cycles after 0x0100.
+pub fn setup(self: *Ppu) void {
+    self.line = 153;
+    self.ticks = 456 - 24;
 }
 
 pub fn tick(self: *Ppu, cpu_ticks: usize) void {
@@ -108,6 +117,7 @@ pub fn tick(self: *Ppu, cpu_ticks: usize) void {
         // switched off, the PPU waits at the start of line 0 and STAT reads as mode 0
         // https://gbdev.io/pandocs/STAT.html
         self.ticks = 0;
+        self.line = 0;
         self.mmu.mem[IO.LY] = 0;
         self.mmu.mem[IO.STAT] &= ~STAT.PPU_MODE;
         self.lcd_just_on = true;
@@ -122,10 +132,10 @@ pub fn tick(self: *Ppu, cpu_ticks: usize) void {
     const mode = status & STAT.PPU_MODE;
     status &= ~STAT.PPU_MODE;
 
-    var ly = self.mmu.mem[IO.LY];
+    var line = self.line;
 
-    // lyc interrupt
-    if (ly == self.mmu.read(IO.LYC)) {
+    // lyc interrupt, against LY rather than the line, so LYC=0 already matches on line 153
+    if (self.mmu.mem[IO.LY] == self.mmu.read(IO.LYC)) {
         status |= STAT.LYC_LY_EQUAL;
         if (status & STAT.LYC_IRQ != 0) {
             self.mmu.write(IO.IF, self.mmu.read(IO.IF) | IRQ.LCD);
@@ -154,8 +164,8 @@ pub fn tick(self: *Ppu, cpu_ticks: usize) void {
                 }
                 status |= MODE.HBLANK;
 
-                if (ly < 144) {
-                    self.draw_scanline(ly);
+                if (line < 144) {
+                    self.draw_scanline(line);
                 }
             } else {
                 status |= MODE.DRAW;
@@ -175,9 +185,9 @@ pub fn tick(self: *Ppu, cpu_ticks: usize) void {
             } else if (self.ticks >= 204) {
                 self.ticks -= 204;
 
-                ly += 1;
+                line += 1;
 
-                if (ly == 144) {
+                if (line == 144) {
                     status |= MODE.VBLANK;
                     if (status & STAT.VBLANK_IRQ != 0) {
                         self.mmu.write(IO.IF, self.mmu.read(IO.IF) | IRQ.LCD);
@@ -186,7 +196,8 @@ pub fn tick(self: *Ppu, cpu_ticks: usize) void {
                 } else {
                     status |= MODE.OAM;
                 }
-                self.mmu.mem[IO.LY] = ly;
+                self.line = line;
+                self.mmu.mem[IO.LY] = line;
             } else {
                 status |= MODE.HBLANK;
             }
@@ -195,16 +206,22 @@ pub fn tick(self: *Ppu, cpu_ticks: usize) void {
             if (self.ticks >= 456) {
                 self.ticks -= 456;
 
-                if (ly == 153) {
-                    ly = 0;
+                if (line == 153) {
+                    line = 0;
                     status |= MODE.OAM;
                 } else {
-                    ly += 1;
+                    line += 1;
                     status |= MODE.VBLANK;
                 }
-                self.mmu.mem[IO.LY] = ly;
+                self.line = line;
+                self.mmu.mem[IO.LY] = line;
             } else {
                 status |= MODE.VBLANK;
+            }
+            // LY only reads 153 for the first M-cycle of line 153, then 0 for the rest of it
+            // (gbmicrotest line_153_ly_*)
+            if (line == 153 and self.ticks >= 4) {
+                self.mmu.mem[IO.LY] = 0;
             }
         },
         else => unreachable,
@@ -303,5 +320,27 @@ test "with the LCD off it's line 0 in mode 0, and the first line back on has no 
     // and it's still a whole line long
     while (mmu.read(IO.LY) == 0) : (dots += 4) ppu.tick(4);
     try testing.expectEqual(456, dots);
+    try testing.expectEqual(MODE.OAM, modeOf(&mmu));
+}
+
+test "LY reads 153 only at the start of line 153, then 0 for the rest of it" {
+    var mmu = try Mmu.init(testing.allocator);
+    defer mmu.deinit();
+    var ppu = try Ppu.init(&mmu);
+
+    mmu.write(IO.LCDC, LCDC.PPU_ENABLE);
+    mmu.write(IO.LYC, 0);
+    while (ppu.line != 153) ppu.tick(4);
+    try testing.expectEqual(153, mmu.read(IO.LY));
+
+    ppu.tick(4);
+    try testing.expectEqual(0, mmu.read(IO.LY));
+    ppu.tick(4);
+    try testing.expectEqual(153, ppu.line); // it's still VBlank on line 153
+    try testing.expectEqual(MODE.VBLANK, modeOf(&mmu));
+    try testing.expect(mmu.read(IO.STAT) & STAT.LYC_LY_EQUAL != 0); // and LYC=0 matches already
+
+    while (ppu.line == 153) ppu.tick(4);
+    try testing.expectEqual(0, mmu.read(IO.LY));
     try testing.expectEqual(MODE.OAM, modeOf(&mmu));
 }
