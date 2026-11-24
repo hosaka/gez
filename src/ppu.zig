@@ -104,19 +104,19 @@ pub fn tick(self: *Ppu, cpu_ticks: usize) void {
     const lcdc = self.mmu.read(IO.LCDC);
     if ((lcdc & LCDC.PPU_ENABLE) == 0) {
         self.ticks = 0;
-        self.mmu.write(IO.LY, 0);
+        self.mmu.mem[IO.LY] = 0;
         return;
     }
 
     self.ticks += cpu_ticks;
 
-    var status = self.mmu.read(IO.STAT);
+    var status = self.mmu.mem[IO.STAT];
     status &= ~STAT.LYC_LY_EQUAL;
 
     const mode = status & STAT.PPU_MODE;
     status &= ~STAT.PPU_MODE;
 
-    var ly = self.mmu.read(IO.LY);
+    var ly = self.mmu.mem[IO.LY];
 
     // lyc interrupt
     if (ly == self.mmu.read(IO.LYC)) {
@@ -171,7 +171,7 @@ pub fn tick(self: *Ppu, cpu_ticks: usize) void {
                 } else {
                     status |= MODE.OAM;
                 }
-                self.mmu.write(IO.LY, ly);
+                self.mmu.mem[IO.LY] = ly;
             } else {
                 status |= MODE.HBLANK;
             }
@@ -187,14 +187,14 @@ pub fn tick(self: *Ppu, cpu_ticks: usize) void {
                     ly += 1;
                     status |= MODE.VBLANK;
                 }
-                self.mmu.write(IO.LY, ly);
+                self.mmu.mem[IO.LY] = ly;
             } else {
                 status |= MODE.VBLANK;
             }
         },
         else => unreachable,
     }
-    self.mmu.write(IO.STAT, status);
+    self.mmu.mem[IO.STAT] = status;
 }
 
 fn draw_scanline(self: *Ppu, ly: u16) void {

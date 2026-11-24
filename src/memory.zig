@@ -107,6 +107,10 @@ pub const Mmu = struct {
             IO.IF => {
                 return 0xE0 | self.mem[IO.IF];
             },
+            // bit 7 of STAT doesn't exist and reads as 1
+            IO.STAT => {
+                return 0x80 | self.mem[IO.STAT];
+            },
             else => {
                 return self.mem[addr];
             },
@@ -146,6 +150,14 @@ pub const Mmu = struct {
             IO.IF => {
                 self.mem[IO.IF] = value & 0x1F;
             },
+            // The CPU can only pick which STAT interrupts it wants (bits 3-6). The mode (bits 0-1)
+            // and LY=LYC (bit 2) are what the PPU is doing, so they're left alone.
+            // https://gbdev.io/pandocs/STAT.html
+            IO.STAT => {
+                self.mem[IO.STAT] = (self.mem[IO.STAT] & 0x07) | (value & 0x78);
+            },
+            // LY is the line the PPU is on, it's read-only
+            IO.LY => {},
             // Serial transfer, no link cable, so just collect whatever is sent
             IO.SC => {
                 if (value & 0x81 == 0x81) {
@@ -280,4 +292,19 @@ const Bootrom = [_]u8{
 
 comptime {
     assert(Bootrom.len == 256);
+}
+
+const testing = std.testing;
+
+test "the CPU can't change STAT's mode or LY, they belong to the PPU" {
+    var mmu = try Mmu.init(testing.allocator);
+    defer mmu.deinit();
+    mmu.mem[IO.STAT] = 0x01; // VBlank
+    mmu.mem[IO.LY] = 144;
+
+    mmu.write(IO.STAT, 0x40); // turn on the LY=LYC interrupt, with 0 in the mode bits
+    mmu.write(IO.LY, 0);
+
+    try testing.expectEqual(0xC1, mmu.read(IO.STAT)); // still VBlank, bit 7 reads 1
+    try testing.expectEqual(144, mmu.read(IO.LY));
 }
