@@ -94,7 +94,9 @@ const Drawing = struct {
     lcd_x: u8 = 0, // the next pixel to go out
     held_up: bool = false, // the first pixel's been held up, by the fine scroll or an object
     window: bool = false, // it's switched to the window
+    window_started: bool = false, // at some point this line
     window_wx: u8 = 0, // WX when it did
+    wx_matched: bool = false, // the window's left edge was here last dot
     window_row: u8 = 0,
     next_sprite: u8 = 0, // into the objects the OAM scan found
     sprite_fetch: ?SpriteFetch = null,
@@ -577,17 +579,25 @@ fn pipelineDot(self: *Ppu, d: *Drawing) void {
     // objects off the left of the screen come first, as soon as there are pixels
     if (self.spriteReached(d, .off_screen)) |sprite| return self.startSpriteFetch(d, sprite, true);
     var extra_pixel = false;
-    if (self.windowReached(d)) {
+    // the match with WX lasts into the next dot, in case the window's switched on by then
+    const matched = self.wxMatched(d);
+    const reached = self.wy_matched and (matched or d.wx_matched);
+    d.wx_matched = matched;
+    // A colour 0 pixel's pushed in front of the BG FIFO's, if the fetcher's starting on a row, when
+    // the window's reached again after WX changed, or on a DMG when it's reached switched off
+    // before it's been started on this line.
+    const starting_row = d.fetcher.step == .tile and !d.fetcher.second_dot;
+    if (reached and self.regs.lcdc & LCDC.WINDOW_ENABLE != 0) {
         if (!d.window) {
             self.startWindow(d);
             return self.stepFetcher(d);
         }
-        if (self.regs.wx != d.window_wx) {
-            // reached again after WX changed: a colour 0 pixel's pushed in front of the BG FIFO's,
-            // if the fetcher's starting on a row
-            extra_pixel = d.fetcher.step == .tile and !d.fetcher.second_dot;
+        if (matched and self.regs.wx != d.window_wx) {
+            extra_pixel = starting_row;
             d.window_wx = self.regs.wx;
         }
+    } else if (reached and matched and !d.window_started) {
+        extra_pixel = starting_row;
     }
     if (self.spriteReached(d, .here)) |sprite| return self.startSpriteFetch(d, sprite, false);
     // a row the fetcher pushes this dot only goes out from the next
@@ -612,6 +622,12 @@ fn startSpriteFetch(self: *Ppu, d: *Drawing, sprite: Sprite, off_screen: bool) v
 fn stepFetcher(self: *Ppu, d: *Drawing) void {
     const f = &d.fetcher;
     const mem = self.mmu.mem;
+    if (f.window and f.step == .tile and f.second_dot and self.regs.lcdc & LCDC.WINDOW_ENABLE == 0) {
+        // The window's switched off, so it's back to the BG from this tile, carrying on counting
+        // tiles. It can be switched to again, and it'd start over on its next row.
+        f.window = false;
+        d.window = false;
+    }
     if (f.second_dot) switch (f.step) {
         .tile => if (!f.have_tile) {
             f.tile_id = mem[self.tileMapAddress(d)];
@@ -679,13 +695,12 @@ fn colorAt(low: u8, high: u8, bit: u3) u2 {
     return hi << 1 | lo;
 }
 
-/// Whether the window's reached this dot: when a counter that's 7 as the first pixel goes out gets to
-/// WX. It counts the pixels thrown away for the fine scroll as well, and before those it counts
+/// Whether the window's left edge is here: when a counter that's 7 as the first pixel goes out gets
+/// to WX. It counts the pixels thrown away for the fine scroll as well, and before those it counts
 /// dots. So with WX < 7 the window's left edge is off screen and its first pixels are thrown away,
 /// but WX=0 is switched to before the fine scroll.
 /// https://gbdev.io/pandocs/Window.html#window-rendering-criteria
-fn windowReached(self: *const Ppu, d: *const Drawing) bool {
-    if (!self.wy_matched or self.regs.lcdc & LCDC.WINDOW_ENABLE == 0) return false;
+fn wxMatched(self: *const Ppu, d: *const Drawing) bool {
     const wx = self.regs.wx;
     const first_pop = 12;
     const counter = if (d.dots < first_pop)
@@ -703,6 +718,7 @@ fn windowReached(self: *const Ppu, d: *const Drawing) bool {
 fn startWindow(self: *Ppu, d: *Drawing) void {
     const wx = self.regs.wx;
     d.window = true;
+    d.window_started = true;
     d.window_wx = wx;
     // the window carries on from its next row wherever it's drawn next, however many lines later
     d.window_row = self.window_line;
@@ -1231,4 +1247,24 @@ test "switched off the screen goes blank, and the first frame back on isn't show
     while (ppu.line != 0) ppu.tick(4);
     drawLine(&ppu, 1);
     try testing.expectEqual(.black, ppu.framebuffer[1][0]);
+}
+
+test "switching the window off mid-line goes back to the BG from the next tile the fetcher starts" {
+    var mmu = try Mmu.init(testing.allocator);
+    defer mmu.deinit();
+    var ppu = try testPpu(&mmu);
+    testWindow(&mmu, 7, 0); // light, all the way across
+
+    ppu.wy_matched = true;
+    ppu.line = 1;
+    ppu.dot = TicksPerOAM;
+    ppu.startDrawing();
+    // with the window from the start pixel x goes out 18 + x dots in, and by pixel 20 the tile at
+    // 24-31's been started on
+    while (ppu.dot < TicksPerOAM + 18 + 20) testDot(&ppu);
+    mmu.mem[IO.LCDC] &= ~LCDC.WINDOW_ENABLE;
+    while (ppu.drawing != null) testDot(&ppu);
+
+    try testing.expectEqual(.light, ppu.framebuffer[1][31]);
+    try testing.expectEqual(.white, ppu.framebuffer[1][32]); // the BG's tile 0, blank
 }
