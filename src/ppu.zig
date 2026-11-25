@@ -271,7 +271,6 @@ pub fn tick(self: *Ppu, cpu_ticks: usize) void {
         return;
     }
 
-    self.mmu.if_lookahead = 0;
     // A write to STAT or LYC can set off the STAT interrupt straight away. On a DMG the write to
     // STAT starts with all 4 sources picked, so it can for whatever's going on.
     // https://gbdev.io/pandocs/STAT.html#spurious-stat-interrupts
@@ -1179,6 +1178,7 @@ test "an interrupt in the first 2 dots of the next M-cycle is in IF already, but
     while (ppu.dot + 4 < ppu.drawingEnd()) ppu.tick(4);
     try testing.expect(mmu.mem[IO.IF] & IRQ.LCD != 0);
     try testing.expect(mmu.if_lookahead & IRQ.LCD != 0);
+    mmu.tick(); // the next M-cycle
     ppu.tick(4);
     try testing.expectEqual(0, mmu.if_lookahead);
 }

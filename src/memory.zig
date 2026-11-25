@@ -28,7 +28,7 @@ pub const Mmu = struct {
     /// what the PPU's using, so the CPU can't
     ppu_locks: PpuLocks,
 
-    /// Bits of IF the PPU set this M-cycle for the next 2 dots, which a halted CPU doesn't see yet
+    /// Bits of IF set this M-cycle that a halted CPU doesn't see till the next
     if_lookahead: u8,
 
     /// STAT was just written, see `writeIo`
@@ -173,7 +173,12 @@ pub const Mmu = struct {
     }
 
     pub fn tick(self: *Mmu) void {
-        if (self.timer.tick()) self.mem[IO.IF] |= IRQ.TIMER;
+        self.if_lookahead = 0;
+        if (self.timer.tick()) {
+            // like the PPU's, a halted CPU only sees it next M-cycle
+            self.mem[IO.IF] |= IRQ.TIMER;
+            self.if_lookahead |= IRQ.TIMER;
+        }
         self.dma.tick(self);
     }
 
