@@ -456,15 +456,9 @@ fn ldhlX(comptime reg: Reg) Instruction {
 
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#HALT
 fn halt(cpu: *Cpu) void {
-    if (!cpu.ime and cpu.pendingInterrupts() != 0) {
-        // The "HALT bug": with IME off and an interrupt already pending, HALT exits straight
-        // away, but the CPU then fails to increment PC on the next opcode fetch, so the byte
-        // after the HALT is read twice. e.g. `halt; inc a` increments A twice, and an `rst`
-        // straight after returns to the `rst` itself.
-        cpu.halt_bug = true;
-    } else {
-        cpu.halt = true;
-    }
+    // whether it actually stops is only worked out in its second M-cycle, see `Cpu.step`
+    cpu.halt = true;
+    cpu.halt_started = cpu.ime;
     assert(cpu.ticks == 4);
 }
 

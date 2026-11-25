@@ -202,9 +202,9 @@ test "HALT bug: byte after HALT is read twice" {
     mmu.write(IO.IE, IRQ.VBLANK);
     mmu.write(IO.IF, IRQ.VBLANK);
 
-    _ = cpu.tick(); // halt, exits straight away
+    _ = cpu.tick(); // halt
+    _ = cpu.tick(); // its second M-cycle sees the interrupt, so it's inc a, and PC doesn't move
     try testing.expect(!cpu.halt);
-    _ = cpu.tick(); // inc a, PC doesn't move
     try testing.expectEqual(0x0101, cpu.reg.pc);
     _ = cpu.tick(); // inc a, again
     try testing.expectEqual(2, cpu.reg.read(.A));
@@ -242,6 +242,7 @@ ticker: usize,
 ime: bool, // interrupt master enable
 ime_scheduled: bool, // EI only enables IME after the next instruction
 halt: bool,
+halt_started: ?bool, // HALT has just run, with IME as it was then
 halt_bug: bool,
 breakpoint: bool, // set when the CPU runs `LD B,B` (test ROMs and debuggers use it as a breakpoint)
 ppu: ?*Ppu, // the hardware runs off the same clock, null for CPU only tests
@@ -255,6 +256,7 @@ pub fn init(mmu: *Mmu) !Cpu {
         .ime = false,
         .ime_scheduled = false,
         .halt = false,
+        .halt_started = null,
         .halt_bug = false,
         .breakpoint = false,
         .ppu = null,
@@ -280,8 +282,19 @@ fn step(self: *Cpu) void {
     // HALT keeps doing this fetch and throwing it away until an interrupt is pending, and it sees
     // them half an M-cycle later than a running CPU
     if (self.halt) {
-        if (pending & ~self.mmu.if_lookahead == 0) return;
-        self.halt = false;
+        if (self.halt_started) |ime| {
+            // This fetch is HALT's second M-cycle, and it only stops if there's no interrupt yet,
+            // as a running CPU sees them. The "HALT bug": with IME off it doesn't, and PC isn't
+            // incremented, so the byte after the HALT is read twice. e.g. `halt; inc a`
+            // increments A twice, and an `rst` straight after returns to the `rst` itself.
+            self.halt_started = null;
+            if (pending == 0) return;
+            self.halt = false;
+            if (!ime) self.halt_bug = true;
+        } else {
+            if (pending & ~self.mmu.if_lookahead == 0) return;
+            self.halt = false;
+        }
     }
 
     if (self.ime and pending != 0) {
