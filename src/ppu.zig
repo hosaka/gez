@@ -100,6 +100,7 @@ const Drawing = struct {
     window_row: u8 = 0,
     next_sprite: u8 = 0, // into the objects the OAM scan found
     sprite_fetch: ?SpriteFetch = null,
+    sprite_row: ?struct { sprite: Sprite, low: u8 } = null, // fetched but for its high byte
     waited_tile: ?LineTile = null, // the last BG or window tile an object waited for
     done: bool = false,
 
@@ -195,8 +196,8 @@ const Registers = struct {
 
 const SpriteFetch = struct {
     sprite: Sprite,
-    wait: u8, // dots left waiting for the BG fetcher, before taking it over
-    fetcher_waits: bool, // the BG fetcher doesn't carry on meanwhile
+    wait: u8, // dots left waiting for the BG fetcher
+    off_screen: bool, // off the left of the screen
     dots: u8 = 0, // into fetching the object's row
     low: u8 = 0,
 };
@@ -575,7 +576,12 @@ fn drawDot(self: *Ppu) void {
 }
 
 fn pipelineDot(self: *Ppu, d: *Drawing) void {
-    if (d.sprite_fetch != null) return self.fetchSprite(d);
+    if (d.sprite_row) |row| {
+        // an object's high byte is read as its pixels go into the object FIFO
+        mixSprite(d, row.sprite, row.low, self.mmu.mem[self.spriteRowAddress(row.sprite) + 1]);
+        d.sprite_row = null;
+    }
+    if (d.sprite_fetch != null and self.fetchSprite(d)) return;
     // objects off the left of the screen come first, as soon as there are pixels
     if (self.spriteReached(d, .off_screen)) |sprite| return self.startSpriteFetch(d, sprite, true);
     var extra_pixel = false;
@@ -610,10 +616,9 @@ fn startSpriteFetch(self: *Ppu, d: *Drawing, sprite: Sprite, off_screen: bool) v
     d.sprite_fetch = .{
         .sprite = sprite,
         .wait = self.spriteWait(sprite, &d.waited_tile),
-        // those off the left of the screen hold up the BG fetcher too
-        .fetcher_waits = off_screen,
+        .off_screen = off_screen,
     };
-    self.fetchSprite(d);
+    _ = self.fetchSprite(d);
 }
 
 /// The first fetch takes 6 dots and is thrown away, the next takes 6 more and the first pixel goes
@@ -751,13 +756,27 @@ fn spriteReached(self: *const Ppu, d: *Drawing, where: enum { off_screen, here }
 }
 
 /// The object waits for the BG fetcher, which carries on meanwhile, then takes it over for 6 dots
-/// to fetch its row. No pixels go out until it's done.
-fn fetchSprite(self: *Ppu, d: *Drawing) void {
+/// to fetch its row. Those off the left of the screen are fetched straight away, and then hold up
+/// the BG fetcher for as long as they'd have waited. No pixels go out until it's done, so it
+/// returns whether it's used this dot.
+fn fetchSprite(self: *Ppu, d: *Drawing) bool {
     const fetch = &d.sprite_fetch.?;
-    if (fetch.wait > 0) {
+    if (fetch.dots == 6) {
         fetch.wait -= 1;
-        if (!fetch.fetcher_waits) self.stepFetcher(d);
-        return;
+        if (fetch.wait == 0) d.sprite_fetch = null;
+        return true;
+    }
+    if (!fetch.off_screen and fetch.wait > 0) {
+        fetch.wait -= 1;
+        self.stepFetcher(d);
+        return true;
+    }
+    // Switching objects off cancels the fetch, though the time it's taken so far stays taken. It
+    // sees the switch a dot sooner.
+    // https://gbdev.io/pandocs/pixel_fifo.html#object-fetch-canceling
+    if (self.regs_sooner.lcdc & LCDC.OBJ_ENABLE == 0) {
+        d.sprite_fetch = null;
+        return false;
     }
     // the BG fetcher gets to finish reading the high byte it's halfway through
     const fetcher = d.fetcher;
@@ -765,13 +784,16 @@ fn fetchSprite(self: *Ppu, d: *Drawing) void {
     fetch.dots += 1;
     switch (fetch.dots) {
         4 => fetch.low = self.mmu.mem[self.spriteRowAddress(fetch.sprite)],
-        6 => {
-            const high = self.mmu.mem[self.spriteRowAddress(fetch.sprite) + 1];
-            mixSprite(d, fetch.sprite, fetch.low, high);
+        6 => if (fetch.off_screen) {
+            mixSprite(d, fetch.sprite, fetch.low, self.mmu.mem[self.spriteRowAddress(fetch.sprite) + 1]);
+            if (fetch.wait == 0) d.sprite_fetch = null;
+        } else {
+            d.sprite_row = .{ .sprite = fetch.sprite, .low = fetch.low };
             d.sprite_fetch = null;
         },
         else => {},
     }
+    return true;
 }
 
 /// The object's row on this line. Object tiles are always at 8000-8FFF, and a 16 high object is 2
