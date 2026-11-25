@@ -1,6 +1,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 
+const Apu = @import("./apu.zig").Apu;
 const Cart = @import("./cart.zig").Cart;
 const Dma = @import("./dma.zig").Dma;
 const Timer = @import("./timer.zig").Timer;
@@ -18,6 +19,9 @@ pub const Mmu = struct {
 
     /// DIV, TIMA, TMA and TAC
     timer: Timer,
+
+    /// NR10-NR52 and wave RAM, the APU goes by the timer's counter too
+    apu: Apu,
 
     /// bytes sent over the serial port
     serial_out: std.ArrayList(u8),
@@ -64,6 +68,7 @@ pub const Mmu = struct {
             .allocator = allocator,
             .cart = null,
             .timer = .{},
+            .apu = .{},
             .dma = .{},
             .ppu_locks = .{},
             .if_lookahead = 0,
@@ -113,6 +118,7 @@ pub const Mmu = struct {
 
         // the timer's counted an M-cycle by the time the CPU fetches its first instruction
         self.timer = .{ .counter = 4 };
+        self.apu.reset();
         self.dma = .{};
         self.ppu_locks = .{};
         self.if_lookahead = 0;
@@ -204,6 +210,7 @@ pub const Mmu = struct {
             self.mem[IO.IF] |= IRQ.TIMER;
             self.if_lookahead |= IRQ.TIMER;
         }
+        self.apu.tick(self.timer.counter);
         self.dma.tick(self);
 
         // The serial clock is bit 8 of the same counter as DIV, so its bits line up with when
@@ -237,6 +244,7 @@ pub const Mmu = struct {
             // bits 5-4 select buttons/d-pad, 3-0 buttons (0 = pressed)
             IO.P1 => (self.mem[IO.P1] & 0x30) | 0x0F,
             IO.DIV, IO.TIMA, IO.TMA, IO.TAC => self.timer.read(addr),
+            IO.NR10...0xFF3F => self.apu.read(addr),
             else => self.mem[addr],
         };
         return value | IoReadOnes[addr - IO.P1];
@@ -250,6 +258,8 @@ pub const Mmu = struct {
             },
             IO.DIV, IO.TIMA, IO.TMA, IO.TAC => {
                 self.timer.write(addr, value);
+                // resetting DIV can make a falling edge for DIV-APU too
+                self.apu.clockDiv(self.timer.counter);
             },
             IO.IF => {
                 self.mem[IO.IF] = value & 0x1F;
@@ -269,27 +279,8 @@ pub const Mmu = struct {
             },
             // LY is the line the PPU is on, it's read-only
             IO.LY => {},
-            // only the power switch (bit 7) is writable, bits 0-3 say which channels are playing,
-            // and switching off stops them all
-            // https://gbdev.io/pandocs/Audio_Registers.html#ff26--nr52-audio-master-control
-            IO.NR52 => {
-                const playing = if (value & 0x80 != 0) self.mem[IO.NR52] & 0x0F else 0;
-                self.mem[IO.NR52] = (value & 0x80) | playing;
-            },
-            // Triggering a channel starts it playing if its DAC's on, and turning the DAC off stops
-            // it. Its length timer can stop it too, but there's no APU to run it yet.
-            // https://gbdev.io/pandocs/Audio_details.html#dacs
-            IO.NR14, IO.NR24, IO.NR34, IO.NR44 => {
-                self.mem[addr] = value;
-                const channel = soundChannel(addr);
-                if (value & 0x80 != 0 and self.mem[IO.NR52] & 0x80 != 0 and self.dacOn(channel)) {
-                    self.mem[IO.NR52] |= @as(u8, 1) << channel;
-                }
-            },
-            IO.NR12, IO.NR22, IO.NR30, IO.NR42 => {
-                self.mem[addr] = value;
-                const channel = soundChannel(addr);
-                if (!self.dacOn(channel)) self.mem[IO.NR52] &= ~(@as(u8, 1) << channel);
+            IO.NR10...0xFF3F => {
+                self.apu.write(addr, value);
             },
             // Serial transfer with no link cable, so whatever's sent is just collected. With the
             // internal clock the 8 bits go at 8192 Hz, see `tick`.
@@ -309,19 +300,6 @@ pub const Mmu = struct {
                 self.mem[addr] = value;
             },
         }
-    }
-
-    /// Channels 1-4 as 0-3, from one of their registers. They're 5 apart, from NR10.
-    fn soundChannel(addr: u16) u2 {
-        return @intCast((addr - IO.NR10) / 5);
-    }
-
-    /// Whether a channel's DAC is on: channel 3 has a switch, the others are on unless their
-    /// volume and envelope direction are all 0
-    fn dacOn(self: *const Mmu, channel: u2) bool {
-        if (channel == 2) return self.mem[IO.NR30] & 0x80 != 0;
-        const nrx2 = IO.NR12 + @as(u16, channel) * 5;
-        return self.mem[nrx2] & 0xF8 != 0;
     }
 
     /// On a DMG the CPU getting at OAM while the PPU's scanning it garbles the row the PPU's
@@ -680,23 +658,6 @@ test "bits that don't exist or are write-only read as 1" {
     try testing.expectEqual(0xF0, mmu.read(IO.NR52));
     mmu.write(IO.IE, 0xFF);
     try testing.expectEqual(0xFF, mmu.read(IO.IE));
-}
-
-test "NR52 says which channels are playing: triggered with their DAC on, until it's turned off" {
-    var mmu = try Mmu.init(testing.allocator);
-    defer mmu.deinit();
-    mmu.write(IO.NR52, 0x80); // sound on
-    mmu.write(IO.NR12, 0xF3); // channel 1's DAC on
-    mmu.write(IO.NR14, 0x87); // trigger
-    mmu.write(IO.NR24, 0x80); // channel 2's DAC is off, so it doesn't start
-    try testing.expectEqual(0xF1, mmu.read(IO.NR52));
-
-    mmu.write(IO.NR12, 0x00); // DAC off
-    try testing.expectEqual(0xF0, mmu.read(IO.NR52));
-    mmu.write(IO.NR12, 0xF3);
-    mmu.write(IO.NR14, 0x80);
-    mmu.write(IO.NR52, 0x00); // sound off stops everything
-    try testing.expectEqual(0x70, mmu.read(IO.NR52));
 }
 
 test "a serial transfer takes 8 ticks of the 8192 Hz clock, which runs off DIV's counter" {

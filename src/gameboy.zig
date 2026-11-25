@@ -1,6 +1,7 @@
 const std = @import("std");
 
 pub const Cart = @import("./cart.zig").Cart;
+pub const AudioFrame = @import("./apu.zig").Frame;
 const Cpu = @import("./cpu.zig").Cpu;
 const IO = @import("./memory.zig").IO;
 const Mmu = @import("./memory.zig").Mmu;
@@ -20,6 +21,7 @@ pub const Gameboy = @This();
 
 test {
     // pull in all the tests
+    _ = @import("./apu.zig");
     _ = @import("./cart.zig");
     _ = @import("./cpu.zig");
     _ = @import("./dma.zig");
@@ -30,10 +32,9 @@ test {
     _ = @import("./timer.zig");
 }
 
-mmu: Mmu,
+mmu: Mmu, // the APU's in here, with the timer
 cpu: Cpu,
 ppu: Ppu,
-// apu: apu.Apu,
 powered_on: bool,
 
 pub const Options = struct {
@@ -88,6 +89,7 @@ pub fn powerOn(self: *Gameboy, options: Options) !void {
     if (options.skip_bootrom) {
         self.cpu.setup();
         self.ppu.setup();
+        self.mmu.apu.setup();
     }
     self.powered_on = true;
 }
@@ -118,6 +120,21 @@ pub fn serialOutput(self: *Gameboy) []const u8 {
 
 pub fn clearSerial(self: *Gameboy) void {
     self.mmu.serial_out.clearRetainingCapacity();
+}
+
+/// The sample rate the sound comes out at, 0 for none, which is the default
+pub fn setSampleRate(self: *Gameboy, rate: u32) void {
+    self.mmu.apu.setSampleRate(rate);
+}
+
+/// Sound made since `clearAudio()`, at the sample rate. Only so much is kept, so they need taking
+/// after every frame or so.
+pub fn audioFrames(self: *Gameboy) []const AudioFrame {
+    return self.mmu.apu.samples[0..self.mmu.apu.sample_count];
+}
+
+pub fn clearAudio(self: *Gameboy) void {
+    self.mmu.apu.sample_count = 0;
 }
 
 pub fn tick(self: *Gameboy, delta_sec: f32) void {

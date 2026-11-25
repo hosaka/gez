@@ -449,27 +449,6 @@ pub fn setup(self: *Cpu) void {
     self.mmu.mem[IO.SC] = 0x7E;
     self.mmu.timer = .{ .counter = 0xABC8, .tima = 0x00, .tma = 0x00, .tac = 0xF8 }; // DIV is the counter's top byte
     self.mmu.mem[IO.IF] = 0xE1;
-    self.mmu.mem[IO.NR10] = 0x80;
-    self.mmu.mem[IO.NR11] = 0xBF;
-    self.mmu.mem[IO.NR12] = 0xF3;
-    self.mmu.mem[IO.NR13] = 0xFF;
-    self.mmu.mem[IO.NR14] = 0xBF;
-    self.mmu.mem[IO.NR21] = 0x3F;
-    self.mmu.mem[IO.NR22] = 0x00;
-    self.mmu.mem[IO.NR23] = 0xFF;
-    self.mmu.mem[IO.NR24] = 0xBF;
-    self.mmu.mem[IO.NR30] = 0x7F;
-    self.mmu.mem[IO.NR31] = 0xFF;
-    self.mmu.mem[IO.NR32] = 0x9F;
-    self.mmu.mem[IO.NR33] = 0xFF;
-    self.mmu.mem[IO.NR34] = 0xBF;
-    self.mmu.mem[IO.NR41] = 0xFF;
-    self.mmu.mem[IO.NR42] = 0x00;
-    self.mmu.mem[IO.NR43] = 0x00;
-    self.mmu.mem[IO.NR44] = 0xBF;
-    self.mmu.mem[IO.NR50] = 0x77;
-    self.mmu.mem[IO.NR51] = 0xF3;
-    self.mmu.mem[IO.NR52] = 0xF1;
     self.mmu.mem[IO.LCDC] = 0x91;
     self.mmu.mem[IO.STAT] = 0x85;
     self.mmu.mem[IO.SCY] = 0x00;
