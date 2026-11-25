@@ -51,6 +51,7 @@ fn inc16(comptime reg: Reg) Instruction {
             const new = old +% 1;
             cpu.reg.write(reg, new);
             cpu.cycle();
+            cpu.oamBug(old, .write);
             assert(cpu.ticks == 8);
         }
     }.exec;
@@ -183,6 +184,7 @@ fn dec16(comptime reg: Reg) Instruction {
             const new = old -% 1;
             cpu.reg.write(reg, new);
             cpu.cycle();
+            cpu.oamBug(old, .write);
             assert(cpu.ticks == 8);
         }
     }.exec;
@@ -348,7 +350,7 @@ fn ldhlia(cpu: *Cpu) void {
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#LD_A,_HLI_
 fn ldahli(cpu: *Cpu) void {
     const hl = cpu.reg.read(.HL);
-    cpu.reg.write(.A, cpu.read8(hl));
+    cpu.reg.write(.A, cpu.readIncrementing(hl));
     cpu.reg.write(.HL, hl +% 1);
     assert(cpu.ticks == 8);
 }
@@ -412,7 +414,7 @@ fn ldhl8(cpu: *Cpu) void {
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#LD_A,_HLD_
 fn ldahld(cpu: *Cpu) void {
     const hl = cpu.reg.read(.HL);
-    const val = cpu.read8(hl);
+    const val = cpu.readIncrementing(hl);
     cpu.reg.write(.A, val);
     cpu.reg.write(.HL, hl -% 1);
     assert(cpu.ticks == 8);
@@ -777,8 +779,7 @@ fn ret_cc(comptime flag: u8, comptime when_set: bool) Instruction {
         fn exec(cpu: *Cpu) void {
             cpu.cycle();
             if (is_flag(cpu, flag, when_set)) {
-                const address = cpu.read16(cpu.reg.sp);
-                cpu.reg.sp +%= 2;
+                const address = cpu.pop16();
                 cpu.cycle(); // internal load PC
                 cpu.reg.pc = address;
                 assert(cpu.ticks == 20);
@@ -831,7 +832,6 @@ fn call_cc(comptime flag: u8, comptime when_set: bool) Instruction {
             const address = cpu.read16(cpu.reg.pc);
             cpu.reg.pc +%= 2;
             if (is_flag(cpu, flag, when_set)) {
-                cpu.cycle();
                 cpu.push16(cpu.reg.pc);
                 cpu.reg.pc = address;
                 assert(cpu.ticks == 24);
@@ -851,7 +851,6 @@ const callnc = call_cc(FlagC, false);
 fn call(cpu: *Cpu) void {
     const address = cpu.read16(cpu.reg.pc);
     cpu.reg.pc +%= 2;
-    cpu.cycle();
     cpu.push16(cpu.reg.pc);
     cpu.reg.pc = address;
     assert(cpu.ticks == 24);
@@ -861,8 +860,7 @@ fn call(cpu: *Cpu) void {
 fn pop(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
-            const address = cpu.read16(cpu.reg.sp);
-            cpu.reg.sp +%= 2;
+            const address = cpu.pop16();
             // pop(.AF) should set flags
             if (reg == .AF) {
                 // split A and F, then mask F's low nibble
@@ -882,8 +880,6 @@ fn pop(comptime reg: Reg) Instruction {
 fn push(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
-            cpu.cycle();
-
             if (reg == .AF) {
                 // combine A<<8 | (F & 0xF0)
                 const address = (@as(u16, cpu.reg.read(.A)) << 8) | (@as(u16, cpu.reg.read(.F)) & 0xF0);
@@ -901,7 +897,6 @@ fn push(comptime reg: Reg) Instruction {
 fn rst(comptime address: u8) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
-            cpu.cycle();
             cpu.push16(cpu.reg.pc);
             cpu.reg.pc = address;
             assert(cpu.ticks == 16);
@@ -911,10 +906,8 @@ fn rst(comptime address: u8) Instruction {
 
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#RET
 fn ret(cpu: *Cpu) void {
-    // this is basically pop(.SP)
-    const address = cpu.read16(cpu.reg.sp);
+    const address = cpu.pop16();
     cpu.cycle();
-    cpu.reg.sp +%= 2;
     cpu.reg.write(.PC, address);
     assert(cpu.ticks == 16);
 }
@@ -1036,9 +1029,8 @@ fn ei(cpu: *Cpu) void {
 
 // https://rgbds.gbdev.io/docs/v0.9.2/gbz80.7#RETI
 fn reti(cpu: *Cpu) void {
-    const address = cpu.read16(cpu.reg.sp);
+    const address = cpu.pop16();
     cpu.cycle();
-    cpu.reg.sp +%= 2;
     cpu.reg.write(.PC, address);
     cpu.ime = true; // unlike EI, RETI enables interrupts immediately
     assert(cpu.ticks == 16);

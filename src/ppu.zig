@@ -271,6 +271,7 @@ pub fn tick(self: *Ppu, cpu_ticks: usize) void {
         self.blank_frame = true;
         self.lcd_just_on = true;
         self.mmu.stat_written = false; // nothing's watching
+        self.mmu.oam_scan_row = null;
         self.wy_matched = false;
         self.window_line = 0;
         self.drawing = null;
@@ -302,6 +303,11 @@ pub fn tick(self: *Ppu, cpu_ticks: usize) void {
         self.lcd_just_on = false;
         self.drawing = null; // whatever's left of the line isn't drawn
     }
+
+    // The OAM scan reads OAM a row of 2 objects each M-cycle, starting with the M-cycle before the
+    // line, so it's read the last of its 20 rows an M-cycle before it's done. See `Mmu.corruptOam`.
+    const scanning = self.line < ScreenHeight and self.dot < TicksPerOAM - 4 and !self.lcd_just_on;
+    self.mmu.oam_scan_row = if (scanning) @intCast(self.dot / 4 + 1) else null;
 
     const status = self.mmu.mem[IO.STAT];
     const old_mode = status & STAT.PPU_MODE;

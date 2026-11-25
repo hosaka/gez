@@ -38,6 +38,9 @@ pub const Mmu = struct {
     /// STAT was just written, see `writeIo`
     stat_written: bool,
 
+    /// the row of OAM the OAM scan's reading this M-cycle, null if it isn't
+    oam_scan_row: ?u8,
+
     rom0: []u8,
     rom1: []u8,
     vram: []u8,
@@ -65,6 +68,7 @@ pub const Mmu = struct {
             .ppu_locks = .{},
             .if_lookahead = 0,
             .stat_written = false,
+            .oam_scan_row = null,
             .serial_out = .empty,
             .serial_bits = 0,
             .serial_clock = false,
@@ -113,6 +117,7 @@ pub const Mmu = struct {
         self.ppu_locks = .{};
         self.if_lookahead = 0;
         self.stat_written = false;
+        self.oam_scan_row = null;
         self.serial_out.clearRetainingCapacity();
         self.serial_bits = 0;
         self.serial_clock = false;
@@ -319,6 +324,38 @@ pub const Mmu = struct {
         return self.mem[nrx2] & 0xF8 != 0;
     }
 
+    /// On a DMG the CPU getting at OAM while the PPU's scanning it garbles the row the PPU's
+    /// reading, and that includes the 16-bit inc/dec unit working on an address there. A row's 4
+    /// 16-bit words and it's all bitwise, so it's done a byte of each word at a time.
+    /// https://gbdev.io/pandocs/OAM_Corruption_Bug.html
+    pub fn corruptOam(self: *Mmu, access: OamAccess) void {
+        const row = self.oam_scan_row orelse return;
+        if (row == 0) return; // the first 2 objects are safe
+        const oam = self.oam;
+        if (access == .read_incrementing and row >= 4 and row < 19) {
+            // the row before gets a mix of its neighbours' first words, and is copied over both
+            for (0..2) |byte| {
+                const a = oam[(row - 2) * 8 + byte];
+                const b = oam[(row - 1) * 8 + byte];
+                const c = oam[row * 8 + byte];
+                const d = oam[(row - 1) * 8 + 4 + byte];
+                oam[(row - 1) * 8 + byte] = (b & (a | c | d)) | (a & c & d);
+            }
+            @memcpy(oam[row * 8 ..][0..8], oam[(row - 1) * 8 ..][0..8]);
+            @memcpy(oam[(row - 2) * 8 ..][0..8], oam[(row - 1) * 8 ..][0..8]);
+        }
+        // its first word's mixed with the row before's first and third, and the rest are copied
+        const this = oam[@as(usize, row) * 8 ..][0..8];
+        const before = oam[(@as(usize, row) - 1) * 8 ..][0..8];
+        for (0..2) |byte| {
+            const a = this[byte];
+            const b = before[byte];
+            const c = before[4 + byte];
+            this[byte] = if (access == .write) ((a ^ c) & (b ^ c)) ^ c else b | (a & c);
+        }
+        @memcpy(this[2..], before[2..]);
+    }
+
     fn readCart(self: *Mmu, addr: u16) u8 {
         // with nothing in the slot the data lines are pulled high
         const cart = self.cart orelse return 0xFF;
@@ -444,6 +481,9 @@ comptime {
     }
     assert(next == 0x10000);
 }
+
+/// How the CPU gets at OAM, for the OAM bug
+pub const OamAccess = enum { read, write, read_incrementing };
 
 /// What locks the PPU imposes on the CPU. Reads are locked a little earlier than writes.
 /// https://gbdev.io/pandocs/Accessing_VRAM_and_OAM.html
@@ -673,4 +713,24 @@ test "a serial transfer takes 8 ticks of the 8192 Hz clock, which runs off DIV's
     try testing.expect(mmu.mem[IO.IF] & IRQ.SERIAL != 0);
     try testing.expectEqual(0xFF, mmu.read(IO.SB)); // nothing on the other end
     try testing.expectEqualSlices(u8, &.{0x42}, mmu.serial_out.items);
+}
+
+test "the OAM bug garbles the row the OAM scan's reading, from the row before it" {
+    var mmu = try Mmu.init(testing.allocator);
+    defer mmu.deinit();
+    for (mmu.oam, 0..) |*byte, i| byte.* = @intCast(i);
+
+    mmu.corruptOam(.write); // not scanning, nothing happens
+    try testing.expectEqual(0x10, mmu.oam[0x10]);
+
+    mmu.oam_scan_row = 2;
+    mmu.corruptOam(.write);
+    // the first word's ((a ^ c) & (b ^ c)) ^ c of itself and the row before's first and third
+    try testing.expectEqual(((0x10 ^ 0x0C) & (0x08 ^ 0x0C)) ^ 0x0C, mmu.oam[0x10]);
+    try testing.expectEqualSlices(u8, mmu.oam[0x0A..0x10], mmu.oam[0x12..0x18]); // the rest's copied
+
+    mmu.oam_scan_row = 0;
+    const first_row = mmu.oam[0..8].*;
+    mmu.corruptOam(.read);
+    try testing.expectEqualSlices(u8, &first_row, mmu.oam[0..8]); // the first 2 objects are safe
 }

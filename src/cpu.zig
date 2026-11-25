@@ -7,6 +7,7 @@ const Mmu = @import("./memory.zig").Mmu;
 const Ppu = @import("./ppu.zig").Ppu;
 const IO = @import("./memory.zig").IO;
 const IRQ = @import("./memory.zig").IRQ;
+const OamAccess = @import("./memory.zig").OamAccess;
 const Instruction = @import("./instructions.zig").Instruction;
 const InstructionNames = @import("./instructions.zig").InstructionNames;
 const CBInstructionNames = @import("./instructions.zig").CBInstructionNames;
@@ -344,6 +345,7 @@ fn serviceInterrupt(self: *Cpu) void {
     }
 
     self.cycle();
+    self.oamBug(self.reg.sp, .write);
     self.reg.sp -%= 1;
     self.write8(self.reg.sp, @intCast(self.reg.pc >> 8));
     // Which interrupt it is is only worked out now, so if that push went to IE it can be a
@@ -365,12 +367,28 @@ fn serviceInterrupt(self: *Cpu) void {
 
 pub fn read8(self: *Cpu, address: u16) u8 {
     self.cycle();
+    self.oamBug(address, .read);
     return self.mmu.read(address);
 }
 
 pub fn write8(self: *Cpu, address: u16, value: u8) void {
     self.cycle();
+    self.oamBug(address, .write);
     self.mmu.write(address, value);
+}
+
+/// A read while the 16-bit inc/dec unit works on the same address, as `ld a, [hl+]` does
+pub fn readIncrementing(self: *Cpu, address: u16) u8 {
+    self.cycle();
+    self.oamBug(address, .read_incrementing);
+    return self.mmu.read(address);
+}
+
+/// The 16-bit inc/dec unit puts what it's working on out on the address bus, so it sets off the
+/// OAM bug like a write would.
+/// https://gbdev.io/pandocs/OAM_Corruption_Bug.html#accurate-description
+pub fn oamBug(self: *Cpu, address: u16, access: OamAccess) void {
+    if (address >= 0xFE00 and address <= 0xFEFF) self.mmu.corruptOam(access);
 }
 
 pub fn read16(self: *Cpu, address: u16) u16 {
@@ -382,11 +400,23 @@ pub fn write16(self: *Cpu, address: u16, value: u16) void {
     self.write8(address +% 1, @intCast(value >> 8));
 }
 
+/// 3 M-cycles: SP goes down, then it goes down again as each byte's written
 pub fn push16(self: *Cpu, value: u16) void {
+    self.cycle();
+    self.oamBug(self.reg.sp, .write);
     self.reg.sp -%= 1;
     self.write8(self.reg.sp, @intCast(value >> 8));
     self.reg.sp -%= 1;
     self.write8(self.reg.sp, @truncate(value));
+}
+
+/// 2 M-cycles, SP going up as the first byte's read
+pub fn pop16(self: *Cpu) u16 {
+    const lo = self.readIncrementing(self.reg.sp);
+    self.reg.sp +%= 1;
+    const hi = self.read8(self.reg.sp);
+    self.reg.sp +%= 1;
+    return @as(u16, hi) << 8 | lo;
 }
 
 pub fn cycle(self: *Cpu) void {
