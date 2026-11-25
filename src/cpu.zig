@@ -285,7 +285,7 @@ fn step(self: *Cpu) void {
     }
 
     if (self.ime and pending != 0) {
-        self.serviceInterrupt(pending);
+        self.serviceInterrupt();
         return;
     }
     // if (opcode == 0xCB) {
@@ -321,7 +321,7 @@ pub fn pendingInterrupts(self: *Cpu) u8 {
 }
 
 /// https://gbdev.io/pandocs/Interrupts.html#interrupt-handling
-fn serviceInterrupt(self: *Cpu, pending: u8) void {
+fn serviceInterrupt(self: *Cpu) void {
     self.ime = false;
 
     // HALT bug with EI right before the HALT the handler returns to the HALT itself
@@ -330,14 +330,23 @@ fn serviceInterrupt(self: *Cpu, pending: u8) void {
         self.reg.pc -%= 1;
     }
 
-    // lowest bit has the highest priority: VBlank, LCD, Timer, Serial, Joypad
-    const bit: u3 = @intCast(@ctz(pending));
-    self.mmu.write(IO.IF, self.mmu.read(IO.IF) & ~(@as(u8, 1) << bit));
-
     self.cycle();
-    self.push16(self.reg.pc);
+    self.reg.sp -%= 1;
+    self.write8(self.reg.sp, @intCast(self.reg.pc >> 8));
+    // Which interrupt it is is only worked out now, so if that push went to IE it can be a
+    // different one, or none at all and it's off to 0x0000 instead, leaving IF alone
+    const pending = self.pendingInterrupts();
+    self.reg.sp -%= 1;
+    self.write8(self.reg.sp, @truncate(self.reg.pc));
+    if (pending == 0) {
+        self.reg.pc = 0x0000;
+    } else {
+        // lowest bit has the highest priority: VBlank, LCD, Timer, Serial, Joypad
+        const bit: u3 = @intCast(@ctz(pending));
+        self.mmu.write(IO.IF, self.mmu.read(IO.IF) & ~(@as(u8, 1) << bit));
+        self.reg.pc = 0x0040 + @as(u16, bit) * 8;
+    }
     self.cycle();
-    self.reg.pc = 0x0040 + @as(u16, bit) * 8;
     assert(self.ticks == 20);
 }
 
