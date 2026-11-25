@@ -20,8 +20,10 @@ pub const Check = enum {
     /// Blargg: status in cart RAM at $A000 (0x80 while running, 0 passed, else failed), then
     /// the signature DE B0 61, then text. ROMs without cart RAM send the text over serial.
     blargg,
-    /// Mooneye and AGE: B, C, D, E, H, L hold 3, 5, 8, 13, 21, 34 when passed, 0x42 when failed
+    /// Mooneye: B, C, D, E, H, L hold 3, 5, 8, 13, 21, 34 when passed, 0x42 when failed
     fibonacci,
+    /// AGE: the same when passed, but only B = 0 when failed, with what it measured on screen
+    age,
     /// GBMicrotest: 0xFF82 is 0x01 when passed and 0xFF when failed
     gbmicrotest,
     /// the screen matches the `.png` next to the ROM
@@ -52,7 +54,7 @@ pub const Suite = struct {
 pub const suites = [_]Suite{
     .{ .dir = "blargg", .check = .blargg, .stop = .result, .frames = 90 * FramesPerSecond },
     .{ .dir = "mooneye-test-suite", .check = .fibonacci, .stop = .breakpoint, .frames = 30 * FramesPerSecond },
-    .{ .dir = "age-test-roms", .check = .fibonacci, .stop = .breakpoint, .frames = 30 * FramesPerSecond },
+    .{ .dir = "age-test-roms", .check = .age, .stop = .breakpoint, .frames = 30 * FramesPerSecond },
     .{ .dir = "gbmicrotest", .check = .gbmicrotest, .stop = .result, .frames = 1 * FramesPerSecond },
     .{ .dir = "dmg-acid2", .check = .screenshot, .stop = .breakpoint, .frames = 10 * FramesPerSecond },
     .{ .dir = "mealybug-tearoom-tests", .check = .screenshot, .stop = .breakpoint, .frames = 10 * FramesPerSecond },
@@ -173,6 +175,7 @@ pub fn run(allocator: Allocator, io: Io, rom_path: []const u8, options: Options)
     var result = try switch (check) {
         .blargg => blargg(allocator, &cart, serial.items, options.echo_serial),
         .fibonacci => fibonacci(allocator, gameboy),
+        .age => age(allocator, gameboy),
         .gbmicrotest => gbmicrotest(allocator, gameboy),
         .screenshot => compareScreen(allocator, io, gameboy, expected.?, name, options.actual_dir),
     };
@@ -198,7 +201,7 @@ fn resultReady(check: Check, gameboy: *Gameboy, cart: *const Cart, serial: []con
             0x01, 0xFF => true,
             else => false,
         },
-        .fibonacci, .screenshot => unreachable, // these stop at a breakpoint or after a time
+        .fibonacci, .age, .screenshot => unreachable, // these stop at a breakpoint or after a time
     };
 }
 
@@ -240,6 +243,38 @@ fn fibonacci(allocator: Allocator, gameboy: *Gameboy) !Result {
             if (reported_failure) " (0x42 everywhere, the ROM reported a failure)" else "",
         }),
     };
+}
+
+/// AGE prints what it measured from the 3rd line of the BG map down: "0", the offset of the row,
+/// a space, then 8 bytes in hex, wrong ones in inverse video. Its font is ASCII from 32, and the
+/// inverse characters are 64 tiles on.
+/// https://github.com/c-sp/age-test-roms/blob/master/src/_include/test-setup.inc
+fn age(allocator: Allocator, gameboy: *Gameboy) !Result {
+    // the other registers are whatever printing the screen left in them
+    if (gameboy.cpu.reg.read(.B) != 0) return fibonacci(allocator, gameboy);
+
+    var message: std.Io.Writer.Allocating = .init(allocator);
+    errdefer message.deinit();
+    const w = &message.writer;
+    try w.writeAll("B=0, the ROM reported a failure. What it measured, wrong bytes in brackets:");
+
+    // straight from VRAM, the LCD's on
+    const map = gameboy.mmu.mem[0x9800..][0 .. 32 * 18];
+    for (2..18) |line| {
+        const row = map[line * 32 ..][0..20];
+        if (row[0] != '0' - 32) break;
+        try w.print("\n  {c}{c}:", .{ ageChar(row[1]), ageChar(row[2]) });
+        for (0..8) |i| {
+            const byte = row[4 + i * 2 ..][0..2];
+            const wrong = byte[0] & 0x40 != 0;
+            try w.print(" {s}{c}{c}{s}", .{ if (wrong) "[" else "", ageChar(byte[0]), ageChar(byte[1]), if (wrong) "]" else "" });
+        }
+    }
+    return .{ .verdict = .failed, .frames = 0, .message = try message.toOwnedSlice() };
+}
+
+fn ageChar(tile: u8) u8 {
+    return (tile & 0x3F) + 32;
 }
 
 fn gbmicrotest(allocator: Allocator, gameboy: *Gameboy) !Result {
