@@ -21,6 +21,10 @@ pub const Mmu = struct {
 
     /// bytes sent over the serial port
     serial_out: std.ArrayList(u8),
+    /// bits of the transfer still to go, 0 if there isn't one
+    serial_bits: u4,
+    /// the counter bit the serial clock comes from, as of the last M-cycle
+    serial_clock: bool,
 
     /// OAM DMA, it copies into OAM over the bus
     dma: Dma,
@@ -62,6 +66,8 @@ pub const Mmu = struct {
             .if_lookahead = 0,
             .stat_written = false,
             .serial_out = .empty,
+            .serial_bits = 0,
+            .serial_clock = false,
             .rom0 = Region.rom0.slice(block),
             .rom1 = Region.rom1.slice(block),
             .vram = Region.vram.slice(block),
@@ -100,6 +106,8 @@ pub const Mmu = struct {
         self.if_lookahead = 0;
         self.stat_written = false;
         self.serial_out.clearRetainingCapacity();
+        self.serial_bits = 0;
+        self.serial_clock = false;
     }
 
     pub fn deinit(self: *Mmu) void {
@@ -182,6 +190,20 @@ pub const Mmu = struct {
             self.if_lookahead |= IRQ.TIMER;
         }
         self.dma.tick(self);
+
+        // The serial clock is bit 8 of the same counter as DIV, so its bits line up with when
+        // the console was switched on, not with when the transfer started. Nothing's on the other
+        // end, so 1s come in.
+        const serial_clock = self.timer.counter & 0x100 != 0;
+        if (self.serial_clock and !serial_clock and self.serial_bits > 0) {
+            self.mem[IO.SB] = self.mem[IO.SB] << 1 | 1;
+            self.serial_bits -= 1;
+            if (self.serial_bits == 0) {
+                self.mem[IO.SC] &= 0x7F; // done
+                self.mem[IO.IF] |= IRQ.SERIAL;
+            }
+        }
+        self.serial_clock = serial_clock;
     }
 
     /// What OAM DMA reads from `addr`.
@@ -254,15 +276,14 @@ pub const Mmu = struct {
                 const channel = soundChannel(addr);
                 if (!self.dacOn(channel)) self.mem[IO.NR52] &= ~(@as(u8, 1) << channel);
             },
-            // Serial transfer, no link cable, so just collect whatever is sent
+            // Serial transfer with no link cable, so whatever's sent is just collected. With the
+            // internal clock the 8 bits go at 8192 Hz, see `tick`.
+            // https://gbdev.io/pandocs/Serial_Data_Transfer_(Link_Cable).html
             IO.SC => {
+                self.mem[IO.SC] = value;
                 if (value & 0x81 == 0x81) {
                     self.serial_out.append(self.allocator, self.mem[IO.SB]) catch {}; // dropping output is fine
-                    self.mem[IO.SB] = 0xFF; // nothing on the other end
-                    self.mem[IO.IF] |= IRQ.SERIAL;
-                    self.mem[IO.SC] = value & 0x7F; // transfer complete
-                } else {
-                    self.mem[IO.SC] = value;
+                    self.serial_bits = 8;
                 }
             },
             // Unmap bootrom
@@ -626,4 +647,20 @@ test "NR52 says which channels are playing: triggered with their DAC on, until i
     mmu.write(IO.NR14, 0x80);
     mmu.write(IO.NR52, 0x00); // sound off stops everything
     try testing.expectEqual(0x70, mmu.read(IO.NR52));
+}
+
+test "a serial transfer takes 8 ticks of the 8192 Hz clock, which runs off DIV's counter" {
+    var mmu = try Mmu.init(testing.allocator);
+    defer mmu.deinit();
+    mmu.timer.counter = 0x01F0; // the clock's next tick is 4 M-cycles away
+    mmu.write(IO.SB, 0x42);
+    mmu.write(IO.SC, 0x81);
+
+    for (0..4 + 7 * 128 - 1) |_| mmu.tick();
+    try testing.expect(mmu.read(IO.SC) & 0x80 != 0); // still going
+    mmu.tick();
+    try testing.expectEqual(0x7F, mmu.read(IO.SC)); // done, with the unused bits reading 1
+    try testing.expect(mmu.mem[IO.IF] & IRQ.SERIAL != 0);
+    try testing.expectEqual(0xFF, mmu.read(IO.SB)); // nothing on the other end
+    try testing.expectEqualSlices(u8, &.{0x42}, mmu.serial_out.items);
 }
