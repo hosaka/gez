@@ -28,6 +28,9 @@ pub const Mmu = struct {
     /// what the PPU's using, so the CPU can't
     ppu_locks: PpuLocks,
 
+    /// Bits of IF the PPU set this M-cycle for the next 2 dots, which a halted CPU doesn't see yet
+    if_lookahead: u8,
+
     rom0: []u8,
     rom1: []u8,
     vram: []u8,
@@ -53,6 +56,7 @@ pub const Mmu = struct {
             .timer = .{},
             .dma = .{},
             .ppu_locks = .{},
+            .if_lookahead = 0,
             .serial_out = .empty,
             .rom0 = Region.rom0.slice(block),
             .rom1 = Region.rom1.slice(block),
@@ -87,6 +91,7 @@ pub const Mmu = struct {
         self.timer = .{ .counter = 4 };
         self.dma = .{};
         self.ppu_locks = .{};
+        self.if_lookahead = 0;
         self.serial_out.clearRetainingCapacity();
     }
 

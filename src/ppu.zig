@@ -269,6 +269,7 @@ pub fn tick(self: *Ppu, cpu_ticks: usize) void {
         return;
     }
 
+    self.mmu.if_lookahead = 0;
     if (self.dot == 0) self.startLine();
     const before = self.dot;
     const written = Registers.of(self.mmu);
@@ -291,22 +292,19 @@ pub fn tick(self: *Ppu, cpu_ticks: usize) void {
 
     const status = self.mmu.mem[IO.STAT];
     const old_mode = status & STAT.PPU_MODE;
-    const mode = self.currentMode();
+    const mode = self.modeAt(self.dot);
     if (mode != old_mode and mode == MODE.VBLANK) self.mmu.mem[IO.IF] |= IRQ.VBLANK;
 
     self.mmu.mem[IO.LY] = self.currentLy();
-    const lyc_equal = if (self.comparedLy()) |ly| ly == self.mmu.mem[IO.LYC] else false;
+    const lyc_equal = self.lycEqualAt(self.dot);
 
-    // The STAT interrupt goes off when any of the conditions it's watching becomes true, while
-    // none of them were, so one that stays true blocks the others. The OAM one also goes off
-    // as VBlank starts.
-    // https://gbdev.io/pandocs/Interrupt_Sources.html#int-48--stat-interrupt
-    const oam_start = mode == MODE.OAM or (self.line == 144 and self.dot == 0);
-    const stat_irq = (lyc_equal and status & STAT.LYC_IRQ != 0) or
-        (oam_start and status & STAT.OAM_IRQ != 0) or
-        (mode == MODE.VBLANK and status & STAT.VBLANK_IRQ != 0) or
-        (self.hblankInterrupt(mode) and status & STAT.HBLANK_IRQ != 0);
-    if (stat_irq and !self.stat_irq) self.mmu.mem[IO.IF] |= IRQ.LCD;
+    // The CPU sees the interrupt line 2 dots into the next M-cycle, but a halted one only at the
+    // end of this one, so for it an interrupt from the next 2 dots has to wait.
+    const stat_irq = self.statLine(self.dot + 2);
+    if (stat_irq and !self.stat_irq) {
+        self.mmu.mem[IO.IF] |= IRQ.LCD;
+        if (!self.statLine(self.dot)) self.mmu.if_lookahead |= IRQ.LCD;
+    }
     self.stat_irq = stat_irq;
 
     // the last M-cycle of VBlank reads as mode 0, like the end of any line before a visible one
@@ -362,17 +360,35 @@ fn drawingEnd(self: *const Ppu) u16 {
     return TicksPerOAM + self.mode3_length;
 }
 
-/// HBlank as far as the STAT interrupt's concerned, which only starts once drawing's done. So the
-/// first line after switching on, though it starts in mode 0, doesn't set it off until then.
-fn hblankInterrupt(self: *const Ppu, mode: u8) bool {
-    return mode == MODE.HBLANK and self.dot >= self.drawingEnd();
+/// The STAT interrupt line at `dot` of this line. It goes off when any of the conditions it's
+/// watching becomes true, while none of them were, so one that stays true blocks the others.
+/// https://gbdev.io/pandocs/Interrupt_Sources.html#int-48--stat-interrupt
+fn statLine(self: *const Ppu, dot: u16) bool {
+    const status = self.mmu.mem[IO.STAT];
+    const mode = self.modeAt(dot);
+    // The OAM one goes off 2 dots before the line, apart from line 0, and as VBlank starts too.
+    // HBlank only starts once drawing's done, so the first line after switching on, though it
+    // starts in mode 0, doesn't set it off until then.
+    const oam = mode == MODE.OAM or
+        (dot >= TicksPerScanline - 2 and self.line < ScreenHeight - 1) or
+        (self.line == ScreenHeight and dot < 4);
+    const hblank = mode == MODE.HBLANK and dot >= self.drawingEnd();
+    return (self.lycEqualAt(dot) and status & STAT.LYC_IRQ != 0) or
+        (oam and status & STAT.OAM_IRQ != 0) or
+        (mode == MODE.VBLANK and status & STAT.VBLANK_IRQ != 0) or
+        (hblank and status & STAT.HBLANK_IRQ != 0);
 }
 
-fn currentMode(self: *const Ppu) u8 {
+fn modeAt(self: *const Ppu, dot: u16) u8 {
     if (self.line >= ScreenHeight) return MODE.VBLANK;
-    if (self.dot < TicksPerOAM) return if (self.lcd_just_on) MODE.HBLANK else MODE.OAM;
-    if (self.dot < self.drawingEnd() - ModeFlagEarly) return MODE.DRAW;
+    if (dot < TicksPerOAM) return if (self.lcd_just_on) MODE.HBLANK else MODE.OAM;
+    if (dot < self.drawingEnd() - ModeFlagEarly) return MODE.DRAW;
     return MODE.HBLANK;
+}
+
+fn lycEqualAt(self: *const Ppu, dot: u16) bool {
+    const ly = self.comparedLy(dot) orelse return false;
+    return ly == self.mmu.mem[IO.LYC];
 }
 
 /// LY goes up 4 dots before the line ends. 153 only shows for those 4 dots, LY reads 0 from the
@@ -385,9 +401,9 @@ fn currentLy(self: *const Ppu) u8 {
 
 /// What LYC is compared with: nothing while LY changes, and on line 153 it's still 153 for the
 /// first 4 dots although LY reads 0 by then
-fn comparedLy(self: *const Ppu) ?u8 {
-    if (self.line == 153) return if (self.dot < 4) 153 else 0;
-    if (self.dot >= TicksPerScanline - 4) return null;
+fn comparedLy(self: *const Ppu, dot: u16) ?u8 {
+    if (self.line == 153) return if (dot < 4) 153 else 0;
+    if (dot >= TicksPerScanline - 4) return null;
     return self.line;
 }
 
@@ -1138,4 +1154,20 @@ test "a palette write reaches the pixels 2 dots into the next M-cycle, both valu
     try testing.expectEqual(.light, line[40]);
     try testing.expectEqual(.black, line[41]); // 0b01 | 0b10
     try testing.expectEqual(.dark, line[42]);
+}
+
+test "an interrupt in the first 2 dots of the next M-cycle is in IF already, but hidden from HALT till then" {
+    var mmu = try Mmu.init(testing.allocator);
+    defer mmu.deinit();
+    var ppu = try testPpu(&mmu);
+    mmu.write(IO.STAT, STAT.HBLANK_IRQ);
+    mmu.mem[IO.SCX] = 1; // drawing ends a dot after an M-cycle
+
+    while (!(ppu.line == 1 and ppu.dot >= TicksPerOAM)) ppu.tick(4);
+    mmu.mem[IO.IF] = 0;
+    while (ppu.dot + 4 < ppu.drawingEnd()) ppu.tick(4);
+    try testing.expect(mmu.mem[IO.IF] & IRQ.LCD != 0);
+    try testing.expect(mmu.if_lookahead & IRQ.LCD != 0);
+    ppu.tick(4);
+    try testing.expectEqual(0, mmu.if_lookahead);
 }

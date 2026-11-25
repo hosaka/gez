@@ -277,9 +277,10 @@ fn step(self: *Cpu) void {
     const opcode: u8 = self.read8(self.reg.pc);
     const pending = self.pendingInterrupts();
 
-    // HALT keeps doing this fetch and throwing it away until an interrupt is pending
+    // HALT keeps doing this fetch and throwing it away until an interrupt is pending, and it sees
+    // them half an M-cycle later than a running CPU
     if (self.halt) {
-        if (pending == 0) return;
+        if (pending & ~self.mmu.if_lookahead == 0) return;
         self.halt = false;
     }
 
