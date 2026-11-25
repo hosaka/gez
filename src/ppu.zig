@@ -5,9 +5,6 @@ const IO = @import("./memory.zig").IO;
 const IRQ = @import("./memory.zig").IRQ;
 const Region = @import("./memory.zig").Region;
 
-const PixelsPerByte = 4;
-const PixelFifoSize = 0xF;
-
 const TicksPerOAM = 80;
 const TicksPerScanline = 456;
 
@@ -79,10 +76,126 @@ const Sprite = packed struct {
 /// The most objects the PPU draws on a line
 const SpritesPerLine = 10;
 
-const Pixel = packed struct {
-    color: u2,
-    palette: u3,
-    bg_priority: u1,
+/// Mode 3: pixels go out to the LCD one per dot. The fetcher reads a row of 8 BG or window pixels
+/// into the BG FIFO, objects are mixed into their own FIFO, and the two are popped together.
+/// Registers are read as each of those happens, so changing them mid-line shows mid-line.
+/// https://gbdev.io/pandocs/pixel_fifo.html
+const Drawing = struct {
+    fetcher: Fetcher = .{ .dummy = true },
+    bg: BgFifo = .{},
+    obj: ObjFifo = .{},
+    delay: u8, // dots before it starts
+    dots: u16 = 0, // since it started
+    fine_scroll: u3 = 0, // SCX % 8, read with the first fetch
+    scroll: u3 = 0, // pixels thrown away for the fine scroll so far
+    scrolled: bool = false, // and it's done
+    discard: u8 = 0, // window pixels still to throw away, when its left edge is off screen
+    lcd_x: u8 = 0, // the next pixel to go out
+    held_up: bool = false, // the first pixel's been held up, by the fine scroll or an object
+    window: bool = false, // it's switched to the window
+    window_wx: u8 = 0, // WX when it did
+    window_row: u8 = 0,
+    next_sprite: u8 = 0, // into the objects the OAM scan found
+    sprite_fetch: ?SpriteFetch = null,
+    waited_tile: ?LineTile = null, // the last BG or window tile an object waited for
+    done: bool = false,
+
+    /// The pixels the fine scroll has still to throw away at the start of the line
+    fn scrollLeft(self: *const Drawing) u3 {
+        return if (self.scrolled) 0 else self.fine_scroll - self.scroll;
+    }
+
+    /// Where the pixel at the front of the FIFOs goes on screen, negative if it's thrown away
+    fn pixelX(self: *const Drawing) i16 {
+        return @as(i16, self.lcd_x) - self.discard - self.scrollLeft();
+    }
+};
+
+/// Fetches a row of 8 BG or window pixels: the tile number from the tile map, then the row's 2
+/// bytes of tile data, 2 dots each. The row's pushed once the BG FIFO is empty.
+const Fetcher = struct {
+    step: enum { tile, low, high, push } = .tile,
+    second_dot: bool = false,
+    // The line's first fetch is done twice. The first lot of tile data is thrown away, and the
+    // second time round it has the tile number already.
+    dummy: bool = false,
+    have_tile: bool = false,
+    window: bool = false,
+    x: u8 = 0, // tiles pushed so far, along the BG or the window
+    tile_id: u8 = 0,
+    low: u8 = 0,
+    high: u8 = 0,
+};
+
+/// On a DMG BG pixels are only colour indices, so the FIFO's just a row of tile data
+const BgFifo = struct {
+    low: u8 = 0,
+    high: u8 = 0,
+    len: u4 = 0,
+
+    fn pop(self: *BgFifo) u2 {
+        const color = colorAt(self.low, self.high, 7);
+        self.low <<= 1;
+        self.high <<= 1;
+        self.len -= 1;
+        return color;
+    }
+};
+
+/// The object FIFO is always 8 pixels, see-through where there's no object. As rows of bits like
+/// the BG's, leftmost pixel in bit 7.
+const ObjFifo = struct {
+    low: u8 = 0,
+    high: u8 = 0,
+    palette: u8 = 0, // OBP1
+    behind_bg: u8 = 0,
+
+    fn pop(self: *ObjFifo) ObjPixel {
+        const pixel: ObjPixel = .{
+            .color = colorAt(self.low, self.high, 7),
+            .palette = @truncate(self.palette >> 7),
+            .behind_bg = self.behind_bg & 0x80 != 0,
+        };
+        self.low <<= 1;
+        self.high <<= 1;
+        self.palette <<= 1;
+        self.behind_bg <<= 1;
+        return pixel;
+    }
+};
+
+const ObjPixel = struct { color: u2, palette: u1, behind_bg: bool };
+
+/// The registers as the pixel pipeline sees them, see `seeWrites`
+const Registers = struct {
+    lcdc: u8 = 0,
+    scy: u8 = 0,
+    scx: u8 = 0,
+    bgp: u8 = 0,
+    obp0: u8 = 0,
+    obp1: u8 = 0,
+    wx: u8 = 0,
+
+    fn of(mmu: *const Mmu) Registers {
+        const mem = mmu.mem;
+        return .{
+            .lcdc = mem[IO.LCDC],
+            .scy = mem[IO.SCY],
+            .scx = mem[IO.SCX],
+            .bgp = mem[IO.BGP],
+            .obp0 = mem[IO.OBP0],
+            .obp1 = mem[IO.OBP1],
+            .wx = mem[IO.WX],
+        };
+    }
+};
+
+const SpriteFetch = struct {
+    sprite: Sprite,
+    wait: u8, // dots left waiting for the BG fetcher, before taking it over
+    fetcher_waits: bool, // the BG fetcher doesn't carry on meanwhile
+    dots: u8 = 0, // into fetching the object's row
+    low: u8 = 0,
 };
 
 /// One of the 4 DMG shades, after the palette has been applied.
@@ -106,16 +219,12 @@ wy_matched: bool, // WY has equalled LY at the start of a line this frame
 window_line: u8, // the window's own line counter, it only goes up on lines the window's drawn on
 window_x: ?u8, // WX, if the window's drawn on this line
 stat_irq: bool, // the STAT interrupt line, it fires on the way up
-bg_fifo: [PixelFifoSize]Pixel,
-sprite_fifo: [PixelFifoSize]Pixel,
+drawing: ?Drawing, // from the start of mode 3 until the last pixel's gone out
+regs: Registers,
+regs_sooner: Registers, // the same a dot sooner
 framebuffer: [ScreenHeight][ScreenWidth]Shade,
 
 pub fn init(mmu: *Mmu) !Ppu {
-    const pixel = comptime Pixel{
-        .color = 0,
-        .palette = 0,
-        .bg_priority = 0,
-    };
     return Ppu{
         .mmu = mmu,
         .line = 0,
@@ -128,8 +237,9 @@ pub fn init(mmu: *Mmu) !Ppu {
         .window_line = 0,
         .window_x = null,
         .stat_irq = false,
-        .bg_fifo = @splat(pixel),
-        .sprite_fifo = @splat(pixel),
+        .drawing = null,
+        .regs = .{},
+        .regs_sooner = .{},
         .framebuffer = @splat(@splat(.white)),
     };
 }
@@ -155,30 +265,34 @@ pub fn tick(self: *Ppu, cpu_ticks: usize) void {
         self.lcd_just_on = true;
         self.wy_matched = false;
         self.window_line = 0;
+        self.drawing = null;
         return;
     }
 
     if (self.dot == 0) self.startLine();
     const before = self.dot;
-    self.dot += @intCast(cpu_ticks);
-    if (before < TicksPerOAM and self.dot >= TicksPerOAM and self.line < ScreenHeight) {
-        self.scanOam();
-        self.window_x = self.windowOnLine();
-        self.mode3_length = self.drawingLength();
+    const written = Registers.of(self.mmu);
+    if (self.drawing == null) {
+        self.regs = written;
+        self.regs_sooner = written;
+        self.dot += @intCast(cpu_ticks);
+    } else for (0..cpu_ticks) |i| {
+        self.seeWrites(written, i);
+        if (self.drawing != null) self.drawDot();
+        self.dot += 1;
     }
+    if (before < TicksPerOAM and self.dot >= TicksPerOAM and self.line < ScreenHeight) self.startDrawing();
     if (self.dot >= TicksPerScanline) {
         self.dot -= TicksPerScanline;
         self.line = if (self.line == 153) 0 else self.line + 1;
         self.lcd_just_on = false;
+        self.drawing = null; // whatever's left of the line isn't drawn
     }
 
     const status = self.mmu.mem[IO.STAT];
     const old_mode = status & STAT.PPU_MODE;
     const mode = self.currentMode();
-    if (mode != old_mode) {
-        if (mode == MODE.HBLANK and old_mode == MODE.DRAW) self.drawScanline(self.line);
-        if (mode == MODE.VBLANK) self.mmu.mem[IO.IF] |= IRQ.VBLANK;
-    }
+    if (mode != old_mode and mode == MODE.VBLANK) self.mmu.mem[IO.IF] |= IRQ.VBLANK;
 
     self.mmu.mem[IO.LY] = self.currentLy();
     const lyc_equal = if (self.comparedLy()) |ly| ly == self.mmu.mem[IO.LYC] else false;
@@ -217,6 +331,27 @@ pub fn tick(self: *Ppu, cpu_ticks: usize) void {
         .vram_read = visible and self.dot >= vram_read_from and !drawn,
         .vram_write = drawing,
     };
+}
+
+/// The pixel pipeline sees the CPU's writes `dot` dots into the M-cycle after them, halfway through.
+/// On a DMG a palette write shows as the old and new values ORed together for the dot before, and
+/// WX is seen a dot later than the rest.
+fn seeWrites(self: *Ppu, written: Registers, dot: usize) void {
+    switch (dot) {
+        1 => {
+            self.regs_sooner = written;
+            self.regs.bgp |= written.bgp;
+            self.regs.obp0 |= written.obp0;
+            self.regs.obp1 |= written.obp1;
+        },
+        2 => {
+            const wx = self.regs.wx;
+            self.regs = written;
+            self.regs.wx = wx;
+        },
+        3 => self.regs.wx = written.wx,
+        else => {},
+    }
 }
 
 /// STAT reads mode 0 3 dots before drawing's actually done, which is when the HBlank interrupt
@@ -269,10 +404,11 @@ fn startLine(self: *Ppu) void {
 }
 
 /// WX, if the window's drawn on this line: it's enabled, WY has matched this frame, and WX is on
-/// screen. On a DMG LCDC.0 blanks the window but it's still fetched, so it still counts.
+/// screen. On a DMG LCDC.0 blanks the window but it's still fetched, so it still counts. WX=166
+/// would be its last pixel, but on a DMG that's too late and it isn't switched to.
 fn windowOnLine(self: *const Ppu) ?u8 {
     const wx = self.mmu.mem[IO.WX];
-    if (self.mmu.mem[IO.LCDC] & LCDC.WINDOW_ENABLE == 0 or !self.wy_matched or wx > 166) return null;
+    if (self.mmu.mem[IO.LCDC] & LCDC.WINDOW_ENABLE == 0 or !self.wy_matched or wx >= 166) return null;
     return wx;
 }
 
@@ -340,28 +476,34 @@ fn spriteHeight(self: *const Ppu) u8 {
 fn drawingLength(self: *const Ppu) u16 {
     var length: u16 = 172 + (self.mmu.mem[IO.SCX] & 0x07);
     if (self.lcd_just_on) length += 2; // the first line after switching on is 2 dots behind
-    if (self.window_x != null) length += 6; // the fetcher starting over on the window
+    if (self.window_x) |wx| {
+        // the fetcher starting over on the window, at WX=0 in place of the first BG tile, but then
+        // the window's first 7 pixels are thrown away too, and with a fine scroll it's a dot later
+        length += if (wx != 0) 6 else if (self.mmu.mem[IO.SCX] & 0x07 == 0) 6 else 7;
+    }
     if (self.mmu.mem[IO.LCDC] & LCDC.OBJ_ENABLE == 0) return length;
 
-    var last_tile: ?LineTile = null;
+    var waited_tile: ?LineTile = null;
     for (self.sprites[0..self.sprite_count]) |sprite| {
         if (sprite.x >= ScreenWidth + 8) continue; // never reached, so never fetched
-
-        // The PPU waits for the BG or window tile under the object's leftmost pixel to finish
-        // fetching, once per tile. X=0 is all the way off to the left, and waits the longest
-        // whatever SCX is.
-        const tile: LineTile = if (sprite.x == 0)
-            .{ .window = false, .index = std.math.minInt(i16), .column = 0 }
-        else
-            self.tileAt(@as(i16, sprite.x) - 8);
-        const new_tile = if (last_tile) |last| last.window != tile.window or last.index != tile.index else true;
-        if (new_tile) {
-            length += 5 -| tile.column; // the pixels to its right in the tile, less 2
-            last_tile = tile;
-        }
-        length += 6; // fetching the object's tile
+        length += self.spriteWait(sprite, &waited_tile) + 6; // then fetching the object's tile
     }
     return length;
+}
+
+/// How long an object waits for the BG or window tile under its leftmost pixel to be fetched,
+/// once per tile: the pixels to its right in the tile, less 2. X=0 is all the way off to the left,
+/// and waits the longest whatever SCX is.
+fn spriteWait(self: *const Ppu, sprite: Sprite, waited_tile: *?LineTile) u8 {
+    const tile: LineTile = if (sprite.x == 0)
+        .{ .window = false, .index = std.math.minInt(i16), .column = 0 }
+    else
+        self.tileAt(@as(i16, sprite.x) - 8);
+    if (waited_tile.*) |last| {
+        if (last.window == tile.window and last.index == tile.index) return 0;
+    }
+    waited_tile.* = tile;
+    return 5 -| @as(u8, tile.column);
 }
 
 /// The tile gives a colour *index*, the palette maps each one to an actual shade
@@ -370,100 +512,276 @@ fn shadeOf(palette: u8, color: u2) Shade {
     return @fromBackingInt(@as(u2, @truncate(palette >> (@as(u3, color) * 2))));
 }
 
-fn drawScanline(self: *Ppu, ly: u8) void {
-    const lcdc = self.mmu.mem[IO.LCDC];
-    // the BG and window's colour indices, objects need them to know whether they're behind
-    var bg_colors: [ScreenWidth]u2 = @splat(0);
-
-    if (lcdc & LCDC.BG_WINDOW_ENABLE != 0) {
-        const scx = self.mmu.mem[IO.SCX];
-        const bg_y = self.mmu.mem[IO.SCY] +% ly;
-        const bg_map = if (lcdc & LCDC.BG_TILE_MAP != 0) VRAM.TILE_MAP_1 else VRAM.TILE_MAP_0;
-        for (&bg_colors, 0..) |*color, x| {
-            color.* = self.mapPixel(bg_map, @as(u8, @intCast(x)) +% scx, bg_y);
-        }
-
-        // the window covers the BG from its left edge to the end of the line
-        if (self.window_x) |wx| {
-            const window_map = if (lcdc & LCDC.WINDOW_TILEMAP != 0) VRAM.TILE_MAP_1 else VRAM.TILE_MAP_0;
-            const left = wx -| 7;
-            for (bg_colors[left..], left..) |*color, x| {
-                const column = self.windowColumn(wx, @intCast(x));
-                color.* = self.mapPixel(window_map, @intCast(column), self.window_line);
-            }
-        }
-
-        const bgp = self.mmu.mem[IO.BGP];
-        for (bg_colors, &self.framebuffer[ly]) |color, *shade| shade.* = shadeOf(bgp, color);
-    } else {
-        // on a DMG the BG and window go blank, objects still show
-        // https://gbdev.io/pandocs/LCDC.html#non-cgb-mode-dmg-sgb-and-cgb-in-compatibility-mode-bg-and-window-display
-        @memset(&self.framebuffer[ly], .white);
-    }
-
-    if (lcdc & LCDC.OBJ_ENABLE != 0) {
-        self.drawSprites(ly, &bg_colors);
-    }
-
-    // the window carries on from its next line wherever it's drawn next, however many lines later
-    if (self.window_x != null) self.window_line +%= 1;
+/// Mode 3 starts, after the OAM scan
+fn startDrawing(self: *Ppu) void {
+    self.scanOam();
+    self.window_x = self.windowOnLine();
+    self.mode3_length = self.drawingLength();
+    self.drawing = .{ .delay = if (self.lcd_just_on) 2 else 0 };
 }
 
-/// The colour index at (x, y) of the 256x256 picture a tile map makes. The BG and the window
-/// share their tiles, at 8000-8FFF or 8800-97FF.
+/// One dot of mode 3
+fn drawDot(self: *Ppu) void {
+    const d = &self.drawing.?;
+    if (d.delay > 0) {
+        d.delay -= 1;
+        return;
+    }
+    self.pipelineDot(d);
+    d.dots += 1;
+    if (d.done) self.drawing = null;
+}
+
+fn pipelineDot(self: *Ppu, d: *Drawing) void {
+    if (d.sprite_fetch != null) return self.fetchSprite(d);
+    // objects off the left of the screen come first, as soon as there are pixels
+    if (self.spriteReached(d, .off_screen)) |sprite| return self.startSpriteFetch(d, sprite, true);
+    var extra_pixel = false;
+    if (self.windowReached(d)) {
+        if (!d.window) {
+            self.startWindow(d);
+            return self.stepFetcher(d);
+        }
+        if (self.regs.wx != d.window_wx) {
+            // reached again after WX changed: a colour 0 pixel's pushed in front of the BG FIFO's,
+            // if the fetcher's starting on a row
+            extra_pixel = d.fetcher.step == .tile and !d.fetcher.second_dot;
+            d.window_wx = self.regs.wx;
+        }
+    }
+    if (self.spriteReached(d, .here)) |sprite| return self.startSpriteFetch(d, sprite, false);
+    // a row the fetcher pushes this dot only goes out from the next
+    self.popPixel(d, extra_pixel);
+    self.stepFetcher(d);
+}
+
+fn startSpriteFetch(self: *Ppu, d: *Drawing, sprite: Sprite, off_screen: bool) void {
+    d.held_up = true;
+    d.sprite_fetch = .{
+        .sprite = sprite,
+        .wait = self.spriteWait(sprite, &d.waited_tile),
+        // those off the left of the screen hold up the BG fetcher too
+        .fetcher_waits = off_screen,
+    };
+    self.fetchSprite(d);
+}
+
+/// The first fetch takes 6 dots and is thrown away, the next takes 6 more and the first pixel goes
+/// out the dot after: the 12 dots mode 3 always takes on top of the 160 pixels. From then on a row
+/// takes 6 dots to fetch, while the 8 before it go out. SCX % 8 is read during the first fetch.
+fn stepFetcher(self: *Ppu, d: *Drawing) void {
+    const f = &d.fetcher;
+    const mem = self.mmu.mem;
+    if (f.second_dot) switch (f.step) {
+        .tile => if (!f.have_tile) {
+            f.tile_id = mem[self.tileMapAddress(d)];
+        },
+        .low => {
+            f.low = mem[self.tileRowAddress(d)];
+            if (f.dummy) d.fine_scroll = @truncate(self.regs.scx);
+        },
+        .high => f.high = mem[self.tileRowAddress(d) + 1],
+        .push => {},
+    };
+    if (f.step == .push or (f.step == .high and f.second_dot)) return self.pushRow(d);
+    if (f.second_dot) f.step = if (f.step == .tile) .low else .high;
+    f.second_dot = !f.second_dot;
+}
+
+fn pushRow(self: *const Ppu, d: *Drawing) void {
+    const f = d.fetcher;
+    if (f.dummy) {
+        // the tile number's read again as it finishes, now the fine scroll's known
+        d.fetcher = .{ .tile_id = self.mmu.mem[self.tileMapAddress(d)], .have_tile = true };
+    } else if (d.bg.len == 0) {
+        d.bg = .{ .low = f.low, .high = f.high, .len = 8 };
+        d.fetcher = .{ .window = f.window, .x = f.x +% 1 };
+    } else {
+        d.fetcher.step = .push; // tries again every dot
+    }
+}
+
+/// Where the fetcher's tile number is. The BG's is SCX / 8 tiles along, wrapping around the map.
 /// https://gbdev.io/pandocs/Tile_Maps.html
-fn mapPixel(self: *const Ppu, map: u16, x: u8, y: u8) u2 {
-    // straight from VRAM, the CPU's locked out of it while the PPU draws but the PPU isn't
-    const tile_id = self.mmu.mem[map + @as(u16, y / 8) * 32 + x / 8];
-    const tile = if (self.mmu.mem[IO.LCDC] & LCDC.BG_WINDOW_TILES != 0)
+fn tileMapAddress(self: *const Ppu, d: *const Drawing) u16 {
+    const lcdc = self.regs.lcdc;
+    if (d.fetcher.window) {
+        const map = if (lcdc & LCDC.WINDOW_TILEMAP != 0) VRAM.TILE_MAP_1 else VRAM.TILE_MAP_0;
+        return map + @as(u16, d.window_row / 8) * 32 + (d.fetcher.x & 31);
+    }
+    const map = if (lcdc & LCDC.BG_TILE_MAP != 0) VRAM.TILE_MAP_1 else VRAM.TILE_MAP_0;
+    const y = self.line +% self.regs.scy;
+    // SCX / 8 tiles along. It's worked out from SCX as it is now less the fine scroll the line
+    // started with, plus the pixel the fetcher's into its tile, so a change to SCX's low bits
+    // mid-line can move it a tile.
+    const scroll = self.regs.scx +% 1 -% d.fine_scroll;
+    return map + @as(u16, y / 8) * 32 + ((scroll / 8 +% d.fetcher.x) & 31);
+}
+
+/// Where the fetcher's row of tile data is, 2 bytes: the colour indices' low bits then their high
+/// bits. The BG and the window share their tiles, at 8000-8FFF or 8800-97FF.
+/// https://gbdev.io/pandocs/Tile_Data.html
+fn tileRowAddress(self: *const Ppu, d: *const Drawing) u16 {
+    const y = if (d.fetcher.window) d.window_row else self.line +% self.regs.scy;
+    const tile_id = d.fetcher.tile_id;
+    const tile = if (self.regs.lcdc & LCDC.BG_WINDOW_TILES != 0)
         VRAM.TILE_BLOCK_0 + @as(u16, tile_id) * 16
     else
         // tile IDs are signed from 9000: 0-127 are at 9000-97FF and 128-255 at 8800-8FFF
         VRAM.TILE_BLOCK_1 + @as(u16, tile_id ^ 0x80) * 16;
-    return self.tilePixel(tile + (y % 8) * 2, @intCast(x % 8));
+    return tile + @as(u16, y % 8) * 2;
 }
 
-/// The colour index of a pixel in one row of a tile, which is 2 bytes: the colour index's low
-/// bits then its high bits, with the leftmost pixel in bit 7.
-/// https://gbdev.io/pandocs/Tile_Data.html
-fn tilePixel(self: *const Ppu, row: u16, column: u3) u2 {
-    const bit = 7 - column;
-    const lo: u2 = @truncate(self.mmu.mem[row] >> bit);
-    const hi: u2 = @truncate(self.mmu.mem[row + 1] >> bit);
-    return (hi & 1) << 1 | (lo & 1);
+/// The colour index of the pixel in `bit` of a row of tile data, the leftmost pixel's in bit 7
+fn colorAt(low: u8, high: u8, bit: u3) u2 {
+    const lo: u2 = @truncate(low >> bit & 1);
+    const hi: u2 = @truncate(high >> bit & 1);
+    return hi << 1 | lo;
 }
 
-/// For each pixel the first object in drawing order with a colour there wins. Only then is its
-/// "behind BG" flag looked at, so it can hide objects under it behind the BG too.
-/// https://gbdev.io/pandocs/OAM.html#drawing-priority
-fn drawSprites(self: *Ppu, ly: u8, bg_colors: *const [ScreenWidth]u2) void {
-    const height = self.spriteHeight();
-    for (0..ScreenWidth) |screen_x| {
-        for (self.sprites[0..self.sprite_count]) |sprite| {
-            const column = @as(i16, @intCast(screen_x)) + 8 - sprite.x;
-            if (column < 0 or column >= 8) continue;
-            const row = @as(i16, ly) + 16 - sprite.y;
-            if (row < 0 or row >= height) continue;
+/// Whether the window's reached this dot: when a counter that's 7 as the first pixel goes out gets to
+/// WX. It counts the pixels thrown away for the fine scroll as well, and before those it counts
+/// dots. So with WX < 7 the window's left edge is off screen and its first pixels are thrown away,
+/// but WX=0 is switched to before the fine scroll.
+/// https://gbdev.io/pandocs/Window.html#window-rendering-criteria
+fn windowReached(self: *const Ppu, d: *const Drawing) bool {
+    if (!self.wy_matched or self.regs.lcdc & LCDC.WINDOW_ENABLE == 0) return false;
+    const wx = self.regs.wx;
+    const first_pop = 12;
+    const counter = if (d.dots < first_pop)
+        @as(i16, @intCast(d.dots)) - (first_pop - 7) - d.fine_scroll
+    else
+        d.pixelX() + 7;
+    return switch (wx) {
+        // in place of the first BG fetch, and a dot later with any fine scroll
+        0 => d.dots == @as(u16, if (d.fine_scroll == 0) 5 else 6),
+        1...165 => counter == wx and (d.dots < first_pop or d.bg.len > 0),
+        else => false,
+    };
+}
 
-            const color = self.spritePixel(sprite, @intCast(column), @intCast(row), height);
-            if (color == 0) continue; // see-through, an object under it might show
-
-            if (!(sprite.flags.behind_bg and bg_colors[screen_x] != 0)) {
-                const palette = self.mmu.mem[if (sprite.flags.palette == 0) IO.OBP0 else IO.OBP1];
-                self.framebuffer[ly][screen_x] = shadeOf(palette, color);
-            }
-            break;
-        }
+fn startWindow(self: *Ppu, d: *Drawing) void {
+    const wx = self.regs.wx;
+    d.window = true;
+    d.window_wx = wx;
+    // the window carries on from its next row wherever it's drawn next, however many lines later
+    d.window_row = self.window_line;
+    self.window_line +%= 1;
+    d.bg.len = 0;
+    d.fetcher = .{ .window = true };
+    if (wx == 0) {
+        d.discard = 7; // and then the fine scroll
+    } else if (wx < 7) {
+        d.discard = 7 - wx;
+        d.scrolled = true;
     }
 }
 
-/// The colour index of one of an object's pixels. Object tiles always use 8000-8FFF, and a
-/// 16 high object is 2 tiles with bit 0 of its tile number ignored.
-fn spritePixel(self: *const Ppu, sprite: Sprite, column: u3, row: u4, height: u8) u2 {
-    const y = if (sprite.flags.y_flip) @as(u4, @intCast(height - 1)) - row else row;
-    const x = if (sprite.flags.x_flip) 7 - column else column;
-    const tile: u8 = if (height == 16) (sprite.tile_id & 0xFE) | (y >> 3) else sprite.tile_id;
-    return self.tilePixel(VRAM.TILE_BLOCK_0 + @as(u16, tile) * 16 + @as(u16, y & 7) * 2, x);
+/// The next object the pixel at the front of the FIFOs has got to the left edge of, if objects are
+/// on. They're in drawing order, and those off the left of the screen are got to with the first
+/// pixel.
+fn spriteReached(self: *const Ppu, d: *Drawing, where: enum { off_screen, here }) ?Sprite {
+    if (d.bg.len == 0) return null;
+    const pixel_x = d.pixelX();
+    while (d.next_sprite < self.sprite_count) {
+        const sprite = self.sprites[d.next_sprite];
+        const left = @as(i16, sprite.x) - 8;
+        if (left > pixel_x or (where == .off_screen and left == pixel_x)) return null;
+        d.next_sprite += 1;
+        // with objects off it's passed by, and stays passed if they're switched back on
+        if (self.regs.lcdc & LCDC.OBJ_ENABLE != 0) return sprite;
+    }
+    return null;
+}
+
+/// The object waits for the BG fetcher, which carries on meanwhile, then takes it over for 6 dots
+/// to fetch its row. No pixels go out until it's done.
+fn fetchSprite(self: *Ppu, d: *Drawing) void {
+    const fetch = &d.sprite_fetch.?;
+    if (fetch.wait > 0) {
+        fetch.wait -= 1;
+        if (!fetch.fetcher_waits) self.stepFetcher(d);
+        return;
+    }
+    // the BG fetcher gets to finish reading the high byte it's halfway through
+    const fetcher = d.fetcher;
+    if (fetch.dots == 0 and fetcher.step == .high and fetcher.second_dot) self.stepFetcher(d);
+    fetch.dots += 1;
+    switch (fetch.dots) {
+        4 => fetch.low = self.mmu.mem[self.spriteRowAddress(fetch.sprite)],
+        6 => {
+            const high = self.mmu.mem[self.spriteRowAddress(fetch.sprite) + 1];
+            mixSprite(d, fetch.sprite, fetch.low, high);
+            d.sprite_fetch = null;
+        },
+        else => {},
+    }
+}
+
+/// The object's row on this line. Object tiles are always at 8000-8FFF, and a 16 high object is 2
+/// tiles with bit 0 of its tile number ignored.
+fn spriteRowAddress(self: *const Ppu, sprite: Sprite) u16 {
+    const last_row: u4 = if (self.regs.lcdc & LCDC.OBJ_SIZE != 0) 15 else 7;
+    const row = @as(u4, @truncate(self.line +% 16 -% sprite.y)) & last_row;
+    const y = if (sprite.flags.y_flip) last_row - row else row;
+    const tile = if (last_row == 15) (sprite.tile_id & 0xFE) | (y >> 3) else sprite.tile_id;
+    return VRAM.TILE_BLOCK_0 + @as(u16, tile) * 16 + @as(u16, y & 7) * 2;
+}
+
+/// Puts the object's pixels in the object FIFO where there isn't one already. So the first object
+/// in drawing order with a colour wins, and only then is its "behind BG" flag looked at, which
+/// can hide objects under it behind the BG too.
+/// https://gbdev.io/pandocs/OAM.html#drawing-priority
+fn mixSprite(d: *Drawing, sprite: Sprite, low: u8, high: u8) void {
+    const fifo = &d.obj;
+    for (0..8) |i| {
+        const slot = @as(i16, sprite.x) - 8 + @as(i16, @intCast(i)) - d.pixelX();
+        if (slot < 0 or slot >= 8) continue; // off the left of the screen
+        const at = @as(u8, 0x80) >> @intCast(slot);
+        if ((fifo.low | fifo.high) & at != 0) continue;
+        const color = colorAt(low, high, @intCast(if (sprite.flags.x_flip) i else 7 - i));
+        if (color == 0) continue;
+        if (color & 1 != 0) fifo.low |= at;
+        if (color & 2 != 0) fifo.high |= at;
+        if (sprite.flags.palette == 1) fifo.palette |= at;
+        if (sprite.flags.behind_bg) fifo.behind_bg |= at;
+    }
+}
+
+/// The pixels at the front of the FIFOs go out, unless they're being thrown away. An `extra` colour
+/// 0 pixel goes in front of the BG FIFO's.
+fn popPixel(self: *Ppu, d: *Drawing, extra: bool) void {
+    if (d.bg.len == 0) return;
+    const color = if (extra) 0 else d.bg.pop();
+    const obj = d.obj.pop();
+    if (d.discard > 0) {
+        d.discard -= 1;
+        return;
+    }
+    if (d.scrollLeft() > 0) {
+        d.scroll +%= 1;
+        d.held_up = true;
+        return;
+    }
+    d.scrolled = true;
+    // a first pixel that's been held up sees writes a dot sooner, without the palettes' glitch
+    const regs = if (d.lcd_x == 0 and d.held_up) self.regs_sooner else self.regs;
+    self.framebuffer[self.line][d.lcd_x] = pixelShade(regs, color, obj);
+    d.lcd_x += 1;
+    d.done = d.lcd_x == ScreenWidth;
+}
+
+/// Mixes a BG or window pixel with an object pixel, then shades it through its palette
+fn pixelShade(regs: Registers, bg_color: u2, obj: ObjPixel) Shade {
+    const lcdc = regs.lcdc;
+    // on a DMG the BG and window go blank, objects still show
+    // https://gbdev.io/pandocs/LCDC.html#non-cgb-mode-dmg-sgb-and-cgb-in-compatibility-mode-bg-and-window-display
+    const bg_on = lcdc & LCDC.BG_WINDOW_ENABLE != 0;
+    const color = if (bg_on) bg_color else 0;
+    if (lcdc & LCDC.OBJ_ENABLE != 0 and obj.color != 0 and !(obj.behind_bg and color != 0)) {
+        return shadeOf(if (obj.palette == 0) regs.obp0 else regs.obp1, obj.color);
+    }
+    return if (bg_on) shadeOf(regs.bgp, color) else .white;
 }
 
 pub fn isEnabled(self: *Ppu) bool {
@@ -554,7 +872,7 @@ fn writeSprite(mmu: *Mmu, index: usize, y: u8, x: u8, tile: u8, flags: u8) void 
 }
 
 fn drawLine(ppu: *Ppu, line: u8) void {
-    while (!(ppu.line == line and modeOf(ppu.mmu) == MODE.HBLANK)) ppu.tick(4);
+    while (!(ppu.line == line and modeOf(ppu.mmu) == MODE.HBLANK and ppu.drawing == null)) ppu.tick(4);
 }
 
 const HalfTile = 1; // colour 1 on the left half, see-through on the right
@@ -696,4 +1014,110 @@ test "the window makes drawing take longer, and objects on it wait for its tiles
 
     ppu.window_x = 7 + 3; // the start of the window's first tile: 6, then 5 + 6
     try testing.expectEqual(172 + 6 + 11, ppu.drawingLength());
+}
+
+/// Runs mode 3 of `line` a dot at a time, returning how many dots it took to get the last pixel out
+fn drawingDots(ppu: *Ppu, line: u8) u16 {
+    ppu.line = line;
+    ppu.dot = TicksPerOAM;
+    ppu.startDrawing();
+    while (ppu.drawing != null) testDot(ppu);
+    return ppu.dot - TicksPerOAM;
+}
+
+/// A dot of mode 3, with the pipeline seeing the registers straight away
+fn testDot(ppu: *Ppu) void {
+    ppu.regs = .of(ppu.mmu);
+    ppu.regs_sooner = ppu.regs;
+    ppu.drawDot();
+    ppu.dot += 1;
+}
+
+test "the pixel FIFO takes as long as mode 3 is worked out to" {
+    var mmu = try Mmu.init(testing.allocator);
+    defer mmu.deinit();
+    var ppu = try testPpu(&mmu);
+    mmu.mem[IO.LCDC] |= LCDC.WINDOW_ENABLE;
+    ppu.wy_matched = true;
+
+    const layouts = [_][]const u8{
+        &.{},
+        &.{8}, // at the start of a tile
+        &.{ 8, 12 }, // and again in the same tile
+        &.{0}, // all the way off to the left
+        &.{ 0, 1, 4, 7, 9 }, // partly off to the left
+        &.{ 20, 20, 20, 100, 167, 168 }, // on top of each other, and right at the end
+        &.{ 10, 20, 30, 40, 50, 60, 70, 80, 90, 100 },
+    };
+    for (0..8) |scx| {
+        mmu.mem[IO.SCX] = @intCast(scx);
+        for (layouts) |xs| {
+            @memset(mmu.mem[0xFE00..0xFEA0], 0);
+            for (xs, 0..) |x, i| writeSprite(&mmu, i, 17, x, 0, 0);
+            for ([_]u8{ 0, 3, 6, 7, 50, 165, 166 }) |wx| {
+                mmu.mem[IO.WX] = wx;
+                const dots = drawingDots(&ppu, 1);
+                testing.expectEqual(ppu.mode3_length, dots) catch |err| {
+                    std.debug.print("SCX={} WX={} objects at {any}\n", .{ scx, wx, xs });
+                    return err;
+                };
+            }
+        }
+    }
+}
+
+test "the BG palette is read as each pixel goes out, so a change shows mid-line" {
+    var mmu = try Mmu.init(testing.allocator);
+    defer mmu.deinit();
+    var ppu = try testPpu(&mmu);
+    writeTile(&mmu, 0, 0xFF, 0xFF); // the whole BG is colour 3
+
+    ppu.line = 1;
+    ppu.dot = TicksPerOAM;
+    ppu.startDrawing();
+    // with nothing in the way pixel x goes out 12 + x dots into mode 3
+    while (ppu.dot < TicksPerOAM + 12 + 40) testDot(&ppu);
+    mmu.mem[IO.BGP] = 0; // every colour is white
+    while (ppu.drawing != null) testDot(&ppu);
+
+    try testing.expectEqual(.black, ppu.framebuffer[1][39]);
+    try testing.expectEqual(.white, ppu.framebuffer[1][40]);
+}
+
+test "the fetcher reads SCX as it gets to each tile" {
+    var mmu = try Mmu.init(testing.allocator);
+    defer mmu.deinit();
+    var ppu = try testPpu(&mmu);
+    writeTile(&mmu, SolidTile, 0xFF, 0xFF);
+    mmu.mem[VRAM.TILE_MAP_0 + 32 + 10] = SolidTile; // the 11th tile along
+
+    ppu.line = 8;
+    ppu.dot = TicksPerOAM;
+    ppu.startDrawing();
+    // tile 4 is fetched while tile 3 goes out, 12 + 24 dots in
+    while (ppu.dot < TicksPerOAM + 12 + 24) testDot(&ppu);
+    mmu.mem[IO.SCX] = 6 * 8; // from here the fetcher's 6 tiles further on
+    while (ppu.drawing != null) testDot(&ppu);
+
+    try testing.expectEqual(.white, ppu.framebuffer[8][3 * 8]);
+    try testing.expectEqual(.black, ppu.framebuffer[8][4 * 8]); // tile 4 + 6
+    try testing.expectEqual(.white, ppu.framebuffer[8][10 * 8]); // not 10 any more
+}
+
+test "a palette write reaches the pixels 2 dots into the next M-cycle, both values ORed for the dot before" {
+    var mmu = try Mmu.init(testing.allocator);
+    defer mmu.deinit();
+    var ppu = try testPpu(&mmu);
+    writeTile(&mmu, 0, 0xFF, 0xFF); // the whole BG is colour 3
+    mmu.mem[IO.BGP] = 0b01_000000; // light
+
+    // with nothing in the way pixel x goes out 12 + x dots into mode 3
+    while (!(ppu.line == 1 and ppu.dot == TicksPerOAM + 12 + 40)) ppu.tick(4);
+    mmu.mem[IO.BGP] = 0b10_000000; // dark
+    drawLine(&ppu, 1);
+
+    const line = ppu.framebuffer[1];
+    try testing.expectEqual(.light, line[40]);
+    try testing.expectEqual(.black, line[41]); // 0b01 | 0b10
+    try testing.expectEqual(.dark, line[42]);
 }
