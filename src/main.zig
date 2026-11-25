@@ -5,6 +5,7 @@ const cl = @import("zclay");
 const gb = @import("./gameboy.zig");
 const ui = @import("./ui/layout.zig");
 const render = @import("./render/raylib.zig");
+const audio = @import("./audio/miniaudio.zig");
 
 var gameboy: gb.Gameboy = undefined;
 
@@ -58,6 +59,13 @@ pub fn main(init: std.process.Init) anyerror!void {
     try gameboy.insertCart(&cart);
     try gameboy.powerOn(options);
 
+    // it carries on without sound if there's no device to play it on
+    const sound = if (audio.init(allocator)) true else |err| no_sound: {
+        std.debug.print("No sound: {t}\n", .{err});
+        break :no_sound false;
+    };
+    defer if (sound) audio.deinit();
+
     const windowWidth = 800;
     const windowHeight = 450;
 
@@ -103,9 +111,12 @@ pub fn main(init: std.process.Init) anyerror!void {
 
         // tick emulator
         const delta_sec = rl.getFrameTime();
+        if (sound) gameboy.setSampleRate(audio.sampleRate());
         gameboy.tick(delta_sec);
         std.debug.print("{s}", .{gameboy.serialOutput()});
         gameboy.clearSerial();
+        if (sound) audio.queue(gameboy.audioFrames());
+        gameboy.clearAudio();
 
         const layout = ui.createLayout(&gameboy.ppu);
 

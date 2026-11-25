@@ -36,10 +36,11 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
-    // Zig Raylib
+    // Zig Raylib, without its audio module: that's another copy of miniaudio, which zaudio brings
     const raylib_dep = b.dependency("raylib-zig", .{
         .target = target,
         .optimize = optimize,
+        .raudio = false,
     });
     exe_mod.addImport("raylib", raylib_dep.module("raylib"));
     exe_mod.linkLibrary(raylib_dep.artifact("raylib")); // raylib C library
@@ -56,6 +57,14 @@ pub fn build(b: *std.Build) void {
     const renderer_raylib = zclay_dep.module("renderer_raylib");
     renderer_raylib.addImport("raylib", raylib_dep.module("raylib"));
     exe_mod.addImport("renderer_raylib", renderer_raylib);
+
+    // zaudio, Zig bindings for miniaudio, which plays the sound
+    const zaudio_dep = b.dependency("zaudio", .{
+        .target = target,
+        .optimize = optimize,
+    });
+    exe_mod.addImport("zaudio", zaudio_dep.module("root"));
+    exe_mod.linkLibrary(zaudio_dep.artifact("miniaudio"));
 
     // Here we define an executable. An executable needs to have a root module
     // which needs to expose a `main` function.
