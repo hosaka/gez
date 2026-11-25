@@ -213,6 +213,7 @@ mmu: *Mmu,
 line: u8, // the line the PPU is on
 dot: u16, // dots into the line, 0-455
 lcd_just_on: bool, // on the first line since the LCD was switched on
+blank_frame: bool, // the LCD doesn't show the first frame after it's switched on
 mode3_length: u16, // drawing takes longer with fine scrolling and objects
 sprites: [SpritesPerLine]Sprite, // OAM scan found these on this line, in drawing order
 sprite_count: u8,
@@ -231,6 +232,7 @@ pub fn init(mmu: *Mmu) !Ppu {
         .line = 0,
         .dot = 0,
         .lcd_just_on = false,
+        .blank_frame = false,
         .mode3_length = 172,
         .sprites = undefined,
         .sprite_count = 0,
@@ -263,6 +265,10 @@ pub fn tick(self: *Ppu, cpu_ticks: usize) void {
         self.mmu.mem[IO.LY] = 0;
         self.mmu.mem[IO.STAT] &= ~STAT.PPU_MODE;
         self.mmu.ppu_locks = .{};
+        // switched off the screen goes blank, and stays blank for the first frame back on
+        // https://gbdev.io/pandocs/LCDC.html#lcdc7--lcd-enable
+        if (!self.lcd_just_on) self.framebuffer = @splat(@splat(.white));
+        self.blank_frame = true;
         self.lcd_just_on = true;
         self.mmu.stat_written = false; // nothing's watching
         self.wy_matched = false;
@@ -425,6 +431,7 @@ fn startLine(self: *Ppu) void {
         // VBlank, the next frame starts over
         self.wy_matched = false;
         self.window_line = 0;
+        self.blank_frame = false;
     } else if (self.line < ScreenHeight and self.mmu.mem[IO.WY] == self.line) {
         self.wy_matched = true;
     }
@@ -793,7 +800,7 @@ fn popPixel(self: *Ppu, d: *Drawing, extra: bool) void {
     d.scrolled = true;
     // a first pixel that's been held up sees writes a dot sooner, without the palettes' glitch
     const regs = if (d.lcd_x == 0 and d.held_up) self.regs_sooner else self.regs;
-    self.framebuffer[self.line][d.lcd_x] = pixelShade(regs, color, obj);
+    if (!self.blank_frame) self.framebuffer[self.line][d.lcd_x] = pixelShade(regs, color, obj);
     d.lcd_x += 1;
     d.done = d.lcd_x == ScreenWidth;
 }
@@ -1198,4 +1205,24 @@ test "writing STAT sets off its interrupt in HBlank, but not in the OAM scan, wh
     mmu.write(IO.STAT, 0); // in HBlank, even with nothing picked
     ppu.tick(4);
     try testing.expectEqual(IRQ.LCD, mmu.mem[IO.IF]);
+}
+
+test "switched off the screen goes blank, and the first frame back on isn't shown" {
+    var mmu = try Mmu.init(testing.allocator);
+    defer mmu.deinit();
+    var ppu = try testPpu(&mmu);
+    writeTile(&mmu, 0, 0xFF, 0xFF); // the whole BG is colour 3
+    drawLine(&ppu, 1);
+    try testing.expectEqual(.black, ppu.framebuffer[1][0]);
+
+    mmu.mem[IO.LCDC] &= ~LCDC.PPU_ENABLE;
+    ppu.tick(4);
+    try testing.expectEqual(.white, ppu.framebuffer[1][0]);
+
+    mmu.mem[IO.LCDC] |= LCDC.PPU_ENABLE;
+    drawLine(&ppu, 1);
+    try testing.expectEqual(.white, ppu.framebuffer[1][0]);
+    while (ppu.line != 0) ppu.tick(4);
+    drawLine(&ppu, 1);
+    try testing.expectEqual(.black, ppu.framebuffer[1][0]);
 }
