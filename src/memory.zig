@@ -83,7 +83,8 @@ pub const Mmu = struct {
         // https://gbdev.io/pandocs/Power_Up_Sequence.html#hardware-registers
         self.mem[IO.DMA] = 0xFF;
 
-        self.timer = .{};
+        // the timer's counted an M-cycle by the time the CPU fetches its first instruction
+        self.timer = .{ .counter = 4 };
         self.dma = .{};
         self.ppu_locks = .{};
         self.serial_out.clearRetainingCapacity();

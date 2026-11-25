@@ -394,7 +394,7 @@ pub fn setup(self: *Cpu) void {
     self.mmu.mem[IO.P1] = 0xCF;
     self.mmu.mem[IO.SB] = 0x00;
     self.mmu.mem[IO.SC] = 0x7E;
-    self.mmu.timer = .{ .counter = 0xAB00, .tima = 0x00, .tma = 0x00, .tac = 0xF8 }; // DIV is the counter's top byte
+    self.mmu.timer = .{ .counter = 0xABC8, .tima = 0x00, .tma = 0x00, .tac = 0xF8 }; // DIV is the counter's top byte
     self.mmu.mem[IO.IF] = 0xE1;
     self.mmu.mem[IO.NR10] = 0x80;
     self.mmu.mem[IO.NR11] = 0xBF;
