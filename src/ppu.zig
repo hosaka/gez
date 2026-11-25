@@ -34,6 +34,7 @@ const STAT = struct {
     const OAM_IRQ: u8 = 1 << 5; // mode 2
     const VBLANK_IRQ: u8 = 1 << 4; // mode 1
     const HBLANK_IRQ: u8 = 1 << 3; // mode 0
+    const INTERRUPTS: u8 = LYC_IRQ | OAM_IRQ | VBLANK_IRQ | HBLANK_IRQ;
     const LYC_LY_EQUAL: u8 = 1 << 2; // aka coincidence flag
     const PPU_MODE: u8 = 1 << 1 | 1 << 0;
 };
@@ -263,6 +264,7 @@ pub fn tick(self: *Ppu, cpu_ticks: usize) void {
         self.mmu.mem[IO.STAT] &= ~STAT.PPU_MODE;
         self.mmu.ppu_locks = .{};
         self.lcd_just_on = true;
+        self.mmu.stat_written = false; // nothing's watching
         self.wy_matched = false;
         self.window_line = 0;
         self.drawing = null;
@@ -270,6 +272,12 @@ pub fn tick(self: *Ppu, cpu_ticks: usize) void {
     }
 
     self.mmu.if_lookahead = 0;
+    // A write to STAT or LYC can set off the STAT interrupt straight away. On a DMG the write to
+    // STAT starts with all 4 sources picked, so it can for whatever's going on.
+    // https://gbdev.io/pandocs/STAT.html#spurious-stat-interrupts
+    const picked = self.mmu.mem[IO.STAT] & STAT.INTERRUPTS;
+    self.raiseStatInterrupt(if (self.mmu.stat_written) STAT.INTERRUPTS else picked);
+    self.mmu.stat_written = false;
     if (self.dot == 0) self.startLine();
     const before = self.dot;
     const written = Registers.of(self.mmu);
@@ -298,14 +306,7 @@ pub fn tick(self: *Ppu, cpu_ticks: usize) void {
     self.mmu.mem[IO.LY] = self.currentLy();
     const lyc_equal = self.lycEqualAt(self.dot);
 
-    // The CPU sees the interrupt line 2 dots into the next M-cycle, but a halted one only at the
-    // end of this one, so for it an interrupt from the next 2 dots has to wait.
-    const stat_irq = self.statLine(self.dot + 2);
-    if (stat_irq and !self.stat_irq) {
-        self.mmu.mem[IO.IF] |= IRQ.LCD;
-        if (!self.statLine(self.dot)) self.mmu.if_lookahead |= IRQ.LCD;
-    }
-    self.stat_irq = stat_irq;
+    self.raiseStatInterrupt(status & STAT.INTERRUPTS);
 
     // the last M-cycle of VBlank reads as mode 0, like the end of any line before a visible one
     const line_ending = self.dot >= TicksPerScanline - 4;
@@ -360,23 +361,33 @@ fn drawingEnd(self: *const Ppu) u16 {
     return TicksPerOAM + self.mode3_length;
 }
 
-/// The STAT interrupt line at `dot` of this line. It goes off when any of the conditions it's
-/// watching becomes true, while none of them were, so one that stays true blocks the others.
+/// The CPU sees the STAT interrupt line 2 dots into the next M-cycle, but a halted one only at the
+/// end of this one, so for it an interrupt from the next 2 dots has to wait.
+fn raiseStatInterrupt(self: *Ppu, picked: u8) void {
+    const stat_irq = self.statLine(self.dot + 2, picked);
+    if (stat_irq and !self.stat_irq) {
+        self.mmu.mem[IO.IF] |= IRQ.LCD;
+        if (!self.statLine(self.dot, picked)) self.mmu.if_lookahead |= IRQ.LCD;
+    }
+    self.stat_irq = stat_irq;
+}
+
+/// The STAT interrupt line at `dot` of this line, with the sources `picked` from STAT. It goes off
+/// when any of them becomes true, while none of them were, so one that stays true blocks the
+/// others.
 /// https://gbdev.io/pandocs/Interrupt_Sources.html#int-48--stat-interrupt
-fn statLine(self: *const Ppu, dot: u16) bool {
-    const status = self.mmu.mem[IO.STAT];
+fn statLine(self: *const Ppu, dot: u16, picked: u8) bool {
     const mode = self.modeAt(dot);
-    // The OAM one goes off 2 dots before the line, apart from line 0, and as VBlank starts too.
-    // HBlank only starts once drawing's done, so the first line after switching on, though it
-    // starts in mode 0, doesn't set it off until then.
-    const oam = mode == MODE.OAM or
-        (dot >= TicksPerScanline - 2 and self.line < ScreenHeight - 1) or
-        (self.line == ScreenHeight and dot < 4);
+    // The OAM one is only a blip as the OAM scan starts, 2 dots before the line apart from line 0,
+    // and as VBlank starts too. HBlank only starts once drawing's done, so the first line after
+    // switching on, though it starts in mode 0, doesn't set it off until then.
+    const oam = (self.line < ScreenHeight and dot >= TicksPerScanline - 2) or
+        (self.line == 0 and !self.lcd_just_on and dot < 4);
     const hblank = mode == MODE.HBLANK and dot >= self.drawingEnd();
-    return (self.lycEqualAt(dot) and status & STAT.LYC_IRQ != 0) or
-        (oam and status & STAT.OAM_IRQ != 0) or
-        (mode == MODE.VBLANK and status & STAT.VBLANK_IRQ != 0) or
-        (hblank and status & STAT.HBLANK_IRQ != 0);
+    return (self.lycEqualAt(dot) and picked & STAT.LYC_IRQ != 0) or
+        (oam and picked & STAT.OAM_IRQ != 0) or
+        (mode == MODE.VBLANK and picked & STAT.VBLANK_IRQ != 0) or
+        (hblank and picked & STAT.HBLANK_IRQ != 0);
 }
 
 fn modeAt(self: *const Ppu, dot: u16) u8 {
@@ -400,9 +411,9 @@ fn currentLy(self: *const Ppu) u8 {
 }
 
 /// What LYC is compared with: nothing while LY changes, and on line 153 it's still 153 for the
-/// first 4 dots although LY reads 0 by then
+/// first 4 dots although LY reads 0 by then, then nothing for another 4
 fn comparedLy(self: *const Ppu, dot: u16) ?u8 {
-    if (self.line == 153) return if (dot < 4) 153 else 0;
+    if (self.line == 153) return if (dot < 4) 153 else if (dot < 8) null else 0;
     if (dot >= TicksPerScanline - 4) return null;
     return self.line;
 }
@@ -1170,4 +1181,21 @@ test "an interrupt in the first 2 dots of the next M-cycle is in IF already, but
     try testing.expect(mmu.if_lookahead & IRQ.LCD != 0);
     ppu.tick(4);
     try testing.expectEqual(0, mmu.if_lookahead);
+}
+
+test "writing STAT sets off its interrupt in HBlank, but not in the OAM scan, where it's only a blip at the start" {
+    var mmu = try Mmu.init(testing.allocator);
+    defer mmu.deinit();
+    var ppu = try testPpu(&mmu);
+
+    while (!(ppu.line == 1 and ppu.dot == 40)) ppu.tick(4);
+    mmu.mem[IO.IF] = 0;
+    mmu.write(IO.STAT, 0); // in the OAM scan
+    ppu.tick(4);
+    try testing.expectEqual(0, mmu.mem[IO.IF]);
+
+    while (ppu.dot < ppu.drawingEnd() + 4) ppu.tick(4);
+    mmu.write(IO.STAT, 0); // in HBlank, even with nothing picked
+    ppu.tick(4);
+    try testing.expectEqual(IRQ.LCD, mmu.mem[IO.IF]);
 }

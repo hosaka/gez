@@ -31,6 +31,9 @@ pub const Mmu = struct {
     /// Bits of IF the PPU set this M-cycle for the next 2 dots, which a halted CPU doesn't see yet
     if_lookahead: u8,
 
+    /// STAT was just written, see `writeIo`
+    stat_written: bool,
+
     rom0: []u8,
     rom1: []u8,
     vram: []u8,
@@ -57,6 +60,7 @@ pub const Mmu = struct {
             .dma = .{},
             .ppu_locks = .{},
             .if_lookahead = 0,
+            .stat_written = false,
             .serial_out = .empty,
             .rom0 = Region.rom0.slice(block),
             .rom1 = Region.rom1.slice(block),
@@ -92,6 +96,7 @@ pub const Mmu = struct {
         self.dma = .{};
         self.ppu_locks = .{};
         self.if_lookahead = 0;
+        self.stat_written = false;
         self.serial_out.clearRetainingCapacity();
     }
 
@@ -211,10 +216,12 @@ pub const Mmu = struct {
                 self.dma.start(value);
             },
             // The CPU can only pick which STAT interrupts it wants (bits 3-6). The mode (bits 0-1)
-            // and LY=LYC (bit 2) are what the PPU is doing, so they're left alone.
-            // https://gbdev.io/pandocs/STAT.html
+            // and LY=LYC (bit 2) are what the PPU is doing, so they're left alone. On a DMG the PPU
+            // sees all 4 picked at first, which can set off the interrupt (see `Ppu.tick`).
+            // https://gbdev.io/pandocs/STAT.html#spurious-stat-interrupts
             IO.STAT => {
                 self.mem[IO.STAT] = (self.mem[IO.STAT] & 0x07) | (value & 0x78);
+                self.stat_written = true;
             },
             // LY is the line the PPU is on, it's read-only
             IO.LY => {},
