@@ -90,6 +90,14 @@ pub const Mmu = struct {
         // memset to zero
         @memset(self.mem, 0);
 
+        // WRAM and HRAM come up random, though here the same each time so runs repeat
+        // https://gbdev.io/pandocs/Power_Up_Sequence.html#common-remarks
+        var prng: std.Random.DefaultPrng = .init(0x6E7A);
+        const random = prng.random();
+        random.bytes(self.wram0);
+        random.bytes(self.wram1);
+        random.bytes(self.hram);
+
         // map bootrom
         self.mem[IO.BANK] = 0x00;
 
