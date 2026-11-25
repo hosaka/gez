@@ -87,9 +87,11 @@ pub const Mmu = struct {
         // map bootrom
         self.mem[IO.BANK] = 0x00;
 
-        // DMA powers on as 0xFF
+        // DMA powers on as 0xFF, and so do the object palettes, which the bootrom leaves alone
         // https://gbdev.io/pandocs/Power_Up_Sequence.html#hardware-registers
         self.mem[IO.DMA] = 0xFF;
+        self.mem[IO.OBP0] = 0xFF;
+        self.mem[IO.OBP1] = 0xFF;
 
         // the timer's counted an M-cycle by the time the CPU fetches its first instruction
         self.timer = .{ .counter = 4 };

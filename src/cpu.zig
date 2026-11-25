@@ -435,8 +435,8 @@ pub fn setup(self: *Cpu) void {
     self.mmu.mem[IO.LYC] = 0x00;
     self.mmu.mem[IO.DMA] = 0xFF;
     self.mmu.mem[IO.BGP] = 0xFC;
-    // self.mmu.mem[IO.OBP0] = 0xFF;
-    // self.mmu.mem[IO.OBP1] = 0xFF;
+    self.mmu.mem[IO.OBP0] = 0xFF;
+    self.mmu.mem[IO.OBP1] = 0xFF;
     self.mmu.mem[IO.WY] = 0x00;
     self.mmu.mem[IO.WX] = 0x00;
     self.mmu.mem[IO.IE] = 0x00;
