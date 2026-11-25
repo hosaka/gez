@@ -12,6 +12,8 @@ pub const Length = 0xA0;
 
 copying: ?Transfer = null,
 starting: ?Starting = null,
+/// the byte it copied this M-cycle
+copied: u8 = 0,
 
 const Transfer = struct { source: u16, index: u8 = 0 };
 const Starting = struct { source: u16, cycles_left: u2 = 2 };
@@ -24,6 +26,26 @@ pub fn start(self: *Dma, high: u8) void {
 /// OAM is held by DMA's while it's copying
 pub fn isCopying(self: *const Dma) bool {
     return self.copying != null;
+}
+
+/// What the CPU reads from `addr` while DMA's copying, if it's on the bus DMA's copying from: on
+/// a DMG that's the cart and WRAM, or VRAM. It gets the byte DMA's copying instead, and its
+/// writes go nowhere.
+/// https://gbdev.io/pandocs/OAM_DMA_Transfer.html#oam-dma-bus-conflicts
+pub fn busConflict(self: *const Dma, addr: u16) ?u8 {
+    const transfer = self.copying orelse return null;
+    if (busOf(addr) != busOf(transfer.source)) return null;
+    return self.copied;
+}
+
+const Bus = enum { external, video, internal };
+
+fn busOf(addr: u16) Bus {
+    return switch (addr) {
+        0x8000...0x9FFF => .video,
+        0xFE00...0xFFFF => .internal,
+        else => .external,
+    };
 }
 
 pub fn tick(self: *Dma, mmu: *Mmu) void {
@@ -41,7 +63,8 @@ pub fn tick(self: *Dma, mmu: *Mmu) void {
         return;
     }
     const oam_start, _ = Region.oam.range();
-    mmu.mem[oam_start + transfer.index] = mmu.dmaRead(transfer.source + transfer.index);
+    self.copied = mmu.dmaRead(transfer.source + transfer.index);
+    mmu.mem[oam_start + transfer.index] = self.copied;
     transfer.index += 1;
 }
 
@@ -81,4 +104,21 @@ test "a DMA started during another one takes over 2 M-cycles later" {
     try testing.expectEqual(0x22, mmu.mem[0xFE00]);
     try testing.expectEqual(0x22, mmu.mem[0xFE9F]);
     try testing.expect(!mmu.dma.isCopying());
+}
+
+test "copying from WRAM, the CPU gets DMA's byte from that bus and can't write it, other buses are fine" {
+    var mmu = try Mmu.init(testing.allocator);
+    defer mmu.deinit();
+    for (0..Length) |i| mmu.mem[0xC000 + i] = @intCast(i + 1);
+    mmu.mem[0xD000] = 0x42;
+    mmu.mem[0x8000] = 0x55;
+
+    mmu.write(IO.DMA, 0xC0);
+    for (0..1 + 3) |_| mmu.dma.tick(&mmu); // a cycle to start, then 3 bytes in
+    try testing.expectEqual(0x03, mmu.read(0xD000)); // the cart and WRAM share the bus
+    mmu.write(0xD000, 0x99);
+    try testing.expectEqual(0x42, mmu.mem[0xD000]);
+    try testing.expectEqual(0x55, mmu.read(0x8000)); // VRAM's on its own
+    mmu.write(0xFF80, 0x66);
+    try testing.expectEqual(0x66, mmu.read(0xFF80)); // and so is HRAM
 }

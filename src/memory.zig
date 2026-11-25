@@ -124,6 +124,7 @@ pub const Mmu = struct {
     }
 
     pub fn read(self: *Mmu, addr: u16) u8 {
+        if (self.dma.busConflict(addr)) |byte| return byte;
         return switch (Region.of(addr)) {
             .rom0, .rom1 => {
                 // the bootrom sits over the start of the ROM until it unmaps itself
@@ -155,6 +156,7 @@ pub const Mmu = struct {
     }
 
     pub fn write(self: *Mmu, addr: u16, value: u8) void {
+        if (self.dma.busConflict(addr) != null) return; // DMA has the bus
         switch (Region.of(addr)) {
             // ROM/RAM, writes to the ROM area are MBC register writes
             .rom0, .rom1, .cart_ram => {
