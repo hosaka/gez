@@ -362,9 +362,10 @@ fn drawingEnd(self: *const Ppu) u16 {
     return TicksPerOAM + self.mode3_length;
 }
 
-/// HBlank as far as the STAT interrupt's concerned, which only starts once drawing's done
+/// HBlank as far as the STAT interrupt's concerned, which only starts once drawing's done. So the
+/// first line after switching on, though it starts in mode 0, doesn't set it off until then.
 fn hblankInterrupt(self: *const Ppu, mode: u8) bool {
-    return mode == MODE.HBLANK and (self.dot < TicksPerOAM or self.dot >= self.drawingEnd());
+    return mode == MODE.HBLANK and self.dot >= self.drawingEnd();
 }
 
 fn currentMode(self: *const Ppu) u8 {
@@ -821,6 +822,23 @@ test "with the LCD off it's line 0 in mode 0, and the first line back on has no 
     try testing.expectEqual(MODE.HBLANK, modeOf(&mmu));
     ppu.tick(4);
     try testing.expectEqual(MODE.OAM, modeOf(&mmu));
+}
+
+test "switching on doesn't set off the HBlank interrupt, though the first line starts in mode 0" {
+    var mmu = try Mmu.init(testing.allocator);
+    defer mmu.deinit();
+    var ppu = try Ppu.init(&mmu);
+    mmu.write(IO.STAT, STAT.HBLANK_IRQ);
+    ppu.tick(4); // off
+    mmu.write(IO.LCDC, LCDC.PPU_ENABLE);
+
+    ppu.tick(4);
+    try testing.expectEqual(MODE.HBLANK, modeOf(&mmu));
+    try testing.expect(mmu.mem[IO.IF] & IRQ.LCD == 0);
+    while (modeOf(&mmu) != MODE.DRAW) ppu.tick(4);
+    while (modeOf(&mmu) == MODE.DRAW) ppu.tick(4);
+    while (ppu.dot < ppu.drawingEnd()) ppu.tick(4);
+    try testing.expect(mmu.mem[IO.IF] & IRQ.LCD != 0); // once drawing's done
 }
 
 test "LY reads 153 for one M-cycle, then 0 for all of line 153, but LYC=153 matches a bit later" {
