@@ -77,6 +77,9 @@ const Sprite = packed struct {
 /// The most objects the PPU draws on a line
 const SpritesPerLine = 10;
 
+/// An object the OAM scan found, and where it is in OAM
+const LineSprite = struct { sprite: Sprite, index: u8 };
+
 /// Mode 3: pixels go out to the LCD one per dot. The fetcher reads a row of 8 BG or window pixels
 /// into the BG FIFO, objects are mixed into their own FIFO, and the two are popped together.
 /// Registers are read as each of those happens, so changing them mid-line shows mid-line.
@@ -196,6 +199,7 @@ const Registers = struct {
 
 const SpriteFetch = struct {
     sprite: Sprite,
+    index: u8, // in OAM
     wait: u8, // dots left waiting for the BG fetcher
     off_screen: bool, // off the left of the screen
     dots: u8 = 0, // into fetching the object's row
@@ -218,8 +222,10 @@ dot: u16, // dots into the line, 0-455
 lcd_just_on: bool, // on the first line since the LCD was switched on
 blank_frame: bool, // the LCD doesn't show the first frame after it's switched on
 mode3_length: u16, // drawing takes longer with fine scrolling and objects
-sprites: [SpritesPerLine]Sprite, // OAM scan found these on this line, in drawing order
+sprites: [SpritesPerLine]LineSprite, // OAM scan found these on this line, in drawing order
 sprite_count: u8,
+scanned: [0xA0]u8, // OAM as the OAM scan read it, a row of 2 objects each M-cycle
+scanned_rows: u8, // of this line's OAM scan so far
 wy_matched: bool, // WY has equalled LY at the start of a line this frame
 window_line: u8, // the window's own line counter, it only goes up on lines the window's drawn on
 window_x: ?u8, // WX, if the window's drawn on this line
@@ -239,6 +245,8 @@ pub fn init(mmu: *Mmu) !Ppu {
         .mode3_length = 172,
         .sprites = undefined,
         .sprite_count = 0,
+        .scanned = undefined,
+        .scanned_rows = 0,
         .wy_matched = false,
         .window_line = 0,
         .window_x = null,
@@ -311,6 +319,10 @@ pub fn tick(self: *Ppu, cpu_ticks: usize) void {
     // line, so it's read the last of its 20 rows an M-cycle before it's done. See `Mmu.corruptOam`.
     const scanning = self.line < ScreenHeight and self.dot < TicksPerOAM - 4 and !self.lcd_just_on;
     self.mmu.oam_scan_row = if (scanning) @intCast(self.dot / 4 + 1) else null;
+    if (self.mmu.oam_scan_row) |row| {
+        if (row == 1) self.scanRow(0); // the M-cycle before the line, near enough
+        self.scanRow(row);
+    }
 
     const status = self.mmu.mem[IO.STAT];
     const old_mode = status & STAT.PPU_MODE;
@@ -486,27 +498,38 @@ fn tileAt(self: *const Ppu, x: i16) LineTile {
 /// https://gbdev.io/pandocs/OAM.html#selection-priority
 fn scanOam(self: *Ppu) void {
     self.sprite_count = 0;
-    // there's no OAM scan on the first line after switching on, and while DMA has OAM busy
-    // every object reads as being off screen
-    if (self.lcd_just_on or self.mmu.dma.isCopying()) return;
+    // there's no OAM scan on the first line after switching on
+    if (self.lcd_just_on) return;
 
-    const oam, _ = Region.oam.range();
+    // OAM as it was read during mode 2, if it's been followed
+    const oam = if (self.scanned_rows == 20) &self.scanned else self.mmu.oam[0..0xA0];
     const height = self.spriteHeight();
     for (0..40) |i| {
-        const sprite: Sprite = @bitCast(self.mmu.mem[oam + i * 4 ..][0..4].*);
+        const sprite: Sprite = @bitCast(oam[i * 4 ..][0..4].*);
         const top = @as(i16, sprite.y) - 16;
         if (self.line < top or self.line >= top + height) continue;
-        self.sprites[self.sprite_count] = sprite;
+        self.sprites[self.sprite_count] = .{ .sprite = sprite, .index = @intCast(i) };
         self.sprite_count += 1;
         if (self.sprite_count == SpritesPerLine) break;
     }
 
     // a stable sort, so objects at the same X stay in OAM order
-    std.sort.insertion(Sprite, self.sprites[0..self.sprite_count], {}, struct {
-        fn leftOf(_: void, a: Sprite, b: Sprite) bool {
-            return a.x < b.x;
+    std.sort.insertion(LineSprite, self.sprites[0..self.sprite_count], {}, struct {
+        fn leftOf(_: void, a: LineSprite, b: LineSprite) bool {
+            return a.sprite.x < b.sprite.x;
         }
     }.leftOf);
+}
+
+/// The OAM scan reads OAM a row at a time, but while DMA's copying it gets DMA's byte instead
+fn scanRow(self: *Ppu, row: u8) void {
+    const bytes = self.scanned[@as(usize, row) * 8 ..][0..8];
+    if (self.mmu.dma.isCopying()) {
+        @memset(bytes, self.mmu.dma.copied);
+    } else {
+        bytes.* = self.mmu.oam[@as(usize, row) * 8 ..][0..8].*;
+    }
+    self.scanned_rows = row + 1;
 }
 
 fn spriteHeight(self: *const Ppu) u8 {
@@ -527,9 +550,9 @@ fn drawingLength(self: *const Ppu) u16 {
     if (self.mmu.mem[IO.LCDC] & LCDC.OBJ_ENABLE == 0) return length;
 
     var waited_tile: ?LineTile = null;
-    for (self.sprites[0..self.sprite_count]) |sprite| {
-        if (sprite.x >= ScreenWidth + 8) continue; // never reached, so never fetched
-        length += self.spriteWait(sprite, &waited_tile) + 6; // then fetching the object's tile
+    for (self.sprites[0..self.sprite_count]) |object| {
+        if (object.sprite.x >= ScreenWidth + 8) continue; // never reached, so never fetched
+        length += self.spriteWait(object.sprite, &waited_tile) + 6; // then fetching the object's tile
     }
     return length;
 }
@@ -611,11 +634,12 @@ fn pipelineDot(self: *Ppu, d: *Drawing) void {
     self.stepFetcher(d);
 }
 
-fn startSpriteFetch(self: *Ppu, d: *Drawing, sprite: Sprite, off_screen: bool) void {
+fn startSpriteFetch(self: *Ppu, d: *Drawing, object: LineSprite, off_screen: bool) void {
     d.held_up = true;
     d.sprite_fetch = .{
-        .sprite = sprite,
-        .wait = self.spriteWait(sprite, &d.waited_tile),
+        .sprite = object.sprite,
+        .index = object.index,
+        .wait = self.spriteWait(object.sprite, &d.waited_tile),
         .off_screen = off_screen,
     };
     _ = self.fetchSprite(d);
@@ -741,12 +765,12 @@ fn startWindow(self: *Ppu, d: *Drawing) void {
 /// The next object the pixel at the front of the FIFOs has got to the left edge of, if objects are
 /// on. They're in drawing order, and those off the left of the screen are got to with the first
 /// pixel.
-fn spriteReached(self: *const Ppu, d: *Drawing, where: enum { off_screen, here }) ?Sprite {
+fn spriteReached(self: *const Ppu, d: *Drawing, where: enum { off_screen, here }) ?LineSprite {
     if (d.bg.len == 0) return null;
     const pixel_x = d.pixelX();
     while (d.next_sprite < self.sprite_count) {
         const sprite = self.sprites[d.next_sprite];
-        const left = @as(i16, sprite.x) - 8;
+        const left = @as(i16, sprite.sprite.x) - 8;
         if (left > pixel_x or (where == .off_screen and left == pixel_x)) return null;
         d.next_sprite += 1;
         // with objects off it's passed by, and stays passed if they're switched back on
@@ -783,6 +807,13 @@ fn fetchSprite(self: *Ppu, d: *Drawing) bool {
     if (fetch.dots == 0 and fetcher.step == .high and fetcher.second_dot) self.stepFetcher(d);
     fetch.dots += 1;
     switch (fetch.dots) {
+        // the tile number and attributes are read from OAM now, or while DMA's copying, its byte
+        2 => {
+            const dma = &self.mmu.dma;
+            const entry = self.mmu.oam[@as(usize, fetch.index) * 4 ..][0..4];
+            fetch.sprite.tile_id = if (dma.isCopying()) dma.copied else entry[2];
+            fetch.sprite.flags = @bitCast(if (dma.isCopying()) dma.copied else entry[3]);
+        },
         4 => fetch.low = self.mmu.mem[self.spriteRowAddress(fetch.sprite)],
         6 => if (fetch.off_screen) {
             mixSprite(d, fetch.sprite, fetch.low, self.mmu.mem[self.spriteRowAddress(fetch.sprite) + 1]);
