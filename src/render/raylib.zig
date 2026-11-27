@@ -28,14 +28,56 @@ screen_pixels: [@as(usize, Ppu.ScreenWidth) * Ppu.ScreenHeight]rl.Color = undefi
 
 /// Rectangles, borders and text. The upstream renderer does the rest.
 pub fn draw(self: *Renderer, render_commands: []const cl.RenderCommand) void {
+    var clips: Clips = .{};
     for (render_commands) |*render_command| switch (render_command.command_type) {
         .rectangle => drawRectangle(render_command),
         .border => drawBorder(render_command),
         .text => drawText(render_command),
         .custom => self.drawCustom(render_command),
+        .scissor_start => clips.push(snap(render_command.bounding_box)),
+        .scissor_end => clips.pop(),
         else => clay_raylib.render(render_command[0..1]),
     };
 }
+
+/// Clipping inside clipping, like a scrolling list with rows that clip their own text. raylib
+/// only has the one scissor rectangle, so a clip inside another is cut down to the outer one, and
+/// the outer one comes back when it ends.
+const Clips = struct {
+    stack: [16]rl.Rectangle = undefined,
+    depth: usize = 0,
+
+    fn push(self: *Clips, rect: rl.Rectangle) void {
+        const clip = if (self.depth > 0) intersection(self.stack[@min(self.depth, self.stack.len) - 1], rect) else rect;
+        if (self.depth < self.stack.len) self.stack[self.depth] = clip;
+        self.depth += 1;
+        scissor(clip);
+    }
+
+    fn pop(self: *Clips) void {
+        self.depth -|= 1;
+        if (self.depth == 0) {
+            rl.endScissorMode();
+        } else {
+            scissor(self.stack[@min(self.depth, self.stack.len) - 1]);
+        }
+    }
+
+    fn scissor(rect: rl.Rectangle) void {
+        rl.beginScissorMode(@intFromFloat(rect.x), @intFromFloat(rect.y), @intFromFloat(rect.width), @intFromFloat(rect.height));
+    }
+
+    fn intersection(a: rl.Rectangle, b: rl.Rectangle) rl.Rectangle {
+        const x = @max(a.x, b.x);
+        const y = @max(a.y, b.y);
+        return .{
+            .x = x,
+            .y = y,
+            .width = @max(0, @min(a.x + a.width, b.x + b.width) - x),
+            .height = @max(0, @min(a.y + a.height, b.y + b.height) - y),
+        };
+    }
+};
 
 /// The bounding box out to whole pixels, so that edges are sharp and the screen's pixels are
 /// all the same size
