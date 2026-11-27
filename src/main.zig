@@ -17,7 +17,8 @@ test {
     _ = @import("./testrom.zig");
 }
 
-pub fn main(init: std.process.Init) anyerror!void {
+/// Exits with 1 when the ROM can't be loaded
+pub fn main(init: std.process.Init) anyerror!u8 {
     // In debug builds this is a DebugAllocator with leak checks
     const allocator = init.gpa;
     const io = init.io;
@@ -34,25 +35,25 @@ pub fn main(init: std.process.Init) anyerror!void {
         }
     }
 
-    if (filename == null) {
+    const path = filename orelse {
         std.debug.print("usage: gez [--skip-bootrom] rom\n", .{});
-        return error.MissingArgument;
-    }
-    const rom_buffer = std.Io.Dir.cwd().readFileAlloc(io, filename.?, allocator, .unlimited) catch |err| switch (err) {
-        error.FileNotFound => {
-            std.debug.print("File not found: {s}", .{@errorName(err)});
-            return;
-        },
-        else => {
-            std.debug.print("Failed to read file: {s}", .{@errorName(err)});
-            return;
-        },
+        return 1;
+    };
+    const rom_buffer = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .unlimited) catch |err| {
+        switch (err) {
+            error.FileNotFound => std.debug.print("file not found: {s}\n", .{path}),
+            else => std.debug.print("failed to read {s}: {t}\n", .{ path, err }),
+        }
+        return 1;
     };
     defer allocator.free(rom_buffer);
-    std.debug.print("Loaded {} bytes from the ROM\n", .{rom_buffer.len});
+    std.debug.print("loaded {} bytes from the ROM\n", .{rom_buffer.len});
 
     // the cart keeps its own copy of the ROM
-    var cart = try gb.Cart.init(allocator, rom_buffer);
+    var cart = gb.Cart.init(allocator, rom_buffer) catch |err| {
+        std.debug.print("can't load {s}: {t}\n", .{ path, err });
+        return 1;
+    };
     defer cart.deinit();
 
     try gameboy.init(allocator);
@@ -128,6 +129,7 @@ pub fn main(init: std.process.Init) anyerror!void {
 
         // rl.drawFPS(0, 0);
     }
+    return 0;
 }
 
 fn loadFont(file_data: ?[]const u8, font_id: u16, font_size: i32) !void {
