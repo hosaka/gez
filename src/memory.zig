@@ -12,7 +12,7 @@ const Timer = @import("./timer.zig").Timer;
 pub const Mmu = @This();
 
 // 65,536 bytes can be accessed by the 8 bit cpu with a 16 bit bus
-const memsize = 0x10000;
+const AddressSpaceSize = 0x10000;
 
 mem: []u8,
 allocator: std.mem.Allocator,
@@ -66,7 +66,7 @@ hram: []u8,
 ie: []u8,
 
 pub fn init(allocator: std.mem.Allocator) !Mmu {
-    const block = try allocator.alloc(u8, memsize);
+    const block = try allocator.alloc(u8, AddressSpaceSize);
     std.log.debug("allocated {} bytes to MMU", .{block.len});
     errdefer allocator.free(block);
 
