@@ -213,7 +213,9 @@ pub fn panel(self: *Picker, ctx: Context, area: cl.Dimensions) void {
             cl.UI()(.{
                 .id = listId(),
                 .layout = .{ .direction = .top_to_bottom, .sizing = .grow },
-                .clip = .{ .vertical = true, .child_offset = cl.getScrollOffset() },
+                // long names are cut at its edge, rows don't clip as clay scrolls the innermost
+                // clip under the pointer
+                .clip = .{ .vertical = true, .horizontal = true, .child_offset = cl.getScrollOffset() },
             })({
                 for (0..count) |row| self.declareRow(ctx, row);
                 if (self.listing.failure) |err| {
@@ -248,8 +250,6 @@ fn declareRow(self: *Picker, ctx: Context, row: usize) void {
         .background_color = look.fill,
         .corner_radius = .all(6),
         .border = .{ .color = look.edge, .width = .outside(1) },
-        // a name too long for the row runs off its end
-        .clip = .{ .horizontal = true },
     })({
         switch (rowAt(&self.listing, row)) {
             .parent => cl.text("..", text),
