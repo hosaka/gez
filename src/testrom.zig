@@ -64,6 +64,7 @@ pub const suites = [_]Suite{
     .{ .dir = "scribbltests", .check = .screenshot, .stop = .time, .frames = 300 },
     .{ .dir = "little-things-gb", .check = .screenshot, .stop = .time, .frames = 30 },
     .{ .dir = "mbc3-tester", .check = .screenshot, .stop = .time, .frames = 40 },
+    .{ .dir = "windesync", .check = .screenshot, .stop = .time, .frames = 30 },
 };
 
 /// The suite a ROM belongs to, from the directories in its path,
