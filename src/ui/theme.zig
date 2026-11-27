@@ -84,6 +84,9 @@ pub const ButtonLooks = struct {
 
 pub const clear: Color = .{ 0, 0, 0, 0 };
 
+/// Over everything behind a dialog, dimming it
+pub const scrim: Color = .{ 0, 0, 0, 90 };
+
 /// The power LED, lit while the console's on. The one colour that isn't the style's, it's the
 /// DMG's own red (raylib's RED).
 pub const led_on: Color = .{ 230, 41, 55, 255 };

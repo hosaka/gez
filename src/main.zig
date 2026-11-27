@@ -54,32 +54,15 @@ pub fn main(init: std.process.Init) anyerror!u8 {
 /// Opens the window, with the ROM's cart in the slot and the console switched on. Without a ROM
 /// the slot's empty and the console's switched off.
 fn load(allocator: std.mem.Allocator, io: std.Io, args: cli.Args, options: cli.Load) !u8 {
-    var cart: ?gb.Cart = null;
-    defer if (cart) |*c| c.deinit();
-    if (options.rom) |path| {
-        const rom_buffer = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .unlimited) catch |err| {
-            switch (err) {
-                error.FileNotFound => std.log.err("file not found: {s}", .{path}),
-                else => std.log.err("failed to read {s}: {t}", .{ path, err }),
-            }
-            return 1;
-        };
-        defer allocator.free(rom_buffer);
-        std.log.debug("loaded {} bytes from the ROM", .{rom_buffer.len});
-
-        // the cart keeps its own copy of the ROM
-        cart = gb.Cart.init(allocator, rom_buffer) catch |err| {
-            std.log.err("can't load {s}: {t}", .{ path, err });
-            return 1;
-        };
-    }
-
+    // the cart outlives the console it's in
+    var slot: Slot = .{ .options = .{ .skip_bootrom = options.skip_bootrom, .fixed = args.fixed } };
+    defer slot.deinit();
     try gameboy.init(allocator);
     defer gameboy.deinit();
-    if (cart) |*c| {
-        try gameboy.insertCart(c);
-        try gameboy.powerOn(.{ .skip_bootrom = options.skip_bootrom, .fixed = args.fixed });
-    }
+    if (options.rom) |path| slot.load(allocator, io, path) catch |err| {
+        std.log.err("can't load {s}: {s}", .{ path, whyNot(err) });
+        return 1;
+    };
 
     // it carries on without sound if there's no device to play it on
     const sound = if (audio.init(allocator)) true else |err| no_sound: {
@@ -89,13 +72,61 @@ fn load(allocator: std.mem.Allocator, io: std.Io, args: cli.Args, options: cli.L
     defer if (sound) audio.deinit();
 
     switch (args.renderer) {
-        .raylib => try runRaylib(allocator, sound),
+        .raylib => try runRaylib(allocator, io, sound, &slot),
     }
     return 0;
 }
 
+/// The cart in the console's slot. Loading a ROM swaps it for a new one.
+const Slot = struct {
+    cart: ?gb.Cart = null,
+    /// what the console's switched on with
+    options: gb.Gameboy.Options,
+
+    fn deinit(self: *Slot) void {
+        if (self.cart) |*cart| cart.deinit();
+    }
+
+    /// Switches the console off, swaps the cart for one with the ROM at `path`, and switches it
+    /// back on. A ROM that can't be loaded leaves the console as it was.
+    fn load(self: *Slot, allocator: std.mem.Allocator, io: std.Io, path: []const u8) !void {
+        const rom = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .unlimited);
+        defer allocator.free(rom);
+        std.log.debug("loaded {} bytes from {s}", .{ rom.len, path });
+        // the cart keeps its own copy of the ROM
+        const cart = try gb.Cart.init(allocator, rom);
+
+        gameboy.powerOff();
+        _ = gameboy.ejectCart() catch unreachable; // it's switched off
+        if (self.cart) |*old| old.deinit();
+        self.cart = cart;
+        gameboy.insertCart(&self.cart.?) catch unreachable; // switched off, and the slot's empty
+        try gameboy.powerOn(self.options);
+    }
+};
+
+/// Why a ROM couldn't be loaded, in words
+fn whyNot(err: anyerror) []const u8 {
+    return switch (err) {
+        error.FileNotFound => "it isn't there",
+        error.IsDir => "it's a folder",
+        error.AccessDenied, error.PermissionDenied => "it can't be read",
+        error.RomTooSmall => "it's too small to be a ROM",
+        error.UnsupportedCartridge => "its cartridge type isn't supported yet",
+        else => @errorName(err),
+    };
+}
+
+/// Loads the ROM in place of the running one, and says why not when it can't
+fn openRom(allocator: std.mem.Allocator, io: std.Io, slot: *Slot, path: []const u8) void {
+    slot.load(allocator, io, path) catch |err| {
+        std.log.err("can't load {s}: {s}", .{ path, whyNot(err) });
+        interface.notify(rl.getTime(), "Can't load {s}, {s}", .{ std.fs.path.basename(path), whyNot(err) });
+    };
+}
+
 /// A window drawn by raylib, with clay's layout
-fn runRaylib(allocator: std.mem.Allocator, sound: bool) !void {
+fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot) !void {
     const windowWidth = 800;
     const windowHeight = 450;
 
@@ -118,6 +149,11 @@ fn runRaylib(allocator: std.mem.Allocator, sound: bool) !void {
         try loadFont(@embedFile("resources/RobotoMono-Regular.ttf"), @backingInt(text), text.size());
     }
     try loadScreenTexture(gb.getScreenWidth(), gb.getScreenHeight());
+
+    // the ROM picker starts out next to gez itself
+    const start_directory = std.process.executableDirPathAlloc(io, allocator) catch try allocator.dupe(u8, ".");
+    defer allocator.free(start_directory);
+    defer interface.deinit(allocator);
 
     // audio volume
     var volume: ?f32 = null;
@@ -150,7 +186,8 @@ fn runRaylib(allocator: std.mem.Allocator, sound: bool) !void {
         const delta_sec = rl.getFrameTime();
         if (sound) gameboy.setSampleRate(audio.sampleRate());
 
-        gameboy.setButtons(input.held());
+        // the keyboard's the UI's while the picker's open
+        gameboy.setButtons(if (interface.capturesKeys()) .empty else input.held());
         gameboy.tick(delta_sec);
 
         logSerial(&gameboy);
@@ -160,6 +197,8 @@ fn runRaylib(allocator: std.mem.Allocator, sound: bool) !void {
 
         const output = interface.layout(.{
             .width = @floatFromInt(rl.getScreenWidth()),
+            .height = @floatFromInt(rl.getScreenHeight()),
+            .now = rl.getTime(),
             .picture = &gameboy.ppu,
             .screen_width = gb.getScreenWidth(),
             .screen_height = gb.getScreenHeight(),
@@ -172,14 +211,16 @@ fn runRaylib(allocator: std.mem.Allocator, sound: bool) !void {
                 .pressed = rl.isMouseButtonPressed(.left),
                 .released = rl.isMouseButtonReleased(.left),
             },
-            .cancel = rl.isKeyPressed(.escape),
+            .keys = .{
+                .up = pressedOrRepeated(.up),
+                .down = pressedOrRepeated(.down),
+                .left = pressedOrRepeated(.left),
+                .right = pressedOrRepeated(.right),
+                .enter = rl.isKeyPressed(.enter) or rl.isKeyPressed(.kp_enter),
+                .escape = rl.isKeyPressed(.escape),
+            },
+            .measure_text = Renderer.measureText,
         });
-
-        if (output.action) |action| switch (action) {
-            .quit => break,
-            // TODO: a file picker
-            .load_rom => std.log.info("Load ROM isn't hooked up yet, pass the ROM on the command line", .{}),
-        };
 
         const wanted_cursor: rl.MouseCursor = if (output.pointing) .pointing_hand else .default;
         if (wanted_cursor != cursor) {
@@ -198,18 +239,32 @@ fn runRaylib(allocator: std.mem.Allocator, sound: bool) !void {
 
         // draw
         rl.beginDrawing();
-        defer rl.endDrawing();
         renderer.draw(output.commands);
-
         // rl.drawFPS(0, 0);
+        rl.endDrawing();
+
+        // what the UI asked for happens once the frame's drawn, as its render commands point into
+        // the cart's title and the picker's listing that these can free
+        if (output.action) |action| switch (action) {
+            .quit => break,
+            .open_picker => interface.openPicker(allocator, io, start_directory) catch |err| {
+                interface.notify(rl.getTime(), "Can't open the picker, {t}", .{err});
+            },
+            .load => |path| openRom(allocator, io, slot, path),
+        };
     }
 }
 
-/// The printable ASCII, and the × in the scale
+fn pressedOrRepeated(key: rl.KeyboardKey) bool {
+    return rl.isKeyPressed(key) or rl.isKeyPressedRepeat(key);
+}
+
+/// The printable ASCII, the × in the scale, and the … that cuts a long path short
 const font_codepoints = blk: {
-    var codepoints: [96]i32 = undefined;
+    var codepoints: [97]i32 = undefined;
     for (codepoints[0..95], ' '..) |*codepoint, char| codepoint.* = char;
     codepoints[95] = '×';
+    codepoints[96] = '…';
     break :blk codepoints;
 };
 
