@@ -101,6 +101,7 @@ fn runRaylib(allocator: std.mem.Allocator, sound: bool) !void {
     cl.setMeasureTextFunction(void, {}, Renderer.measureText);
 
     // init raylib
+    Renderer.routeLogging();
     rl.setConfigFlags(.{ .msaa_4x_hint = true, .window_resizable = true });
     rl.initWindow(windowWidth, windowHeight, "gez");
     defer rl.closeWindow();

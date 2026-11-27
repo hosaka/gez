@@ -1,5 +1,6 @@
 //! Draws clay's layout with raylib, with the Game Boy's screen in it.
 
+const std = @import("std");
 const cl = @import("zclay");
 const rl = @import("raylib");
 const clay_raylib = @import("renderer_raylib");
@@ -73,4 +74,30 @@ fn drawCustom(self: *Renderer, render_command: *const cl.RenderCommand) void {
         0,
         rl.Color.white,
     );
+}
+
+const raylib_log = std.log.scoped(.raylib);
+
+/// raylib's own messages go through `std.log` too, under the raylib scope
+pub fn routeLogging() void {
+    SetTraceLogCallback(&logRaylib);
+}
+
+// raylib-zig leaves this one out because of the callback's va_list. It only passes through to
+// vsnprintf, and on the platforms raylib runs on a va_list argument is a pointer underneath.
+extern fn SetTraceLogCallback(callback: *const fn (c_int, [*:0]const u8, *anyopaque) callconv(.c) void) void;
+extern "c" fn vsnprintf(buf: [*]u8, len: usize, format: [*:0]const u8, args: *anyopaque) c_int;
+
+fn logRaylib(level: c_int, format: [*:0]const u8, args: *anyopaque) callconv(.c) void {
+    var buf: [1024]u8 = undefined;
+    const written = vsnprintf(&buf, buf.len, format, args);
+    if (written < 0) return;
+    const text = buf[0..@min(@as(usize, @intCast(written)), buf.len - 1)]; // it's cut short if it's longer
+    switch (@as(rl.TraceLogLevel, @fromBackingInt(@intCast(level)))) {
+        .trace, .debug => raylib_log.debug("{s}", .{text}),
+        .info => raylib_log.info("{s}", .{text}),
+        .warning => raylib_log.warn("{s}", .{text}),
+        .err, .fatal => raylib_log.err("{s}", .{text}),
+        .all, .none => {},
+    }
 }
