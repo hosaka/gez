@@ -43,7 +43,9 @@ pub const Reg = enum(u8) {
 pub const Register = packed union {
     full: u16,
 
-    // todo: handle endianness with @import("builtin").target.cpu.arch.endian()
+    // A packed struct's fields go from the least significant bit of its backing integer, and a
+    // packed union's fields share those bits, so `lo` is the low byte of `full` whatever order the
+    // host keeps bytes in memory.
     half: packed struct {
         lo: u8,
         hi: u8,
@@ -115,7 +117,7 @@ pub const Registers = struct {
     }
 };
 
-test "Register endianness" {
+test "Register halves are its value's low and high bytes, true for any byte order" {
     const reg = Register.init(0xFF11);
     try testing.expectEqual(@as(u16, 0xFF11), reg.full);
     try testing.expectEqual(@as(u8, 0xFF), reg.half.hi);
