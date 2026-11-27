@@ -144,6 +144,7 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
     rl.initWindow(windowWidth, windowHeight, "gez");
     defer rl.closeWindow();
     rl.setTargetFPS(60);
+    rl.setExitKey(.null);
 
     for (std.enums.values(ui.Text)) |text| {
         try loadFont(@embedFile("resources/RobotoMono-Regular.ttf"), @backingInt(text), text.size());
@@ -220,14 +221,7 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
                 .pressed = rl.isMouseButtonPressed(.left),
                 .released = rl.isMouseButtonReleased(.left),
             },
-            .keys = .{
-                .up = pressedOrRepeated(.up),
-                .down = pressedOrRepeated(.down),
-                .left = pressedOrRepeated(.left),
-                .right = pressedOrRepeated(.right),
-                .enter = rl.isKeyPressed(.enter) or rl.isKeyPressed(.kp_enter),
-                .escape = rl.isKeyPressed(.escape),
-            },
+            .keys = pressedKeys(),
             .measure_text = Renderer.measureText,
         });
 
@@ -236,8 +230,6 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
             rl.setMouseCursor(wanted_cursor);
             cursor = wanted_cursor;
         }
-        // Esc quits, unless the UI wants it to close something first
-        rl.setExitKey(if (interface.wantsCancel()) .null else .escape);
 
         // a volume that's being picked plays straight away.
         const wanted_volume = interface.volume();
@@ -264,8 +256,27 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
     }
 }
 
-fn pressedOrRepeated(key: rl.KeyboardKey) bool {
-    return rl.isKeyPressed(key) or rl.isKeyPressedRepeat(key);
+/// The keys pressed since the last frame, for the UI.
+/// They come from raylib's queue of presses, as a key can come back up in the same frame
+/// (keyboards with tap-hold keys send both at once), and `isKeyPressed` misses those.
+fn pressedKeys() ui.Keys {
+    var keys: ui.Keys = .{
+        .up = rl.isKeyPressedRepeat(.up),
+        .down = rl.isKeyPressedRepeat(.down),
+        .left = rl.isKeyPressedRepeat(.left),
+        .right = rl.isKeyPressedRepeat(.right),
+    };
+    while (true) switch (rl.getKeyPressed()) {
+        .null => break,
+        .up => keys.up = true,
+        .down => keys.down = true,
+        .left => keys.left = true,
+        .right => keys.right = true,
+        .enter, .kp_enter => keys.enter = true,
+        .escape => keys.escape = true,
+        else => {},
+    };
+    return keys;
 }
 
 /// The printable ASCII, the × in the scale, and the … that cuts a long path short

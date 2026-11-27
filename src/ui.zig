@@ -6,7 +6,7 @@ const cl = @import("zclay");
 
 const Context = @import("ui/context.zig").Context;
 const MeasureText = @import("ui/context.zig").MeasureText;
-const Keys = @import("ui/keys.zig").Keys;
+pub const Keys = @import("ui/keys.zig").Keys;
 const Picker = @import("ui/picker.zig");
 const Pointer = @import("ui/pointer.zig");
 const button = @import("ui/button.zig").button;
@@ -83,11 +83,6 @@ pointer: Pointer = .{},
 pub fn deinit(self: *Ui, gpa: std.mem.Allocator) void {
     self.closePicker();
     if (self.picker_directory) |directory| gpa.free(directory);
-}
-
-/// Whether the UI has a use for Esc right now
-pub fn wantsCancel(self: *const Ui) bool {
-    return self.draft != null or self.picker != null;
 }
 
 /// Whether the keyboard's the UI's, and not the Game Boy's
