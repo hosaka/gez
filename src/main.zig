@@ -186,6 +186,13 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
         const delta_sec = rl.getFrameTime();
         if (sound) gameboy.setSampleRate(audio.sampleRate());
 
+        // a dropped ROM takes the place of the running one, picker open or not
+        if (rl.isFileDropped()) {
+            const dropped = rl.loadDroppedFiles();
+            defer rl.unloadDroppedFiles(dropped);
+            if (dropped.count > 0) interface.drop(rl.getTime(), std.mem.span(dropped.paths[0]));
+        }
+
         // the keyboard's the UI's while the picker's open
         gameboy.setButtons(if (interface.capturesKeys()) .empty else input.held());
         gameboy.tick(delta_sec);
@@ -204,6 +211,8 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
             .screen_height = gb.getScreenHeight(),
             .cart_title = if (gameboy.insertedCart()) |cart| cart.title() else null,
             .powered = gameboy.isPoweredOn(),
+            // TODO: raylib (GLFW) only says when a file's dropped, not while it's dragged over
+            .dropping = false,
             .pointer = .{
                 .x = mouse_pos.x,
                 .y = mouse_pos.y,

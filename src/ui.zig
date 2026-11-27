@@ -10,6 +10,7 @@ const Keys = @import("ui/keys.zig").Keys;
 const Picker = @import("ui/picker.zig");
 const Pointer = @import("ui/pointer.zig");
 const button = @import("ui/button.zig").button;
+const isRomName = @import("ui/listing.zig").isRomName;
 const screen = @import("ui/screen.zig").screen;
 const Settings = @import("ui/settings.zig").Settings;
 const popover = @import("ui/settings.zig").popover;
@@ -32,7 +33,7 @@ const notice_seconds = 5;
 pub const Action = union(enum) {
     /// Load ROM was clicked, `openPicker` opens the picker
     open_picker,
-    /// the ROM that was picked in the picker
+    /// a ROM that was picked, or dropped on the window
     load: []const u8,
     quit,
 };
@@ -50,6 +51,8 @@ pub const Frame = struct {
     /// the inserted cart's, null for an empty slot
     cart_title: ?[]const u8,
     powered: bool,
+    /// a file's being dragged over the window
+    dropping: bool,
     pointer: Pointer.State,
     keys: Keys,
     measure_text: MeasureText,
@@ -68,8 +71,10 @@ draft: ?Settings = null,
 picker: ?Picker = null,
 /// where the picker was when it was closed, it opens there again
 picker_directory: ?[]u8 = null,
-/// the path of the ROM that was picked, for `Action.load`
+/// the ROM to load, picked or dropped, for `Action.load`
 rom_path: [std.fs.max_path_bytes]u8 = undefined,
+/// a ROM that was dropped since the last frame, in `rom_path`
+dropped: ?[]const u8 = null,
 notice: [160]u8 = undefined,
 notice_len: usize = 0,
 notice_until: f64 = 0,
@@ -121,6 +126,20 @@ fn closePicker(self: *Ui) void {
     self.picker = null;
 }
 
+/// A file dropped on the window, between frames. A ROM comes back from the next `layout` as
+/// `Action.load`, anything else gets a notice saying why not.
+pub fn drop(self: *Ui, now: f64, path: []const u8) void {
+    if (!isRomName(path)) {
+        return self.notify(now, "Can't load {s}, it isn't a .gb or .gbc file", .{std.fs.path.basename(path)});
+    }
+    if (path.len > self.rom_path.len) {
+        return self.notify(now, "Can't load {s}, its path is too long", .{std.fs.path.basename(path)});
+    }
+    @memcpy(self.rom_path[0..path.len], path);
+    self.dropped = self.rom_path[0..path.len];
+    self.closePicker();
+}
+
 /// Shows a message in place of the cart's title for a few seconds
 pub fn notify(self: *Ui, now: f64, comptime format: []const u8, args: anytype) void {
     const message = std.fmt.bufPrint(&self.notice, format, args) catch blk: {
@@ -136,6 +155,11 @@ pub fn layout(self: *Ui, frame: Frame) Output {
     self.pointer.begin(frame.pointer);
     defer self.pointer.end();
     var action: ?Action = null;
+
+    if (self.dropped) |path| {
+        action = .{ .load = path };
+        self.dropped = null;
+    }
 
     // the picker acts on what happened since the last frame before anything's declared
     if (self.picker) |*picker| switch (picker.update(frame.keys, &self.rom_path)) {
@@ -174,6 +198,7 @@ pub fn layout(self: *Ui, frame: Frame) Output {
             .scale = current.scale,
             .has_cart = frame.cart_title != null,
             .powered = frame.powered,
+            .dropping = frame.dropping,
         })) action = .open_picker;
 
         if (self.rail(ctx, frame)) |rail_action| action = rail_action;

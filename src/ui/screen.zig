@@ -15,6 +15,8 @@ pub const Screen = struct {
     scale: u8,
     has_cart: bool,
     powered: bool,
+    /// a file's being dragged over the window
+    dropping: bool,
 };
 
 const padding_top = 20;
@@ -60,7 +62,17 @@ pub fn screen(ctx: Context, s: Screen) bool {
                 // shows until the PPU draws its first frame
                 .background_color = theme.lcd[0],
                 .custom = .{ .custom_data = s.picture },
-            })({});
+            })({
+                if (s.dropping) dropOverlay();
+            });
+        } else if (s.dropping) {
+            cl.UI()(.{
+                .id = .ID("Screen"),
+                .layout = .{ .sizing = .{ .w = .fixed(width), .h = .fixed(height) } },
+                .background_color = theme.lcd[0],
+            })({
+                dropOverlay();
+            });
         } else {
             // the empty slot, said on the screen in its own shades
             cl.UI()(.{
@@ -79,4 +91,23 @@ pub fn screen(ctx: Context, s: Screen) bool {
         }
     });
     return load_rom;
+}
+
+/// Over the screen while a file's dragged over the window: the game shows faintly through it,
+/// with a place to drop the file marked out
+fn dropOverlay() void {
+    var veil = theme.lcd[0];
+    veil[3] = 220;
+    cl.UI()(.{
+        .layout = .{ .sizing = .grow, .padding = .all(8) },
+        .background_color = veil,
+    })({
+        cl.UI()(.{
+            .layout = .{ .sizing = .grow, .child_alignment = .center },
+            .corner_radius = .all(6),
+            .border = .{ .color = theme.lcd[2], .width = .outside(2) },
+        })({
+            cl.text("Drop to play", theme.Text.body.config(theme.lcd[3]));
+        });
+    });
 }
