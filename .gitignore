@@ -5,3 +5,11 @@ zig-pkg/
 build/
 build-*/
 docgen_tmp/
+
+# ROMs
+roms/*
+!roms/test
+!roms/oh.gb
+!roms/oh.txt
+!roms/pocket.gb
+!roms/pocket.txt
