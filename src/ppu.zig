@@ -219,6 +219,7 @@ scanned: [0xA0]u8, // OAM as the OAM scan read it, a row of 2 objects each M-cyc
 scanned_rows: u8, // of this line's OAM scan so far
 wy_matched: bool, // WY has equalled LY at the start of a line this frame
 window_line: u8, // the window's own line counter, it only goes up on lines the window's drawn on
+window_activated: bool, // the window's been switched to this frame
 window_x: ?u8, // WX, if the window's drawn on this line
 stat_irq: bool, // the STAT interrupt line, it fires on the way up
 drawing: ?Drawing, // from the start of mode 3 until the last pixel's gone out
@@ -240,6 +241,7 @@ pub fn init(mmu: *Mmu) !Ppu {
         .scanned_rows = 0,
         .wy_matched = false,
         .window_line = 0,
+        .window_activated = false,
         .window_x = null,
         .stat_irq = false,
         .drawing = null,
@@ -276,6 +278,7 @@ pub fn tick(self: *Ppu, cpu_ticks: usize) void {
         self.mmu.oam_scan_row = null;
         self.wy_matched = false;
         self.window_line = 0;
+        self.window_activated = false;
         self.drawing = null;
         return;
     }
@@ -443,6 +446,7 @@ fn startLine(self: *Ppu) void {
         // VBlank, the next frame starts over
         self.wy_matched = false;
         self.window_line = 0;
+        self.window_activated = false;
         self.blank_frame = false;
     } else if (self.line < ScreenHeight and self.mmu.mem[IO.WY] == self.line) {
         self.wy_matched = true;
@@ -605,7 +609,8 @@ fn pipelineDot(self: *Ppu, d: *Drawing) void {
     d.wx_matched = matched;
     // A colour 0 pixel's pushed in front of the BG FIFO's, if the fetcher's starting on a row, when
     // the window's reached again after WX changed, or on a DMG when it's reached switched off
-    // before it's been started on this line.
+    // before it's been started on this line, though only once it's been switched to this frame.
+    // https://github.com/LIJI32/SameBoy/issues/278#issuecomment-1189712129
     const starting_row = d.fetcher.step == .tile and !d.fetcher.second_dot;
     if (reached and self.regs.lcdc & LCDC.WINDOW_ENABLE != 0) {
         if (!d.window) {
@@ -616,7 +621,7 @@ fn pipelineDot(self: *Ppu, d: *Drawing) void {
             extra_pixel = starting_row;
             d.window_wx = self.regs.wx;
         }
-    } else if (reached and matched and !d.window_started) {
+    } else if (reached and matched and !d.window_started and self.window_activated) {
         extra_pixel = starting_row;
     }
     if (self.spriteReached(d, .here)) |sprite| return self.startSpriteFetch(d, sprite, false);
@@ -739,6 +744,7 @@ fn startWindow(self: *Ppu, d: *Drawing) void {
     const wx = self.regs.wx;
     d.window = true;
     d.window_started = true;
+    self.window_activated = true;
     d.window_wx = wx;
     // the window carries on from its next row wherever it's drawn next, however many lines later
     d.window_row = self.window_line;
@@ -1311,4 +1317,22 @@ test "switching the window off mid-line goes back to the BG from the next tile t
 
     try testing.expectEqual(.light, ppu.framebuffer[1][31]);
     try testing.expectEqual(.white, ppu.framebuffer[1][32]); // the BG's tile 0, blank
+}
+
+test "on a DMG a switched off window's left edge puts in a colour 0 pixel, once it's been switched to this frame" {
+    var mmu = try Mmu.init(testing.allocator);
+    defer mmu.deinit();
+    var ppu = try testPpu(&mmu);
+    writeTile(&mmu, SolidTile, 0xFF, 0xFF);
+    @memset(mmu.mem[VRAM.TILE_MAP_0..][0 .. 32 * 32], SolidTile); // the BG's all black
+    mmu.mem[IO.WX] = 39; // its left edge on x 32, where a BG tile starts
+    mmu.mem[IO.WY] = 0;
+
+    drawLine(&ppu, 1);
+    try testing.expectEqual(.black, ppu.framebuffer[1][32]); // it's not been on, so nothing
+
+    ppu.window_activated = true; // as if it'd been drawn on a line above and switched off since
+    drawLine(&ppu, 2);
+    try testing.expectEqual(.white, ppu.framebuffer[2][32]);
+    try testing.expectEqual(.black, ppu.framebuffer[2][33]); // the rest of the line one pixel on
 }
