@@ -1,17 +1,16 @@
+//! Draws clay's layout with raylib, with the Game Boy's screen in it.
+
 const cl = @import("zclay");
 const rl = @import("raylib");
 const clay_raylib = @import("renderer_raylib");
 const Ppu = @import("../ppu.zig").Ppu;
 
-// pub const Renderer = @This();
-// screen_texture: ?rl.Texture2D = null,
+pub const Renderer = @This();
 
-/// Fonts used for text rendering and `measureText`, indexed by clay's `font_id`.
+/// Fonts used for text rendering and `measureText`, indexed by clay's `font_id`. They're
+/// clay_raylib's, so they're the same for every renderer.
 pub const fonts = &clay_raylib.fonts;
 pub const measureText = clay_raylib.measureText;
-
-// note: we can also try using RenderTexture2D and BeginTextureMode/EndTextureMode
-pub var screen_texture: ?rl.Texture2D = null;
 
 /// The colour used for each DMG shade (indexed by `Ppu.Shade`)
 const shade_colors = [4]rl.Color{
@@ -21,25 +20,27 @@ const shade_colors = [4]rl.Color{
     .{ .r = 0x00, .g = 0x00, .b = 0x00, .a = 0xFF }, // black
 };
 
+// note: we can also try using RenderTexture2D and BeginTextureMode/EndTextureMode
+screen_texture: ?rl.Texture2D = null,
 /// The PPU framebuffer converted to colours, in the R8G8B8A8 layout the texture was created with
-var screen_pixels: [@as(usize, Ppu.ScreenWidth) * Ppu.ScreenHeight]rl.Color = undefined;
+screen_pixels: [@as(usize, Ppu.ScreenWidth) * Ppu.ScreenHeight]rl.Color = undefined,
 
-pub fn draw(render_commands: []const cl.RenderCommand) void {
+pub fn draw(self: *Renderer, render_commands: []const cl.RenderCommand) void {
     // Hand each run of regular commands to the upstream renderer and draw our
     // `.custom` commands in between, so the draw order is kept.
     var run_start: usize = 0;
     for (render_commands, 0..) |*render_command, command_idx| {
         if (render_command.command_type != .custom) continue;
         clay_raylib.render(render_commands[run_start..command_idx]);
-        drawCustom(render_command);
+        self.drawCustom(render_command);
         run_start = command_idx + 1;
     }
     clay_raylib.render(render_commands[run_start..]);
 }
 
-fn drawCustom(render_command: *const cl.RenderCommand) void {
+fn drawCustom(self: *Renderer, render_command: *const cl.RenderCommand) void {
     const custom_data = render_command.render_data.custom.custom_data orelse return;
-    const texture: rl.Texture2D = screen_texture orelse return;
+    const texture: rl.Texture2D = self.screen_texture orelse return;
 
     const ppu: *Ppu = @ptrCast(@alignCast(custom_data));
     if (ppu.isEnabled()) {
@@ -56,10 +57,10 @@ fn drawCustom(render_command: *const cl.RenderCommand) void {
         //
         for (ppu.framebuffer, 0..) |row, y| {
             for (row, 0..) |shade, x| {
-                screen_pixels[y * Ppu.ScreenWidth + x] = shade_colors[@backingInt(shade)];
+                self.screen_pixels[y * Ppu.ScreenWidth + x] = shade_colors[@backingInt(shade)];
             }
         }
-        rl.updateTexture(texture, &screen_pixels);
+        rl.updateTexture(texture, &self.screen_pixels);
     }
 
     // stretch the whole texture over the element's bounding box
