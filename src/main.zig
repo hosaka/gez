@@ -5,18 +5,21 @@ const cl = @import("zclay");
 const build_options = @import("build_options");
 const cli = @import("./cli.zig");
 const gb = @import("./gameboy.zig");
-const ui = @import("./ui/layout.zig");
+const Ui = @import("./ui/layout.zig").Ui;
+const theme = @import("./ui/theme.zig");
 const Renderer = @import("./render/raylib.zig").Renderer;
 const audio = @import("./audio/miniaudio.zig");
 const input = @import("./input/raylib.zig");
 
 var gameboy: gb.Gameboy = undefined;
 var renderer: Renderer = .{};
+var ui: Ui = .{};
 
 test {
     // zig only runs tests in files that are referenced from a test, see gameboy.zig
     _ = gb;
     _ = cli;
+    _ = theme;
     _ = @import("./png.zig");
     _ = @import("./testrom.zig");
 }
@@ -112,9 +115,12 @@ fn runRaylib(allocator: std.mem.Allocator, sound: bool) !void {
     defer rl.closeWindow();
     rl.setTargetFPS(60);
 
-    try loadFont(@embedFile("resources/RobotoMono-Regular.ttf"), 0, 24);
+    for (std.enums.values(theme.Text)) |text| {
+        try loadFont(@embedFile("resources/RobotoMono-Regular.ttf"), @backingInt(text), text.size());
+    }
     try loadScreenTexture(gb.getScreenWidth(), gb.getScreenHeight());
 
+    var cursor: rl.MouseCursor = .default;
     while (!rl.windowShouldClose()) {
         if (rl.isKeyPressed(.d)) {
             cl.setDebugModeEnabled(!cl.isDebugModeEnabled());
@@ -150,19 +156,57 @@ fn runRaylib(allocator: std.mem.Allocator, sound: bool) !void {
         if (sound) audio.queue(gameboy.audioFrames());
         gameboy.clearAudio();
 
-        const layout = ui.createLayout(&gameboy.ppu);
+        const output = ui.layout(.{
+            .width = @floatFromInt(rl.getScreenWidth()),
+            .picture = &gameboy.ppu,
+            .screen_width = gb.getScreenWidth(),
+            .screen_height = gb.getScreenHeight(),
+            .cart_title = if (gameboy.insertedCart()) |cart| cart.title() else null,
+            .powered = gameboy.isPoweredOn(),
+            .pointer = .{
+                .x = mouse_pos.x,
+                .y = mouse_pos.y,
+                .down = rl.isMouseButtonDown(.left),
+                .pressed = rl.isMouseButtonPressed(.left),
+                .released = rl.isMouseButtonReleased(.left),
+            },
+            .cancel = rl.isKeyPressed(.escape),
+        });
+
+        if (output.action) |action| switch (action) {
+            .quit => break,
+            // TODO: a file picker
+            .load_rom => std.log.info("Load ROM isn't hooked up yet, pass the ROM on the command line", .{}),
+        };
+
+        const wanted_cursor: rl.MouseCursor = if (output.pointing) .pointing_hand else .default;
+        if (wanted_cursor != cursor) {
+            rl.setMouseCursor(wanted_cursor);
+            cursor = wanted_cursor;
+        }
+        // Esc quits, unless the UI wants it to close something first
+        rl.setExitKey(if (ui.wantsCancel()) .null else .escape);
 
         // draw
         rl.beginDrawing();
         defer rl.endDrawing();
-        renderer.draw(layout);
+        renderer.draw(output.commands);
 
         // rl.drawFPS(0, 0);
     }
 }
 
+/// The printable ASCII, and the × in the scale
+const font_codepoints = blk: {
+    var codepoints: [96]i32 = undefined;
+    for (codepoints[0..95], ' '..) |*codepoint, char| codepoint.* = char;
+    codepoints[95] = '×';
+    break :blk codepoints;
+};
+
+/// Loaded at the size it's drawn at, so text is drawn pixel for pixel
 fn loadFont(file_data: ?[]const u8, font_id: u16, font_size: i32) !void {
-    Renderer.fonts[font_id] = try rl.loadFontFromMemory(".ttf", file_data, font_size * 2, null);
+    Renderer.fonts[font_id] = try rl.loadFontFromMemory(".ttf", file_data, font_size, &font_codepoints);
     rl.setTextureFilter(Renderer.fonts[font_id].?.texture, .bilinear);
 }
 

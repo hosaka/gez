@@ -72,6 +72,15 @@ pub fn init(allocator: std.mem.Allocator, rom_data: []const u8) !Cart {
     };
 }
 
+/// The title from the header, up to the padding at its end (or the first byte that isn't
+/// printable ASCII, newer carts reuse the last few bytes for other things)
+pub fn title(self: *const Cart) []const u8 {
+    const bytes = &self.header.title;
+    var len: usize = 0;
+    while (len < bytes.len and std.ascii.isPrint(bytes[len])) len += 1;
+    return std.mem.trimEnd(u8, bytes[0..len], " ");
+}
+
 pub fn deinit(self: *Cart) void {
     self.allocator.free(self.ram);
     self.allocator.free(self.rom);

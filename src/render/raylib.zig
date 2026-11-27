@@ -26,21 +26,153 @@ screen_texture: ?rl.Texture2D = null,
 /// The PPU framebuffer converted to colours, in the R8G8B8A8 layout the texture was created with
 screen_pixels: [@as(usize, Ppu.ScreenWidth) * Ppu.ScreenHeight]rl.Color = undefined,
 
+/// Rectangles, borders and text. The upstream renderer does the rest.
 pub fn draw(self: *Renderer, render_commands: []const cl.RenderCommand) void {
-    // Hand each run of regular commands to the upstream renderer and draw our
-    // `.custom` commands in between, so the draw order is kept.
-    var run_start: usize = 0;
-    for (render_commands, 0..) |*render_command, command_idx| {
-        if (render_command.command_type != .custom) continue;
-        clay_raylib.render(render_commands[run_start..command_idx]);
-        self.drawCustom(render_command);
-        run_start = command_idx + 1;
+    for (render_commands) |*render_command| switch (render_command.command_type) {
+        .rectangle => drawRectangle(render_command),
+        .border => drawBorder(render_command),
+        .text => drawText(render_command),
+        .custom => self.drawCustom(render_command),
+        else => clay_raylib.render(render_command[0..1]),
+    };
+}
+
+/// The bounding box out to whole pixels, so that edges are sharp and the screen's pixels are
+/// all the same size
+fn snap(box: cl.BoundingBox) rl.Rectangle {
+    const x = @round(box.x);
+    const y = @round(box.y);
+    return .{ .x = x, .y = y, .width = @round(box.x + box.width) - x, .height = @round(box.y + box.height) - y };
+}
+
+/// Corner radii that fit in the rectangle
+fn fitRadii(radii: cl.CornerRadius, rect: rl.Rectangle) cl.CornerRadius {
+    const most = @min(rect.width, rect.height) / 2;
+    return .{
+        .top_left = @round(@min(radii.top_left, most)),
+        .top_right = @round(@min(radii.top_right, most)),
+        .bottom_left = @round(@min(radii.bottom_left, most)),
+        .bottom_right = @round(@min(radii.bottom_right, most)),
+    };
+}
+
+fn cornerSegments(radius: f32) usize {
+    return std.math.clamp(@as(usize, @intFromFloat(@ceil(radius / 2))), 2, max_corner_segments);
+}
+const max_corner_segments = 16;
+
+fn drawRectangle(render_command: *const cl.RenderCommand) void {
+    const config = render_command.render_data.rectangle;
+    if (config.background_color[3] == 0) return;
+    fillRectangle(snap(render_command.bounding_box), config.corner_radius, clay_raylib.raylibColorFromClayColor(config.background_color));
+}
+
+fn fillRectangle(rect: rl.Rectangle, radii: cl.CornerRadius, color: rl.Color) void {
+    const r = fitRadii(radii, rect);
+    if (r.top_left == 0 and r.top_right == 0 and r.bottom_left == 0 and r.bottom_right == 0) {
+        rl.drawRectangleRec(rect, color);
+        return;
     }
-    clay_raylib.render(render_commands[run_start..]);
+
+    // a triangle fan from the middle, round the outline counter-clockwise as it looks on the
+    // screen: down the left side, along the bottom, up the right side, back along the top
+    const corners = [4]struct { x: f32, y: f32, radius: f32, from: f32 }{
+        .{ .x = rect.x + r.top_left, .y = rect.y + r.top_left, .radius = r.top_left, .from = 270 },
+        .{ .x = rect.x + r.bottom_left, .y = rect.y + rect.height - r.bottom_left, .radius = r.bottom_left, .from = 180 },
+        .{ .x = rect.x + rect.width - r.bottom_right, .y = rect.y + rect.height - r.bottom_right, .radius = r.bottom_right, .from = 90 },
+        .{ .x = rect.x + rect.width - r.top_right, .y = rect.y + r.top_right, .radius = r.top_right, .from = 0 },
+    };
+    var points: [2 + 4 * (max_corner_segments + 1)]rl.Vector2 = undefined;
+    points[0] = .{ .x = rect.x + rect.width / 2, .y = rect.y + rect.height / 2 };
+    var count: usize = 1;
+    for (corners) |corner| {
+        const segments = if (corner.radius == 0) 0 else cornerSegments(corner.radius);
+        for (0..segments + 1) |step| {
+            const angle = std.math.degreesToRadians(corner.from - 90 * @as(f32, @floatFromInt(step)) / @as(f32, @floatFromInt(@max(segments, 1))));
+            points[count] = .{ .x = corner.x + @cos(angle) * corner.radius, .y = corner.y + @sin(angle) * corner.radius };
+            count += 1;
+        }
+    }
+    points[count] = points[1];
+    count += 1;
+    rl.drawTriangleFan(points[0..count], color);
+}
+
+fn drawBorder(render_command: *const cl.RenderCommand) void {
+    const config = render_command.render_data.border;
+    if (config.color[3] == 0) return;
+    const color = clay_raylib.raylibColorFromClayColor(config.color);
+    const rect = snap(render_command.bounding_box);
+    const r = fitRadii(config.corner_radius, rect);
+    const top: f32 = @floatFromInt(config.width.top);
+    const bottom: f32 = @floatFromInt(config.width.bottom);
+    const left: f32 = @floatFromInt(config.width.left);
+    const right: f32 = @floatFromInt(config.width.right);
+
+    // the straight sides between the corners
+    if (top > 0) rl.drawRectangleRec(.{ .x = rect.x + r.top_left, .y = rect.y, .width = rect.width - r.top_left - r.top_right, .height = top }, color);
+    if (bottom > 0) rl.drawRectangleRec(.{ .x = rect.x + r.bottom_left, .y = rect.y + rect.height - bottom, .width = rect.width - r.bottom_left - r.bottom_right, .height = bottom }, color);
+    if (left > 0) rl.drawRectangleRec(.{ .x = rect.x, .y = rect.y + r.top_left, .width = left, .height = rect.height - r.top_left - r.bottom_left }, color);
+    if (right > 0) rl.drawRectangleRec(.{ .x = rect.x + rect.width - right, .y = rect.y + r.top_right, .width = right, .height = rect.height - r.top_right - r.bottom_right }, color);
+
+    // and the corners round them, angles go clockwise on the screen from the right
+    const corners = [4]struct { x: f32, y: f32, radius: f32, width: f32, from: f32 }{
+        .{ .x = rect.x + r.top_left, .y = rect.y + r.top_left, .radius = r.top_left, .width = @max(top, left), .from = 180 },
+        .{ .x = rect.x + rect.width - r.top_right, .y = rect.y + r.top_right, .radius = r.top_right, .width = @max(top, right), .from = 270 },
+        .{ .x = rect.x + rect.width - r.bottom_right, .y = rect.y + rect.height - r.bottom_right, .radius = r.bottom_right, .width = @max(bottom, right), .from = 0 },
+        .{ .x = rect.x + r.bottom_left, .y = rect.y + rect.height - r.bottom_left, .radius = r.bottom_left, .width = @max(bottom, left), .from = 90 },
+    };
+    for (corners) |corner| {
+        if (corner.radius == 0 or corner.width == 0) continue;
+        rl.drawRing(
+            .{ .x = corner.x, .y = corner.y },
+            @max(0, corner.radius - corner.width),
+            corner.radius,
+            corner.from,
+            corner.from + 90,
+            @intCast(cornerSegments(corner.radius)),
+            color,
+        );
+    }
+}
+
+/// Like the upstream renderer's, from a whole pixel. Each font's loaded at the size it's used,
+/// so the glyphs land on the pixels they were rasterized for.
+fn drawText(render_command: *const cl.RenderCommand) void {
+    const config = render_command.render_data.text;
+    const font = fontFromId(config.font_id);
+    const text = config.string_contents.chars[0..@intCast(config.string_contents.length)];
+    const font_size: f32 = @floatFromInt(config.font_size);
+    const scale = font_size / @as(f32, @floatFromInt(font.baseSize));
+    const letter_spacing: f32 = @floatFromInt(config.letter_spacing);
+    const color = clay_raylib.raylibColorFromClayColor(config.text_color);
+    const box = snap(render_command.bounding_box);
+
+    var x = box.x;
+    var utf8 = std.unicode.Utf8View.initUnchecked(text).iterator();
+    while (utf8.nextCodepoint()) |codepoint| {
+        if (codepoint != ' ' and codepoint != '\t') {
+            rl.drawTextCodepoint(font, codepoint, .{ .x = @round(x), .y = box.y }, font_size, color);
+        }
+        const index: usize = @intCast(rl.getGlyphIndex(font, codepoint));
+        const advance: f32 = if (font.glyphs[index].advanceX != 0) @floatFromInt(font.glyphs[index].advanceX) else font.recs[index].width;
+        x += advance * scale + letter_spacing;
+    }
+}
+
+fn fontFromId(font_id: u16) rl.Font {
+    if (font_id < fonts.len) if (fonts[font_id]) |font| return font;
+    return rl.getFontDefault() catch @panic("raylib's default font is missing, load a font into `fonts`");
 }
 
 fn drawCustom(self: *Renderer, render_command: *const cl.RenderCommand) void {
-    const custom_data = render_command.render_data.custom.custom_data orelse return;
+    const custom = render_command.render_data.custom;
+    const rect = snap(render_command.bounding_box);
+    if (custom.background_color[3] > 0) {
+        rl.drawRectangleRec(rect, clay_raylib.raylibColorFromClayColor(custom.background_color));
+    }
+
+    const custom_data = custom.custom_data orelse return;
     const texture: rl.Texture2D = self.screen_texture orelse return;
 
     const ppu: *Ppu = @ptrCast(@alignCast(custom_data));
@@ -65,11 +197,10 @@ fn drawCustom(self: *Renderer, render_command: *const cl.RenderCommand) void {
     }
 
     // stretch the whole texture over the element's bounding box
-    const bounding_box = render_command.bounding_box;
     rl.drawTexturePro(
         texture,
         .{ .x = 0, .y = 0, .width = @floatFromInt(texture.width), .height = @floatFromInt(texture.height) },
-        .{ .x = bounding_box.x, .y = bounding_box.y, .width = bounding_box.width, .height = bounding_box.height },
+        rect,
         .{ .x = 0, .y = 0 },
         0,
         rl.Color.white,
