@@ -15,9 +15,6 @@ pub const Mmu = @This();
 // 65,536 bytes can be accessed by the 8 bit cpu with a 16 bit bus
 const AddressSpaceSize = 0x10000;
 
-mem: []u8,
-allocator: std.mem.Allocator,
-
 /// The cartridge slot, the cart sits on the bus at 0000-7FFF and A000-BFFF.
 /// Use `Gameboy.insertCart()/ejectCart()` rather than setting this directly.
 cart: ?*Cart,
@@ -49,18 +46,15 @@ stat_written: bool,
 /// the row of OAM the OAM scan's reading this M-cycle, null if it isn't
 oam_scan_row: ?u8,
 
-rom0: []u8,
-rom1: []u8,
-vram: []u8,
-ram: []u8,
+/// the full 64 KiB of memory available to the MMU
+mem: []u8,
+allocator: std.mem.Allocator,
+
+/// the regions of `mem` that are used as a whole
 wram0: []u8,
 wram1: []u8,
-echo: []u8,
 oam: []u8,
-unused: []u8,
-mmio: []u8,
 hram: []u8,
-ie: []u8,
 
 pub fn init(allocator: std.mem.Allocator) !Mmu {
     const block = try allocator.alloc(u8, AddressSpaceSize);
@@ -68,8 +62,6 @@ pub fn init(allocator: std.mem.Allocator) !Mmu {
     errdefer allocator.free(block);
 
     var mmu = Mmu{
-        .mem = block,
-        .allocator = allocator,
         .cart = null,
         .timer = .{},
         .apu = .{},
@@ -80,18 +72,12 @@ pub fn init(allocator: std.mem.Allocator) !Mmu {
         .stat_written = false,
         .oam_scan_row = null,
         .serial = .{},
-        .rom0 = Region.rom0.slice(block),
-        .rom1 = Region.rom1.slice(block),
-        .vram = Region.vram.slice(block),
-        .ram = Region.cart_ram.slice(block),
+        .mem = block,
+        .allocator = allocator,
         .wram0 = Region.wram0.slice(block),
         .wram1 = Region.wram1.slice(block),
-        .echo = Region.echo.slice(block),
         .oam = Region.oam.slice(block),
-        .unused = Region.unusable.slice(block),
-        .mmio = Region.io.slice(block),
         .hram = Region.hram.slice(block),
-        .ie = Region.ie.slice(block),
     };
     mmu.reset();
     return mmu;
