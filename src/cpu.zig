@@ -12,13 +12,14 @@ const Region = @import("./memory.zig").Region;
 const Instruction = @import("./instructions.zig").Instruction;
 const Instructions = @import("./instructions.zig").Instructions;
 
+/// https://gbdev.io/pandocs/CPU_Registers_and_Flags.html
 pub const Reg = enum(u8) {
-    AF,
+    AF, // accumulator & flags
     DE,
     BC,
     HL,
-    SP,
-    PC,
+    SP, // stack pointer
+    PC, // program counter
     A,
     F,
     B,

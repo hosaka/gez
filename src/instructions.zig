@@ -4,6 +4,7 @@ const assert = std.debug.assert;
 const Cpu = @import("./cpu.zig").Cpu;
 const Reg = @import("./cpu.zig").Reg;
 
+/// https://gbdev.io/pandocs/CPU_Registers_and_Flags.html
 const FlagZ: u8 = 0x80;
 const FlagN: u8 = 0x40;
 const FlagH: u8 = 0x20;
