@@ -10,8 +10,6 @@ const IRQ = @import("./memory.zig").IRQ;
 const OamAccess = @import("./memory.zig").OamAccess;
 const Region = @import("./memory.zig").Region;
 const Instruction = @import("./instructions.zig").Instruction;
-const InstructionNames = @import("./instructions.zig").InstructionNames;
-const CBInstructionNames = @import("./instructions.zig").CBInstructionNames;
 const Instructions = @import("./instructions.zig").Instructions;
 
 pub const Reg = enum(u8) {
@@ -121,10 +119,6 @@ test "Register endianness" {
     try testing.expectEqual(@as(u16, 0xFF11), reg.full);
     try testing.expectEqual(@as(u8, 0xFF), reg.half.hi);
     try testing.expectEqual(@as(u8, 0x11), reg.half.lo);
-}
-
-test "Register flags" {
-    // const reg = Register.init(0x00);
 }
 
 test "Registers read/write" {
@@ -303,12 +297,6 @@ fn step(self: *Cpu) void {
         self.serviceInterrupt();
         return;
     }
-    // if (opcode == 0xCB) {
-    //     const cb_opcode: u8 = self.mmu.read(self.reg.pc + 1);
-    //     std.debug.print("PC 0x{X:0>4} 0x{X:0>2} {s}\n", .{ self.reg.pc, opcode, CBInstructionNames[cb_opcode] });
-    // } else {
-    //     std.debug.print("PC 0x{X:0>4} 0x{X:0>2} {s}\n", .{ self.reg.pc, opcode, InstructionNames[opcode] });
-    // }
     if (self.halt_bug) {
         self.halt_bug = false;
     } else {

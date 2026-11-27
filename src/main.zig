@@ -4,10 +4,11 @@ const cl = @import("zclay");
 
 const gb = @import("./gameboy.zig");
 const ui = @import("./ui/layout.zig");
-const render = @import("./render/raylib.zig");
+const Renderer = @import("./render/raylib.zig").Renderer;
 const audio = @import("./audio/miniaudio.zig");
 
 var gameboy: gb.Gameboy = undefined;
+var renderer: Renderer = .{};
 
 test {
     // zig only runs tests in files that are referenced from a test, see gameboy.zig
@@ -75,7 +76,7 @@ pub fn main(init: std.process.Init) anyerror!void {
     defer allocator.free(memory);
     const arena: cl.Arena = .init(memory);
     _ = cl.initialize(arena, .{ .w = windowWidth, .h = windowHeight }, .{});
-    cl.setMeasureTextFunction(void, {}, render.measureText);
+    cl.setMeasureTextFunction(void, {}, Renderer.measureText);
 
     // init raylib
     rl.setConfigFlags(.{ .msaa_4x_hint = true, .window_resizable = true });
@@ -123,20 +124,19 @@ pub fn main(init: std.process.Init) anyerror!void {
         // draw
         rl.beginDrawing();
         defer rl.endDrawing();
-        render.draw(layout);
+        renderer.draw(layout);
 
         // rl.drawFPS(0, 0);
     }
 }
 
 fn loadFont(file_data: ?[]const u8, font_id: u16, font_size: i32) !void {
-    render.fonts[font_id] = try rl.loadFontFromMemory(".ttf", file_data, font_size * 2, null);
-    rl.setTextureFilter(render.fonts[font_id].?.texture, .bilinear);
+    Renderer.fonts[font_id] = try rl.loadFontFromMemory(".ttf", file_data, font_size * 2, null);
+    rl.setTextureFilter(Renderer.fonts[font_id].?.texture, .bilinear);
 }
 
 fn loadScreenTexture(width: comptime_int, height: comptime_int) !void {
     const image: rl.Image = rl.genImageColor(width, height, rl.Color.blank);
-    // rl.imageFormat(&image, .uncompressed_gray_alpha);
-    render.screen_texture = try rl.loadTextureFromImage(image);
+    renderer.screen_texture = try rl.loadTextureFromImage(image);
     rl.unloadImage(image);
 }

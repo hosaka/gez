@@ -4,8 +4,6 @@ const assert = std.debug.assert;
 const Cpu = @import("./cpu.zig").Cpu;
 const Reg = @import("./cpu.zig").Reg;
 
-// need to use @enumToInt to get these to work with bitwise ops
-// pub const Flag = enum(u8) { FlagZ = 0x80, FlagN = 0x40, FlagH = 0x20, FlagC = 0x10 };
 const FlagZ: u8 = 0x80;
 const FlagN: u8 = 0x40;
 const FlagH: u8 = 0x20;
@@ -1381,14 +1379,6 @@ fn illegal(cpu: *Cpu) void {
     const opcode = cpu.mmu.read(cpu.reg.pc -% 1);
     std.debug.print(
         \\ Illegal opcode: [{x}]
-    , .{opcode});
-    cpu.dump();
-}
-
-fn notyet(cpu: *Cpu) void {
-    const opcode = cpu.mmu.read(cpu.reg.pc -% 1);
-    std.debug.print(
-        \\ Unimplemented opcode: [{x}]
     , .{opcode});
     cpu.dump();
 }

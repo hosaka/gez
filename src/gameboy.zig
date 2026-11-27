@@ -3,7 +3,6 @@ const std = @import("std");
 pub const Cart = @import("./cart.zig").Cart;
 pub const AudioFrame = @import("./apu.zig").Frame;
 const Cpu = @import("./cpu.zig").Cpu;
-const IO = @import("./memory.zig").IO;
 const Mmu = @import("./memory.zig").Mmu;
 const Ppu = @import("./ppu.zig").Ppu;
 

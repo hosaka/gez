@@ -3,18 +3,9 @@ const std = @import("std");
 const Mmu = @import("./memory.zig").Mmu;
 const IO = @import("./memory.zig").IO;
 const IRQ = @import("./memory.zig").IRQ;
-const Region = @import("./memory.zig").Region;
 
 const TicksPerOAM = 80;
 const TicksPerScanline = 456;
-
-const TicksPerDrawMin = 172;
-const TicksPerDrawMax = 289;
-const TicksPerHblankMin = 87;
-const TicksPerHblankMax = 204;
-const TicksPerVblank = 4560;
-
-const ScreenScanlines = ScreenHeight + 10;
 
 /// LCD Control Register
 const LCDC = struct {

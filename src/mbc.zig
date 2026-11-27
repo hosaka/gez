@@ -27,7 +27,6 @@ pub const Mbc = union(enum) {
     }
 
     pub fn read(self: *Mbc, addr: u16) u8 {
-        // std.debug.print("MBC.read() dispatched to: {s}\n", .{@tagName(self.*)});
         return switch (self.*) {
             inline else => |*m| return m.read(addr),
         };
