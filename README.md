@@ -6,10 +6,20 @@ Gameboy Emulator in Zig!
 
 ## Dependencies
 
+On Linux gez opens a Wayland window by default. `-Dlinux-display=x11` builds it for X11 instead,
+and `-Dlinux-display=both` builds in both, with the window opening on Wayland when the session has
+it and on X11 otherwise. Each needs only its own libraries, as well as OpenGL.
+
 On Void Linux:
 ```bash
-xbps-install -Su libXrandr-devel libXinerama-devel libXi-devel libXcursor-devel
+# Wayland, the default
+xbps-install -Su libglvnd-devel wayland-devel libxkbcommon-devel
+
+# X11, with -Dlinux-display=x11
+xbps-install -Su libglvnd-devel libX11-devel libXrandr-devel libXinerama-devel libXi-devel libXcursor-devel
 ```
+
+When building with `-Dlinux-display=both` install all of the above.
 
 ## Tests
 

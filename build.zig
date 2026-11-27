@@ -36,11 +36,20 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
+    // On Linux the window is a Wayland one by default, an X11 one, or both built in with GLFW
+    // picking one when it opens. Only what's built in needs its libraries.
+    const linux_display = b.option(
+        LinuxDisplay,
+        "linux-display",
+        "The window system on Linux: wayland (default), x11, or both (Wayland where the session has it)",
+    ) orelse .wayland;
+
     // Zig Raylib, without its audio module: that's another copy of miniaudio, which zaudio brings
     const raylib_dep = b.dependency("raylib-zig", .{
         .target = target,
         .optimize = optimize,
         .raudio = false,
+        .linux_display_backend = linux_display.raylibBackend(),
     });
     exe_mod.addImport("raylib", raylib_dep.module("raylib"));
     exe_mod.linkLibrary(raylib_dep.artifact("raylib")); // raylib C library
@@ -203,6 +212,21 @@ pub fn build(b: *std.Build) void {
     // Lastly, the Zig build system is relatively simple and self-contained,
     // and reading its source code will allow you to master it.
 }
+
+/// The window systems gez can be built for on Linux, with `-Dlinux-display`
+const LinuxDisplay = enum {
+    wayland,
+    x11,
+    both,
+
+    fn raylibBackend(self: LinuxDisplay) @import("raylib-zig").LinuxDisplayBackend {
+        return switch (self) {
+            .wayland => .Wayland,
+            .x11 => .X11,
+            .both => .Both,
+        };
+    }
+};
 
 /// A zig file with a test for every .gb in roms/test.
 fn romTestsSource(b: *std.Build) []const u8 {
