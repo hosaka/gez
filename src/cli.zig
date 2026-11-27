@@ -1,5 +1,6 @@
 //! The command line: `gez [OPTIONS] COMMAND [COMMAND OPTIONS]`, and `gez ROM` is short for
-//! `gez load ROM`. https://github.com/Hejsil/zig-clap
+//! `gez load ROM`. With no command it's `gez load`, the window with nothing in the cartridge slot.
+//! https://github.com/Hejsil/zig-clap
 
 const std = @import("std");
 const clap = @import("clap");
@@ -17,7 +18,7 @@ pub const Args = struct {
 };
 
 pub const Action = union(enum) {
-    /// run a ROM
+    /// open the window, with a ROM if there is one
     load: Load,
     /// print gez's version
     version,
@@ -26,7 +27,8 @@ pub const Action = union(enum) {
 };
 
 pub const Load = struct {
-    rom: []const u8,
+    /// without one the cartridge slot's empty and the console's switched off
+    rom: ?[]const u8 = null,
     skip_bootrom: bool = false,
 };
 
@@ -97,7 +99,7 @@ pub fn parse(gpa: std.mem.Allocator, args: []const []const u8, err: *std.Io.Writ
     if (res.args.version != 0) return .{ .action = .version };
     const renderer = try parseRenderer(res.args.renderer, err);
     const fixed = try parseFixes(res.args.fix, err);
-    const first = res.positionals[0] orelse return invalid(err, "it needs a command or a ROM", .{});
+    const first = res.positionals[0] orelse return .{ .renderer = renderer, .fixed = fixed, .action = .{ .load = .{} } };
     const command = std.meta.stringToEnum(Command, first) orelse
         return .{ .renderer = renderer, .fixed = fixed, .action = try parseLoad(gpa, &iter, first, err) };
     return .{ .renderer = renderer, .fixed = fixed, .action = switch (command) {
@@ -136,7 +138,7 @@ fn parseLoad(gpa: std.mem.Allocator, iter: *clap.args.SliceIterator, rom: ?[]con
     const roms = res.positionals[0];
     if ((rom != null and roms.len > 0) or roms.len > 1) return invalid(err, "one ROM at a time", .{});
     return .{ .load = .{
-        .rom = rom orelse if (roms.len == 1) roms[0] else return invalid(err, "loading needs a ROM", .{}),
+        .rom = rom orelse if (roms.len == 1) roms[0] else null,
         .skip_bootrom = res.args.@"skip-bootrom" != 0,
     } };
 }
@@ -171,11 +173,13 @@ pub fn printHelp(out: *std.Io.Writer, command: ?Command) !void {
     // the positionals are in the usage, clap only gets the options
     switch (command orelse {
         try out.writeAll(
-            \\Usage: gez [OPTIONS] COMMAND [COMMAND OPTIONS]
+            \\Usage: gez [OPTIONS] [COMMAND [COMMAND OPTIONS]]
             \\       gez [OPTIONS] ROM [LOAD OPTIONS]     the same as gez load ROM
             \\
+            \\With no command it's gez load, the window with nothing in the cartridge slot.
+            \\
             \\Commands:
-            \\    load       Run a ROM
+            \\    load       Open the window, and run a ROM
             \\    version    Print version
             \\
             \\Options:
@@ -187,7 +191,7 @@ pub fn printHelp(out: *std.Io.Writer, command: ?Command) !void {
         return;
     }) {
         .load => {
-            try out.writeAll("Usage: gez [OPTIONS] load [LOAD OPTIONS] ROM\n\nRuns a ROM.\n\nLoad options:\n");
+            try out.writeAll("Usage: gez [OPTIONS] load [LOAD OPTIONS] [ROM]\n\nOpens the window and runs the ROM. Without one, the cartridge slot's empty.\n\nLoad options:\n");
             try clap.help(out, clap.Help, load_params[0 .. load_params.len - 1], options);
         },
         .version => {
@@ -215,11 +219,11 @@ fn expectInvalid(args: []const []const u8, message: []const u8) !void {
 
 test "gez ROM is short for gez load ROM, and the load options can go after it" {
     const short = try testParse(&.{"tetris.gb"});
-    try testing.expectEqualStrings("tetris.gb", short.action.load.rom);
+    try testing.expectEqualStrings("tetris.gb", short.action.load.rom.?);
     try testing.expect(!short.action.load.skip_bootrom);
 
     const long = try testParse(&.{ "load", "--skip-bootrom", "tetris.gb" });
-    try testing.expectEqualStrings("tetris.gb", long.action.load.rom);
+    try testing.expectEqualStrings("tetris.gb", long.action.load.rom.?);
     try testing.expect(long.action.load.skip_bootrom);
 
     try testing.expect((try testParse(&.{ "tetris.gb", "--skip-bootrom" })).action.load.skip_bootrom);
@@ -246,9 +250,14 @@ test "--fix names the bugs to leave out" {
     try expectInvalid(&.{ "--fix=stat", "tetris.gb" }, "gez: --fix: no bug called 'stat', available: halt and oam\nSee gez --help\n");
 }
 
+test "with no ROM it's the window with an empty cartridge slot, the options still count" {
+    try testing.expectEqual(null, (try testParse(&.{})).action.load.rom);
+    const load = try testParse(&.{ "--fix=halt", "load", "--skip-bootrom" });
+    try testing.expectEqual(null, load.action.load.rom);
+    try testing.expect(load.action.load.skip_bootrom and load.fixed.contains(.halt));
+}
+
 test "mistakes say what's wrong" {
-    try expectInvalid(&.{}, "gez: it needs a command or a ROM\nSee gez --help\n");
-    try expectInvalid(&.{"load"}, "gez: loading needs a ROM\nSee gez --help\n");
     try expectInvalid(&.{ "a.gb", "b.gb" }, "gez: one ROM at a time\nSee gez --help\n");
     try expectInvalid(&.{ "--skip", "a.gb" }, "gez: Invalid argument '--skip'\nSee gez --help\n");
     try expectInvalid(&.{ "version", "a.gb" }, "gez: Invalid argument 'a.gb'\nSee gez --help\n");

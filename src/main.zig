@@ -49,30 +49,35 @@ pub fn main(init: std.process.Init) anyerror!u8 {
     return 0;
 }
 
-/// Runs a ROM in a window
+/// Opens the window, with the ROM's cart in the slot and the console switched on. Without a ROM
+/// the slot's empty and the console's switched off.
 fn load(allocator: std.mem.Allocator, io: std.Io, args: cli.Args, options: cli.Load) !u8 {
-    const path = options.rom;
-    const rom_buffer = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .unlimited) catch |err| {
-        switch (err) {
-            error.FileNotFound => std.log.err("file not found: {s}", .{path}),
-            else => std.log.err("failed to read {s}: {t}", .{ path, err }),
-        }
-        return 1;
-    };
-    defer allocator.free(rom_buffer);
-    std.log.debug("loaded {} bytes from the ROM", .{rom_buffer.len});
+    var cart: ?gb.Cart = null;
+    defer if (cart) |*c| c.deinit();
+    if (options.rom) |path| {
+        const rom_buffer = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .unlimited) catch |err| {
+            switch (err) {
+                error.FileNotFound => std.log.err("file not found: {s}", .{path}),
+                else => std.log.err("failed to read {s}: {t}", .{ path, err }),
+            }
+            return 1;
+        };
+        defer allocator.free(rom_buffer);
+        std.log.debug("loaded {} bytes from the ROM", .{rom_buffer.len});
 
-    // the cart keeps its own copy of the ROM
-    var cart = gb.Cart.init(allocator, rom_buffer) catch |err| {
-        std.log.err("can't load {s}: {t}", .{ path, err });
-        return 1;
-    };
-    defer cart.deinit();
+        // the cart keeps its own copy of the ROM
+        cart = gb.Cart.init(allocator, rom_buffer) catch |err| {
+            std.log.err("can't load {s}: {t}", .{ path, err });
+            return 1;
+        };
+    }
 
     try gameboy.init(allocator);
     defer gameboy.deinit();
-    try gameboy.insertCart(&cart);
-    try gameboy.powerOn(.{ .skip_bootrom = options.skip_bootrom, .fixed = args.fixed });
+    if (cart) |*c| {
+        try gameboy.insertCart(c);
+        try gameboy.powerOn(.{ .skip_bootrom = options.skip_bootrom, .fixed = args.fixed });
+    }
 
     // it carries on without sound if there's no device to play it on
     const sound = if (audio.init(allocator)) true else |err| no_sound: {
