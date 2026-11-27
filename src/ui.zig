@@ -13,8 +13,6 @@ const button = @import("ui/button.zig").button;
 const isRomName = @import("ui/listing.zig").isRomName;
 const screen = @import("ui/screen.zig").screen;
 const Settings = @import("ui/settings.zig").Settings;
-const popover = @import("ui/settings.zig").popover;
-const popoverId = @import("ui/settings.zig").popoverId;
 
 pub const Ui = @This();
 
@@ -169,7 +167,7 @@ pub fn layout(self: *Ui, frame: Frame) Output {
     // the popover closes like Cancel with Esc or a click anywhere else
     if (self.draft != null) {
         const outside = frame.pointer.pressed and
-            !cl.pointerOver(popoverId()) and !cl.pointerOver(settingsButtonId());
+            !cl.pointerOver(Settings.popoverId()) and !cl.pointerOver(settingsButtonId());
         if (frame.keys.escape or outside) self.draft = null;
     }
 
@@ -239,7 +237,7 @@ fn rail(self: *Ui, ctx: Context, frame: Frame) ?Action {
             if (button(ctx, settingsButtonId(), "Settings", .{ .looks = ctx.theme.ghost, .selected = self.draft != null })) {
                 self.draft = if (self.draft == null) self.settings else null;
             }
-            if (self.draft) |*draft| switch (popover(ctx, draft)) {
+            if (self.draft) |*draft| switch (draft.popover(ctx)) {
                 .none => {},
                 .cancel => self.draft = null,
                 .save => {

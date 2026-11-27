@@ -1,0 +1,49 @@
+//! A drop-down hanging below the rail button that opens it, right edges lined up, with Cancel and
+//! Save at its foot. What it edits is a draft, that Save keeps and Cancel throws away.
+
+const cl = @import("zclay");
+
+const Context = @import("context.zig").Context;
+const button = @import("button.zig").button;
+const Text = @import("theme.zig").Text;
+
+pub const Choice = enum { none, cancel, save };
+
+/// above the rail it hangs from
+pub const z_index = 100;
+const width = 280;
+
+/// Declares the drop-down with its title, what's in it goes in the block after:
+/// `dropdown.open(ctx, id, "Title")({ ... })`
+pub inline fn open(ctx: Context, id: cl.ElementId, title: []const u8) fn (void) void {
+    const close = cl.UI()(.{
+        .id = id,
+        .layout = .{
+            .direction = .top_to_bottom,
+            .sizing = .{ .w = .fixed(width) },
+            .padding = .all(16),
+            .child_gap = 18,
+        },
+        .background_color = ctx.theme.background,
+        .corner_radius = .all(12),
+        .border = .{ .color = ctx.theme.edge, .width = .outside(1) },
+        .floating = .{
+            .attach_to = .to_parent,
+            .attach_points = .{ .element = .right_top, .parent = .right_bottom },
+            .offset = .{ .x = 0, .y = 10 },
+            .z_index = z_index,
+        },
+    });
+    cl.text(title, Text.title.config(ctx.theme.text));
+    return close;
+}
+
+/// Cancel and Save, at the drop-down's foot
+pub fn footer(ctx: Context, cancel_id: cl.ElementId, save_id: cl.ElementId) Choice {
+    var choice: Choice = .none;
+    cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 8, .child_alignment = .{ .x = .right } } })({
+        if (button(ctx, cancel_id, "Cancel", .{ .looks = ctx.theme.secondary })) choice = .cancel;
+        if (button(ctx, save_id, "Save", .{ .looks = ctx.theme.primary })) choice = .save;
+    });
+    return choice;
+}

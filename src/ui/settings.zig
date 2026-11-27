@@ -1,11 +1,11 @@
-//! The settings, and the popover that edits them. The popover works on a draft that Save keeps
-//! and Cancel throws away, so a new scale, volume or theme shows (or plays) while it's picked.
+//! The settings, and the drop-down that edits them. A new scale, volume or theme shows (or
+//! plays) while it's picked, before it's saved.
 
 const std = @import("std");
 const cl = @import("zclay");
 
 const Context = @import("context.zig").Context;
-const button = @import("button.zig").button;
+const dropdown = @import("dropdown.zig");
 const segmented = @import("segmented.zig").segmented;
 const slider = @import("slider.zig").slider;
 const Scheme = @import("theme.zig").Scheme;
@@ -21,13 +21,37 @@ pub const Settings = struct {
     pub const min_scale = 1;
     pub const max_scale = 6;
     pub const max_volume = 100;
+
+    pub fn popoverId() cl.ElementId {
+        return .ID("SettingsPopover");
+    }
+
+    /// The drop-down, editing these settings as its draft
+    pub fn popover(self: *Settings, ctx: Context) dropdown.Choice {
+        const theme = ctx.theme;
+        var choice: dropdown.Choice = .none;
+        dropdown.open(ctx, popoverId(), "Settings")({
+            group()({
+                labelRow(ctx, "Scaling", scale_labels[self.scale - min_scale]);
+                slider(ctx, .ID("ScalingSlider"), &self.scale, min_scale, max_scale, .{ .z_index = dropdown.z_index + 1, .ticks = true });
+            });
+
+            group()({
+                labelRow(ctx, "Volume", volume_labels[self.volume]);
+                slider(ctx, .ID("VolumeSlider"), &self.volume, 0, max_volume, .{ .z_index = dropdown.z_index + 1 });
+            });
+
+            cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_alignment = .{ .y = .center } } })({
+                cl.text("Theme", Text.body.config(theme.text));
+                cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow } } })({});
+                segmented(ctx, .ID("SchemePicker"), Scheme, &self.scheme);
+            });
+
+            choice = dropdown.footer(ctx, .ID("SettingsCancel"), .ID("SettingsSave"));
+        });
+        return choice;
+    }
 };
-
-pub const Choice = enum { none, cancel, save };
-
-const width = 280;
-/// above the rail it hangs from
-const z_index = 100;
 
 const scale_labels = [_][]const u8{ "1×", "2×", "3×", "4×", "5×", "6×" };
 
@@ -38,58 +62,6 @@ const volume_labels = blk: {
     for (&labels, 0..) |*label, percent| label.* = std.fmt.comptimePrint("{d}%", .{percent});
     break :blk labels;
 };
-
-pub fn popoverId() cl.ElementId {
-    return .ID("SettingsPopover");
-}
-
-/// The popover, hanging below the element it's declared in with their right edges lined up
-pub fn popover(ctx: Context, draft: *Settings) Choice {
-    const theme = ctx.theme;
-    var choice: Choice = .none;
-    cl.UI()(.{
-        .id = popoverId(),
-        .layout = .{
-            .direction = .top_to_bottom,
-            .sizing = .{ .w = .fixed(width) },
-            .padding = .all(16),
-            .child_gap = 18,
-        },
-        .background_color = theme.background,
-        .corner_radius = .all(12),
-        .border = .{ .color = theme.edge, .width = .outside(1) },
-        .floating = .{
-            .attach_to = .to_parent,
-            .attach_points = .{ .element = .right_top, .parent = .right_bottom },
-            .offset = .{ .x = 0, .y = 10 },
-            .z_index = z_index,
-        },
-    })({
-        cl.text("Settings", Text.title.config(theme.text));
-
-        group()({
-            labelRow(ctx, "Scaling", scale_labels[draft.scale - Settings.min_scale]);
-            slider(ctx, .ID("ScalingSlider"), &draft.scale, Settings.min_scale, Settings.max_scale, .{ .z_index = z_index + 1, .ticks = true });
-        });
-
-        group()({
-            labelRow(ctx, "Volume", volume_labels[draft.volume]);
-            slider(ctx, .ID("VolumeSlider"), &draft.volume, 0, Settings.max_volume, .{ .z_index = z_index + 1 });
-        });
-
-        cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_alignment = .{ .y = .center } } })({
-            cl.text("Theme", Text.body.config(theme.text));
-            cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow } } })({});
-            segmented(ctx, .ID("SchemePicker"), Scheme, &draft.scheme);
-        });
-
-        cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 8, .child_alignment = .{ .x = .right } } })({
-            if (button(ctx, .ID("SettingsCancel"), "Cancel", .{ .looks = theme.secondary })) choice = .cancel;
-            if (button(ctx, .ID("SettingsSave"), "Save", .{ .looks = theme.primary })) choice = .save;
-        });
-    });
-    return choice;
-}
 
 /// A setting's label and its control, closer together than the settings are to each other
 inline fn group() fn (void) void {
