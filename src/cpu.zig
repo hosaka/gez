@@ -410,9 +410,7 @@ fn serviceInterrupt(self: *Cpu) void {
         self.reg.pc -%= 1;
     }
 
-    self.cycle();
-    self.oamBug(self.reg.sp, .write);
-    self.reg.sp -%= 1;
+    self.reg.sp = self.idu(self.reg.sp, .dec);
     self.write8(self.reg.sp, @intCast(self.reg.pc >> 8));
     // Which interrupt it is is only worked out now, so if that push went to IE it can be a
     // different one, or none at all and it's off to 0x0000 instead, leaving IF alone
@@ -443,15 +441,22 @@ pub fn write8(self: *Cpu, address: u16, value: u8) void {
     self.mmu.write(address, value);
 }
 
-/// A read while the 16-bit inc/dec unit works on the same address, as `ld a, [hl+]` does
+/// A read while the IDU moves the same address on, as `ld a, [hl+]` and POP do
 pub fn readIncrementing(self: *Cpu, address: u16) u8 {
     self.cycle();
     self.oamBug(address, .read_incrementing);
     return self.mmu.read(address);
 }
 
-/// The 16-bit inc/dec unit puts what it's working on out on the address bus, so it sets off the
-/// OAM bug like a write would.
+/// The IDU, the 16-bit increment/decrement unit, working on `address` in an M-cycle of its own.
+/// What it's working on goes out on the address bus, so it sets off the OAM bug like a write would.
+pub fn idu(self: *Cpu, address: u16, comptime direction: enum { inc, dec }) u16 {
+    self.cycle();
+    self.oamBug(address, .write);
+    return if (direction == .inc) address +% 1 else address -% 1;
+}
+
+/// On a DMG the CPU getting at FE00-FEFF during the OAM scan garbles OAM, see `Mmu.corruptOam`
 /// https://gbdev.io/pandocs/OAM_Corruption_Bug.html#accurate-description
 pub fn oamBug(self: *Cpu, address: u16, access: OamAccess) void {
     if (self.fixed.contains(.oam)) return;
@@ -461,8 +466,17 @@ pub fn oamBug(self: *Cpu, address: u16, access: OamAccess) void {
     }
 }
 
-pub fn read16(self: *Cpu, address: u16) u16 {
-    return @as(u16, self.read8(address)) | @as(u16, self.read8(address +% 1)) << 8;
+/// The byte at PC, as the IDU moves PC on
+pub fn fetch8(self: *Cpu) u8 {
+    const value = self.read8(self.reg.pc);
+    self.reg.pc +%= 1;
+    return value;
+}
+
+/// The 2 bytes at PC, low first
+pub fn fetch16(self: *Cpu) u16 {
+    const low = self.fetch8();
+    return @as(u16, self.fetch8()) << 8 | low;
 }
 
 pub fn write16(self: *Cpu, address: u16, value: u16) void {
@@ -470,11 +484,9 @@ pub fn write16(self: *Cpu, address: u16, value: u16) void {
     self.write8(address +% 1, @intCast(value >> 8));
 }
 
-/// 3 M-cycles: SP goes down, then it goes down again as each byte's written
+/// 3 M-cycles: the IDU takes SP down, then it goes down again as each byte's written
 pub fn push16(self: *Cpu, value: u16) void {
-    self.cycle();
-    self.oamBug(self.reg.sp, .write);
-    self.reg.sp -%= 1;
+    self.reg.sp = self.idu(self.reg.sp, .dec);
     self.write8(self.reg.sp, @intCast(value >> 8));
     self.reg.sp -%= 1;
     self.write8(self.reg.sp, @truncate(value));

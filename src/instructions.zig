@@ -38,8 +38,7 @@ fn nop(cpu: *Cpu) void {
 fn ld16(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
-            cpu.reg.write(reg, cpu.read16(cpu.reg.pc));
-            cpu.reg.pc +%= 2;
+            cpu.reg.write(reg, cpu.fetch16());
             assert(cpu.ticks == 12);
         }
     }.exec;
@@ -59,11 +58,7 @@ fn ldXa(comptime reg: Reg) Instruction {
 fn inc16(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
-            const old = cpu.reg.read(reg);
-            const new = old +% 1;
-            cpu.reg.write(reg, new);
-            cpu.cycle();
-            cpu.oamBug(old, .write);
+            cpu.reg.write(reg, cpu.idu(cpu.reg.read(reg), .inc));
             assert(cpu.ticks == 8);
         }
     }.exec;
@@ -97,8 +92,7 @@ fn dec8(comptime reg: Reg) Instruction {
 fn ld8(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
-            cpu.reg.write(reg, cpu.read8(cpu.reg.pc));
-            cpu.reg.pc +%= 1;
+            cpu.reg.write(reg, cpu.fetch8());
             assert(cpu.ticks == 8);
         }
     }.exec;
@@ -128,8 +122,7 @@ const rra = rotateA(.rr);
 
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#LD__n16_,SP
 fn lda16sp(cpu: *Cpu) void {
-    const address = cpu.read16(cpu.reg.pc);
-    cpu.reg.pc +%= 2;
+    const address = cpu.fetch16();
     cpu.write16(address, cpu.reg.sp);
     assert(cpu.ticks == 20);
 }
@@ -163,11 +156,7 @@ fn ldaX(comptime reg: Reg) Instruction {
 fn dec16(comptime reg: Reg) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
-            const old = cpu.reg.read(reg);
-            const new = old -% 1;
-            cpu.reg.write(reg, new);
-            cpu.cycle();
-            cpu.oamBug(old, .write);
+            cpu.reg.write(reg, cpu.idu(cpu.reg.read(reg), .dec));
             assert(cpu.ticks == 8);
         }
     }.exec;
@@ -208,8 +197,7 @@ fn ccf(cpu: *Cpu) void {
 
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#JR_n16
 fn jr(cpu: *Cpu) void {
-    const offset = cpu.read8(cpu.reg.pc);
-    cpu.reg.pc +%= 1;
+    const offset = cpu.fetch8();
     cpu.cycle();
     cpu.reg.pc = applyOffset(cpu.reg.pc, offset);
     assert(cpu.ticks == 12);
@@ -232,8 +220,7 @@ fn conditionMet(cpu: *Cpu, comptime condition: Condition) bool {
 fn jrIf(comptime condition: Condition) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
-            const offset = cpu.read8(cpu.reg.pc);
-            cpu.reg.pc +%= 1;
+            const offset = cpu.fetch8();
             if (conditionMet(cpu, condition)) {
                 cpu.cycle();
                 cpu.reg.pc = applyOffset(cpu.reg.pc, offset);
@@ -282,8 +269,7 @@ const dechl = dec8(.HL);
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#LD__HL_,n8
 fn ldhl8(cpu: *Cpu) void {
     const hl = cpu.reg.read(.HL);
-    const val = cpu.read8(cpu.reg.pc);
-    cpu.reg.pc +%= 1;
+    const val = cpu.fetch8();
     cpu.write8(hl, val);
     assert(cpu.ticks == 12);
 }
@@ -353,11 +339,7 @@ fn withA(comptime operation: Operation, comptime operand: Operand) Instruction {
             const value = switch (operand) {
                 .reg => |reg| cpu.reg.read(reg),
                 .hl => cpu.read8(cpu.reg.read(.HL)),
-                .next => next: {
-                    const byte = cpu.read8(cpu.reg.pc);
-                    cpu.reg.pc +%= 1;
-                    break :next byte;
-                },
+                .next => cpu.fetch8(),
             };
             const a = cpu.reg.read(.A);
             const carry = flags(cpu).c;
@@ -478,8 +460,7 @@ const retnc = retIf(.nc);
 fn jpIf(comptime condition: Condition) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
-            const address = cpu.read16(cpu.reg.pc);
-            cpu.reg.pc +%= 2;
+            const address = cpu.fetch16();
             if (conditionMet(cpu, condition)) {
                 cpu.cycle();
                 cpu.reg.pc = address;
@@ -498,7 +479,7 @@ const jpnc = jpIf(.nc);
 
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#JP_n16
 fn jpa16(cpu: *Cpu) void {
-    const address = cpu.read16(cpu.reg.pc);
+    const address = cpu.fetch16();
     cpu.cycle();
     cpu.reg.pc = address;
     assert(cpu.ticks == 16);
@@ -508,8 +489,7 @@ fn jpa16(cpu: *Cpu) void {
 fn callIf(comptime condition: Condition) Instruction {
     return struct {
         fn exec(cpu: *Cpu) void {
-            const address = cpu.read16(cpu.reg.pc);
-            cpu.reg.pc +%= 2;
+            const address = cpu.fetch16();
             if (conditionMet(cpu, condition)) {
                 cpu.push16(cpu.reg.pc);
                 cpu.reg.pc = address;
@@ -528,8 +508,7 @@ const callnc = callIf(.nc);
 
 // https://rgbds.gbdev.io/docs/v0.9.1/gbz80.7#CALL_n16
 fn call(cpu: *Cpu) void {
-    const address = cpu.read16(cpu.reg.pc);
-    cpu.reg.pc +%= 2;
+    const address = cpu.fetch16();
     cpu.push16(cpu.reg.pc);
     cpu.reg.pc = address;
     assert(cpu.ticks == 24);
@@ -593,8 +572,7 @@ fn ret(cpu: *Cpu) void {
 
 // https://rgbds.gbdev.io/docs/v0.9.2/gbz80.7#LDH__n16_,A
 fn ldh8a(cpu: *Cpu) void {
-    const offset = cpu.read8(cpu.reg.pc);
-    cpu.reg.pc +%= 1;
+    const offset = cpu.fetch8();
     cpu.write8(0xFF00 + @as(u16, offset), cpu.reg.read(.A));
     assert(cpu.ticks == 12);
 }
@@ -607,16 +585,14 @@ fn ldhca(cpu: *Cpu) void {
 
 // https://rgbds.gbdev.io/docs/v0.9.2/gbz80.7#LD__n16_,A
 fn ld16a(cpu: *Cpu) void {
-    const address = cpu.read16(cpu.reg.pc);
-    cpu.reg.pc +%= 2;
+    const address = cpu.fetch16();
     cpu.write8(address, cpu.reg.read(.A));
     assert(cpu.ticks == 16);
 }
 
 // https://rgbds.gbdev.io/docs/v0.9.2/gbz80.7#LDH_A,_n16_
 fn ldha8(cpu: *Cpu) void {
-    const offset = cpu.read8(cpu.reg.pc);
-    cpu.reg.pc +%= 1;
+    const offset = cpu.fetch8();
     cpu.reg.write(.A, cpu.read8(0xFF00 + @as(u16, offset)));
     assert(cpu.ticks == 12);
 }
@@ -629,16 +605,14 @@ fn ldhac(cpu: *Cpu) void {
 
 // https://rgbds.gbdev.io/docs/v0.9.2/gbz80.7#LD_A,_n16_
 fn lda16(cpu: *Cpu) void {
-    const address = cpu.read16(cpu.reg.pc);
-    cpu.reg.pc +%= 2;
+    const address = cpu.fetch16();
     cpu.reg.write(.A, cpu.read8(address));
     assert(cpu.ticks == 16);
 }
 
 // https://rgbds.gbdev.io/docs/v0.9.2/gbz80.7#ADD_SP,e8
 fn addsp8(cpu: *Cpu) void {
-    const offset = cpu.read8(cpu.reg.pc);
-    cpu.reg.pc +%= 1;
+    const offset = cpu.fetch8();
     const result = alu.addOffset(cpu.reg.sp, offset);
     cpu.reg.sp = result.value;
     setFlags(cpu, result.flags);
@@ -655,8 +629,7 @@ fn jphl(cpu: *Cpu) void {
 
 // https://rgbds.gbdev.io/docs/v0.9.2/gbz80.7#LD_HL,SP+e8
 fn ldhlsp8(cpu: *Cpu) void {
-    const offset = cpu.read8(cpu.reg.pc);
-    cpu.reg.pc +%= 1;
+    const offset = cpu.fetch8();
     const result = alu.addOffset(cpu.reg.sp, offset);
     cpu.reg.write(.HL, result.value);
     setFlags(cpu, result.flags);
@@ -695,8 +668,7 @@ fn reti(cpu: *Cpu) void {
 
 // 0xCB prefixed instructions
 fn cbprefix(cpu: *Cpu) void {
-    const opcode = cpu.read8(cpu.reg.pc);
-    cpu.reg.pc +%= 1;
+    const opcode = cpu.fetch8();
     const instruction: Instruction = CBInstructions[opcode];
     instruction(cpu);
 }
