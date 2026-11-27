@@ -91,6 +91,7 @@ const Drawing = struct {
     window_started: bool = false, // at some point this line
     window_wx: u8 = 0, // WX when it did
     wx_matched: bool = false, // the window's left edge was here last dot
+    extra_pending: bool = false, // an extra pixel's waiting for the BG FIFO to have pixels
     window_row: u8 = 0,
     next_sprite: u8 = 0, // into the objects the OAM scan found
     sprite_fetch: ?SpriteFetch = null,
@@ -622,7 +623,8 @@ fn pipelineDot(self: *Ppu, d: *Drawing) void {
             d.window_wx = self.regs.wx;
         }
     } else if (reached and matched and !d.window_started and self.window_activated) {
-        extra_pixel = starting_row;
+        // where a tile starts, and at WX=0, before the fine scroll, that's with all 7 pixels of it
+        extra_pixel = if (self.regs.wx == 0) d.fine_scroll == 7 else starting_row;
     }
     if (self.spriteReached(d, .here)) |sprite| return self.startSpriteFetch(d, sprite, false);
     // a row the fetcher pushes this dot only goes out from the next
@@ -857,8 +859,14 @@ fn mixSprite(d: *Drawing, sprite: Sprite, low: u8, high: u8) void {
 /// The pixels at the front of the FIFOs go out, unless they're being thrown away. An `extra` colour
 /// 0 pixel goes in front of the BG FIFO's.
 fn popPixel(self: *Ppu, d: *Drawing, extra: bool) void {
-    if (d.bg.len == 0) return;
-    const color = if (extra) 0 else d.bg.pop();
+    if (d.bg.len == 0) {
+        // it goes in front of the first pixels, where the fine scroll can throw it away
+        d.extra_pending = d.extra_pending or extra;
+        return;
+    }
+    const inserted = extra or d.extra_pending;
+    d.extra_pending = false;
+    const color = if (inserted) 0 else d.bg.pop();
     const obj = d.obj.pop();
     if (d.discard > 0) {
         d.discard -= 1;
