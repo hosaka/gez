@@ -8,6 +8,7 @@ const gb = @import("./gameboy.zig");
 const ui = @import("./ui/layout.zig");
 const Renderer = @import("./render/raylib.zig").Renderer;
 const audio = @import("./audio/miniaudio.zig");
+const input = @import("./input/raylib.zig");
 
 var gameboy: gb.Gameboy = undefined;
 var renderer: Renderer = .{};
@@ -75,7 +76,7 @@ fn load(allocator: std.mem.Allocator, io: std.Io, args: cli.Args, options: cli.L
 
     // it carries on without sound if there's no device to play it on
     const sound = if (audio.init(allocator)) true else |err| no_sound: {
-        std.debug.print("No sound: {t}\n", .{err});
+        std.debug.print("no sound: {t}\n", .{err});
         break :no_sound false;
     };
     defer if (sound) audio.deinit();
@@ -131,12 +132,16 @@ fn runRaylib(allocator: std.mem.Allocator, sound: bool) !void {
             .h = @floatFromInt(rl.getScreenHeight()),
         });
 
-        // tick emulator
+        // emulator tick
         const delta_sec = rl.getFrameTime();
         if (sound) gameboy.setSampleRate(audio.sampleRate());
+
+        gameboy.setButtons(input.held());
         gameboy.tick(delta_sec);
+
         std.debug.print("{s}", .{gameboy.serialOutput()});
         gameboy.clearSerial();
+
         if (sound) audio.queue(gameboy.audioFrames());
         gameboy.clearAudio();
 
