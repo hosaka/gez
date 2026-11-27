@@ -54,17 +54,17 @@ fn load(allocator: std.mem.Allocator, io: std.Io, args: cli.Args, options: cli.L
     const path = options.rom;
     const rom_buffer = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .unlimited) catch |err| {
         switch (err) {
-            error.FileNotFound => std.debug.print("file not found: {s}\n", .{path}),
-            else => std.debug.print("failed to read {s}: {t}\n", .{ path, err }),
+            error.FileNotFound => std.log.err("file not found: {s}", .{path}),
+            else => std.log.err("failed to read {s}: {t}", .{ path, err }),
         }
         return 1;
     };
     defer allocator.free(rom_buffer);
-    std.debug.print("loaded {} bytes from the ROM\n", .{rom_buffer.len});
+    std.log.debug("loaded {} bytes from the ROM", .{rom_buffer.len});
 
     // the cart keeps its own copy of the ROM
     var cart = gb.Cart.init(allocator, rom_buffer) catch |err| {
-        std.debug.print("can't load {s}: {t}\n", .{ path, err });
+        std.log.err("can't load {s}: {t}", .{ path, err });
         return 1;
     };
     defer cart.deinit();
@@ -76,7 +76,7 @@ fn load(allocator: std.mem.Allocator, io: std.Io, args: cli.Args, options: cli.L
 
     // it carries on without sound if there's no device to play it on
     const sound = if (audio.init(allocator)) true else |err| no_sound: {
-        std.debug.print("no sound: {t}\n", .{err});
+        std.log.warn("no sound: {t}", .{err});
         break :no_sound false;
     };
     defer if (sound) audio.deinit();
@@ -139,8 +139,7 @@ fn runRaylib(allocator: std.mem.Allocator, sound: bool) !void {
         gameboy.setButtons(input.held());
         gameboy.tick(delta_sec);
 
-        std.debug.print("{s}", .{gameboy.serialOutput()});
-        gameboy.clearSerial();
+        logSerial(&gameboy);
 
         if (sound) audio.queue(gameboy.audioFrames());
         gameboy.clearAudio();
@@ -165,4 +164,24 @@ fn loadScreenTexture(width: comptime_int, height: comptime_int) !void {
     const image: rl.Image = rl.genImageColor(width, height, rl.Color.blank);
     renderer.screen_texture = try rl.loadTextureFromImage(image);
     rl.unloadImage(image);
+}
+
+const serial_log = std.log.scoped(.serial);
+var serial_line: [256]u8 = undefined;
+var serial_len: usize = 0;
+
+/// Logs what the ROM's sent over the serial port a line at a time, as the bytes come in over a few
+/// frames. A ROM that never sends a newline still gets logged one buffer at a time.
+fn logSerial(console: *gb.Gameboy) void {
+    for (console.serialOutput()) |byte| {
+        if (byte != '\n') {
+            serial_line[serial_len] = byte;
+            serial_len += 1;
+        }
+        if (byte == '\n' or serial_len == serial_line.len) {
+            serial_log.debug("{s}", .{serial_line[0..serial_len]});
+            serial_len = 0;
+        }
+    }
+    console.clearSerial();
 }
