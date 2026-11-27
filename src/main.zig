@@ -6,6 +6,7 @@ const build_options = @import("build_options");
 const cli = @import("./cli.zig");
 const gb = @import("./gameboy.zig");
 const Ui = @import("./ui/layout.zig").Ui;
+const Settings = @import("./ui/layout.zig").Settings;
 const theme = @import("./ui/theme.zig");
 const Renderer = @import("./render/raylib.zig").Renderer;
 const audio = @import("./audio/miniaudio.zig");
@@ -120,7 +121,10 @@ fn runRaylib(allocator: std.mem.Allocator, sound: bool) !void {
     }
     try loadScreenTexture(gb.getScreenWidth(), gb.getScreenHeight());
 
+    // audio volume
+    var volume: ?u8 = null;
     var cursor: rl.MouseCursor = .default;
+
     while (!rl.windowShouldClose()) {
         if (rl.isKeyPressed(.d)) {
             cl.setDebugModeEnabled(!cl.isDebugModeEnabled());
@@ -186,6 +190,13 @@ fn runRaylib(allocator: std.mem.Allocator, sound: bool) !void {
         }
         // Esc quits, unless the UI wants it to close something first
         rl.setExitKey(if (ui.wantsCancel()) .null else .escape);
+
+        // a volume that's being picked plays straight away.
+        const wanted_volume = ui.shown().volume;
+        if (sound and wanted_volume != volume) {
+            audio.setVolume(@as(f32, @floatFromInt(wanted_volume)) / Settings.max_volume);
+            volume = wanted_volume;
+        }
 
         // draw
         rl.beginDrawing();

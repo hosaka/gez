@@ -52,6 +52,12 @@ pub fn sampleRate() u32 {
     return @intFromFloat(@as(f32, @floatFromInt(device_rate)) * nudge);
 }
 
+/// How loud it plays, from 0 for silent to 1 for the sound as the APU makes it. The device
+/// scales what it plays, so it changes straight away, even for sound already queued.
+pub fn setVolume(volume: f32) void {
+    device.setMasterVolume(std.math.clamp(volume, 0, 1)) catch |err| std.log.warn("can't set the volume: {t}", .{err});
+}
+
 /// Adds frames for the device to play. What doesn't fit is dropped.
 pub fn queue(frames: []const Frame) void {
     const start = queued.load(.monotonic);

@@ -48,6 +48,12 @@ pub const Ui = struct {
         return self.draft != null;
     }
 
+    /// The settings to go by. While the popover's open that's its draft, so what's being picked
+    /// shows, and is heard, straight away.
+    pub fn shown(self: *const Ui) Settings {
+        return self.draft orelse self.settings;
+    }
+
     pub fn layout(self: *Ui, frame: Frame) Output {
         self.pointer.begin(frame.pointer);
         defer self.pointer.end();
@@ -59,9 +65,8 @@ pub const Ui = struct {
             if (frame.cancel or outside) self.draft = null;
         }
 
-        // while the popover's open everything shows its draft, the theme too
-        const shown = self.draft orelse self.settings;
-        const ctx: Context = .{ .theme = shown.scheme.theme(), .pointer = &self.pointer };
+        const current = self.shown();
+        const ctx: Context = .{ .theme = current.scheme.theme(), .pointer = &self.pointer };
 
         var action: ?Action = null;
         cl.beginLayout();
@@ -74,7 +79,7 @@ pub const Ui = struct {
                 .picture = frame.picture,
                 .width = frame.screen_width,
                 .height = frame.screen_height,
-                .scale = shown.scale,
+                .scale = current.scale,
                 .has_cart = frame.cart_title != null,
                 .powered = frame.powered,
             })) action = .load_rom;

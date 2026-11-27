@@ -1,22 +1,30 @@
-//! A slider over whole numbers, with a stop for each one.
+//! A slider over whole numbers.
 //!
-//! It's all layout: a row of stops with track between them, and the stop at the value is drawn
-//! as the thumb. Dragging maps the pointer over the slider's box from the last frame.
+//! It's all layout: the track is a segment from each number to the next, sharing out the width,
+//! and the thumb (and a tick for each number, if there aren't many) floats over the ends of them.
+//! Dragging maps the pointer over the slider's box from the last frame.
 
 const std = @import("std");
 const cl = @import("zclay");
 
 const Context = @import("context.zig").Context;
 const Color = @import("theme.zig").Color;
-const clear = @import("theme.zig").clear;
 
 const thumb_size = 16;
 const track_height = 4;
 const tick_size = 6;
 
-/// Sets `value` from min to max while it's dragged. The ticks float, `z_index` has to put them
-/// above whatever the slider's in.
-pub fn slider(ctx: Context, id: cl.ElementId, value: *u8, min: u8, max: u8, z_index: i16) void {
+pub const Options = struct {
+    /// what the thumb and ticks float at, it has to put them above whatever the slider's in.
+    /// The thumb goes one above.
+    z_index: i16,
+    /// a tick for each number, for a slider with a few of them
+    ticks: bool = false,
+};
+
+/// Sets `value` from min to max while it's dragged
+pub fn slider(ctx: Context, id: cl.ElementId, value: *u8, min: u8, max: u8, options: Options) void {
+    std.debug.assert(min < max);
     const interaction = ctx.pointer.interact(id);
     if (interaction.held) {
         const data = cl.getElementData(id);
@@ -29,52 +37,57 @@ pub fn slider(ctx: Context, id: cl.ElementId, value: *u8, min: u8, max: u8, z_in
     }
 
     const theme = ctx.theme;
-    const thumb: Color = if (interaction.hovered or interaction.held) theme.ghost.hovered.fill else theme.background;
+    const thumb_fill: Color = if (interaction.hovered or interaction.held) theme.ghost.hovered.fill else theme.background;
     cl.UI()(.{
         .id = id,
-        .layout = .{ .sizing = .{ .w = .grow, .h = .fixed(thumb_size) }, .child_alignment = .{ .y = .center } },
+        .layout = .{
+            .sizing = .{ .w = .grow, .h = .fixed(thumb_size) },
+            // the thumb's centre goes all the way to the ends of the track
+            .padding = .axes(0, thumb_size / 2),
+            .child_alignment = .{ .y = .center },
+        },
     })({
-        for (@as(usize, min)..@as(usize, max) + 1) |i| {
-            const stop: u8 = @intCast(i);
-            const filled = stop <= value.*;
-            if (stop > min) track(if (filled) theme.accent else theme.edge);
-            if (stop == value.*) {
-                cl.UI()(.{
-                    .layout = .{ .sizing = .{ .w = .fixed(thumb_size), .h = .fixed(thumb_size) } },
-                    .background_color = thumb,
-                    .corner_radius = .all(thumb_size / 2),
-                    .border = .{ .color = theme.accent, .width = .outside(2) },
-                })({});
-            } else {
-                // the track carries on through the stop, out to the middle of the end ones, and
-                // the tick floats over it. Next to each other the round tick's edge is thinner
-                // than the track, and leaves a seam.
-                const color = if (filled) theme.accent else theme.edge;
-                cl.UI()(.{
-                    .layout = .{ .sizing = .{ .w = .fixed(thumb_size), .h = .fixed(track_height) } },
-                })({
-                    track(if (stop == min) clear else color);
-                    track(if (stop == max) clear else color);
-                    cl.UI()(.{
-                        .layout = .{ .sizing = .{ .w = .fixed(tick_size), .h = .fixed(tick_size) } },
-                        .background_color = color,
-                        .corner_radius = .all(tick_size / 2),
-                        .floating = .{
-                            .attach_to = .to_parent,
-                            .attach_points = .{ .element = .center_center, .parent = .center_center },
-                            .z_index = z_index,
-                            .pointer_capture_mode = .passthrough,
-                        },
-                    })({});
-                });
-            }
+        for (@as(usize, min)..max) |i| {
+            const from: u8 = @intCast(i);
+            const last = from + 1 == max;
+            cl.UI()(.{
+                .layout = .{ .sizing = .{ .w = .grow, .h = .fixed(track_height) } },
+                .background_color = if (from < value.*) theme.accent else theme.edge,
+            })({
+                if (options.ticks) tick(ctx, from <= value.*, .left_center, options.z_index);
+                if (from == value.*) thumb(ctx, thumb_fill, .left_center, options.z_index + 1);
+                if (last and options.ticks) tick(ctx, max <= value.*, .right_center, options.z_index);
+                if (last and max == value.*) thumb(ctx, thumb_fill, .right_center, options.z_index + 1);
+            });
         }
     });
 }
 
-fn track(color: Color) void {
+/// Floats centred on one end of the segment it's in. The pointer goes through to the slider.
+fn floatAt(at: cl.FloatingAttachPointType, z_index: i16) cl.FloatingElementConfig {
+    return .{
+        .attach_to = .to_parent,
+        .attach_points = .{ .element = .center_center, .parent = at },
+        .z_index = z_index,
+        .pointer_capture_mode = .passthrough,
+    };
+}
+
+fn tick(ctx: Context, filled: bool, at: cl.FloatingAttachPointType, z_index: i16) void {
     cl.UI()(.{
-        .layout = .{ .sizing = .{ .w = .grow, .h = .fixed(track_height) } },
-        .background_color = color,
+        .layout = .{ .sizing = .{ .w = .fixed(tick_size), .h = .fixed(tick_size) } },
+        .background_color = if (filled) ctx.theme.accent else ctx.theme.edge,
+        .corner_radius = .all(tick_size / 2),
+        .floating = floatAt(at, z_index),
+    })({});
+}
+
+fn thumb(ctx: Context, fill: Color, at: cl.FloatingAttachPointType, z_index: i16) void {
+    cl.UI()(.{
+        .layout = .{ .sizing = .{ .w = .fixed(thumb_size), .h = .fixed(thumb_size) } },
+        .background_color = fill,
+        .corner_radius = .all(thumb_size / 2),
+        .border = .{ .color = ctx.theme.accent, .width = .outside(2) },
+        .floating = floatAt(at, z_index),
     })({});
 }
