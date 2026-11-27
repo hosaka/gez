@@ -40,7 +40,7 @@ pub fn main(init: std.process.Init) anyerror!u8 {
     var stdout_buffer: [1024]u8 = undefined;
     var stdout = std.Io.File.stdout().writer(io, &stdout_buffer);
     switch (parsed.action) {
-        .load => |load_args| return load(allocator, io, load_args),
+        .load => |options| return load(allocator, io, parsed, options),
         .version => try stdout.interface.print("gez {s}\n", .{build_options.version}),
         .help => |command| try cli.printHelp(&stdout.interface, command),
     }
@@ -49,8 +49,8 @@ pub fn main(init: std.process.Init) anyerror!u8 {
 }
 
 /// Runs a ROM in a window
-fn load(allocator: std.mem.Allocator, io: std.Io, args: cli.Load) !u8 {
-    const path = args.rom;
+fn load(allocator: std.mem.Allocator, io: std.Io, args: cli.Args, options: cli.Load) !u8 {
+    const path = options.rom;
     const rom_buffer = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .unlimited) catch |err| {
         switch (err) {
             error.FileNotFound => std.debug.print("file not found: {s}\n", .{path}),
@@ -71,7 +71,7 @@ fn load(allocator: std.mem.Allocator, io: std.Io, args: cli.Load) !u8 {
     try gameboy.init(allocator);
     defer gameboy.deinit();
     try gameboy.insertCart(&cart);
-    try gameboy.powerOn(.{ .skip_bootrom = args.skip_bootrom });
+    try gameboy.powerOn(.{ .skip_bootrom = options.skip_bootrom });
 
     // it carries on without sound if there's no device to play it on
     const sound = if (audio.init(allocator)) true else |err| no_sound: {
@@ -80,6 +80,14 @@ fn load(allocator: std.mem.Allocator, io: std.Io, args: cli.Load) !u8 {
     };
     defer if (sound) audio.deinit();
 
+    switch (args.renderer) {
+        .raylib => try runRaylib(allocator, sound),
+    }
+    return 0;
+}
+
+/// A window drawn by raylib, with clay's layout
+fn runRaylib(allocator: std.mem.Allocator, sound: bool) !void {
     const windowWidth = 800;
     const windowHeight = 450;
 
@@ -141,7 +149,6 @@ fn load(allocator: std.mem.Allocator, io: std.Io, args: cli.Load) !u8 {
 
         // rl.drawFPS(0, 0);
     }
-    return 0;
 }
 
 fn loadFont(file_data: ?[]const u8, font_id: u16, font_size: i32) !void {

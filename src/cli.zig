@@ -4,10 +4,13 @@
 const std = @import("std");
 const clap = @import("clap");
 
+const Backend = @import("./render.zig").Backend;
+
 pub const Command = enum { load, version };
 
 /// What the command line asks for
 pub const Args = struct {
+    renderer: Backend = .raylib,
     action: Action,
 };
 
@@ -26,11 +29,22 @@ pub const Load = struct {
 };
 
 const main_params = clap.parseParamsComptime(
-    \\-h, --help     Show this help, or command help with gez COMMAND --help.
-    \\    --version  Print gez version.
+    \\-h, --help                 Show this help, or command help with gez COMMAND --help.
+    \\    --version              Print gez version.
+    \\    --renderer <renderer>  What draws the screen, raylib by default. This gez has
+++ " " ++ renderer_names ++ ".\n" ++
     \\<command>
     \\
 );
+
+/// The renderers this gez has, for the help and errors
+const renderer_names = names: {
+    var list: []const u8 = "";
+    for (std.enums.values(Backend)) |backend| {
+        if (backend.builtIn()) list = list ++ (if (list.len == 0) "" else ", ") ++ @tagName(backend);
+    }
+    break :names list;
+};
 
 const load_params = clap.parseParamsComptime(
     \\-h, --help          Show this help.
@@ -45,7 +59,7 @@ const version_params = clap.parseParamsComptime(
 );
 
 /// Values are all taken as strings, and checked here so the errors can say which option it was
-const parsers = .{ .command = clap.parsers.string, .rom = clap.parsers.string };
+const parsers = .{ .command = clap.parsers.string, .rom = clap.parsers.string, .renderer = clap.parsers.string };
 
 pub const Error = error{ InvalidArguments, OutOfMemory };
 
@@ -63,13 +77,22 @@ pub fn parse(gpa: std.mem.Allocator, args: []const []const u8, err: *std.Io.Writ
 
     if (res.args.help != 0) return .{ .action = .{ .help = null } };
     if (res.args.version != 0) return .{ .action = .version };
+    const renderer = try parseRenderer(res.args.renderer, err);
     const first = res.positionals[0] orelse return invalid(err, "it needs a command or a ROM", .{});
     const command = std.meta.stringToEnum(Command, first) orelse
-        return .{ .action = try parseLoad(gpa, &iter, first, err) };
-    return .{ .action = switch (command) {
+        return .{ .renderer = renderer, .action = try parseLoad(gpa, &iter, first, err) };
+    return .{ .renderer = renderer, .action = switch (command) {
         .load => try parseLoad(gpa, &iter, null, err),
         .version => try parseVersion(gpa, &iter, err),
     } };
+}
+
+fn parseRenderer(name: ?[]const u8, err: *std.Io.Writer) error{InvalidArguments}!Backend {
+    const given = name orelse return .raylib;
+    const backend = std.meta.stringToEnum(Backend, given) orelse
+        return invalid(err, "--renderer: no renderer called '{s}', this gez has " ++ renderer_names, .{given});
+    if (!backend.builtIn()) return invalid(err, "--renderer: this gez was built without {s}", .{given});
+    return backend;
 }
 
 /// `rom` is from `gez ROM`, the short way of saying `gez load ROM`
@@ -176,6 +199,13 @@ test "gez version and gez --version, and the help" {
     try testing.expectEqual(Action.version, (try testParse(&.{"--version"})).action);
     try testing.expectEqual(Action{ .help = null }, (try testParse(&.{"--help"})).action);
     try testing.expectEqual(Action{ .help = .load }, (try testParse(&.{ "load", "-h" })).action);
+}
+
+test "--renderer picks one of the renderers this gez has" {
+    try testing.expectEqual(.raylib, (try testParse(&.{"tetris.gb"})).renderer);
+    try testing.expectEqual(.raylib, (try testParse(&.{ "--renderer=raylib", "tetris.gb" })).renderer);
+    try testing.expectEqual(.raylib, (try testParse(&.{ "--renderer", "raylib", "load", "tetris.gb" })).renderer);
+    try expectInvalid(&.{ "--renderer=sdl", "tetris.gb" }, "gez: --renderer: no renderer called 'sdl', this gez has raylib\nSee gez --help\n");
 }
 
 test "mistakes say what's wrong" {
