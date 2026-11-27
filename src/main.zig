@@ -161,7 +161,10 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
     var cursor: rl.MouseCursor = .default;
 
     while (!rl.windowShouldClose()) {
-        if (rl.isKeyPressed(.d)) {
+        // taken once a frame, for both the Game Boy and the UI
+        const presses: input.Presses = .take();
+
+        if (presses.has(.d)) {
             cl.setDebugModeEnabled(!cl.isDebugModeEnabled());
         }
 
@@ -195,7 +198,7 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
         }
 
         // the keyboard's the UI's while the picker's open
-        gameboy.setButtons(if (interface.capturesKeys()) .empty else input.held());
+        gameboy.setButtons(if (interface.capturesKeys()) .empty else input.held(presses));
         gameboy.tick(delta_sec);
 
         logSerial(&gameboy);
@@ -221,7 +224,7 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
                 .pressed = rl.isMouseButtonPressed(.left),
                 .released = rl.isMouseButtonReleased(.left),
             },
-            .keys = pressedKeys(),
+            .keys = pressedKeys(presses),
             .measure_text = Renderer.measureText,
         });
 
@@ -259,24 +262,16 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
 /// The keys pressed since the last frame, for the UI.
 /// They come from raylib's queue of presses, as a key can come back up in the same frame
 /// (keyboards with tap-hold keys send both at once), and `isKeyPressed` misses those.
-fn pressedKeys() ui.Keys {
-    var keys: ui.Keys = .{
-        .up = rl.isKeyPressedRepeat(.up),
-        .down = rl.isKeyPressedRepeat(.down),
-        .left = rl.isKeyPressedRepeat(.left),
-        .right = rl.isKeyPressedRepeat(.right),
+/// The arrows repeat while they're held.
+fn pressedKeys(presses: input.Presses) ui.Keys {
+    return .{
+        .up = presses.has(.up) or rl.isKeyPressedRepeat(.up),
+        .down = presses.has(.down) or rl.isKeyPressedRepeat(.down),
+        .left = presses.has(.left) or rl.isKeyPressedRepeat(.left),
+        .right = presses.has(.right) or rl.isKeyPressedRepeat(.right),
+        .enter = presses.has(.enter) or presses.has(.kp_enter),
+        .escape = presses.has(.escape),
     };
-    while (true) switch (rl.getKeyPressed()) {
-        .null => break,
-        .up => keys.up = true,
-        .down => keys.down = true,
-        .left => keys.left = true,
-        .right => keys.right = true,
-        .enter, .kp_enter => keys.enter = true,
-        .escape => keys.escape = true,
-        else => {},
-    };
-    return keys;
 }
 
 /// The printable ASCII, the × in the scale, and the … that cuts a long path short

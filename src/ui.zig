@@ -85,7 +85,7 @@ pub fn deinit(self: *Ui, gpa: std.mem.Allocator) void {
     if (self.picker_directory) |directory| gpa.free(directory);
 }
 
-/// Whether the keyboard's the UI's, and not the Game Boy's
+/// Whether the UI is capturing the keys and the Gameboy itself.
 pub fn capturesKeys(self: *const Ui) bool {
     return self.picker != null;
 }
