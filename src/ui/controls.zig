@@ -68,7 +68,7 @@ pub const Controls = struct {
                 }
             });
 
-            choice = dropdown.footer(ctx, .ID("ControlsCancel"), .ID("ControlsSave"));
+            choice = dropdown.footer(ctx, "Esc clears", .ID("ControlsCancel"), .ID("ControlsSave"));
         });
         return choice;
     }

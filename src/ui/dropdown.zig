@@ -38,10 +38,12 @@ pub inline fn open(ctx: Context, id: cl.ElementId, title: []const u8) fn (void) 
     return close;
 }
 
-/// Cancel and Save, at the drop-down's foot
-pub fn footer(ctx: Context, cancel_id: cl.ElementId, save_id: cl.ElementId) Choice {
+/// Cancel and Save, at the drop-down's foot, with a hint about its keys next to them
+pub fn footer(ctx: Context, hint: ?[]const u8, cancel_id: cl.ElementId, save_id: cl.ElementId) Choice {
     var choice: Choice = .none;
-    cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 8, .child_alignment = .{ .x = .right } } })({
+    cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 8, .child_alignment = .{ .y = .center } } })({
+        if (hint) |text| cl.text(text, Text.small.config(ctx.theme.text));
+        cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow } } })({});
         if (button(ctx, cancel_id, "Cancel", .{ .looks = ctx.theme.secondary })) choice = .cancel;
         if (button(ctx, save_id, "Save", .{ .looks = ctx.theme.primary })) choice = .save;
     });

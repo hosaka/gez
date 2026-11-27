@@ -47,7 +47,7 @@ pub const Settings = struct {
                 segmented(ctx, .ID("SchemePicker"), Scheme, &self.scheme);
             });
 
-            choice = dropdown.footer(ctx, .ID("SettingsCancel"), .ID("SettingsSave"));
+            choice = dropdown.footer(ctx, null, .ID("SettingsCancel"), .ID("SettingsSave"));
         });
         return choice;
     }
