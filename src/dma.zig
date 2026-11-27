@@ -41,10 +41,10 @@ pub fn busConflict(self: *const Dma, addr: u16) ?u8 {
 const Bus = enum { external, video, internal };
 
 fn busOf(addr: u16) Bus {
-    return switch (addr) {
-        0x8000...0x9FFF => .video,
-        0xFE00...0xFFFF => .internal,
-        else => .external,
+    return switch (Region.of(addr)) {
+        .vram => .video,
+        .oam, .unusable, .io, .hram, .ie => .internal,
+        else => .external, // the cart and WRAM, echo RAM too
     };
 }
 

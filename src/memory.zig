@@ -247,7 +247,7 @@ fn readIo(self: *Mmu, addr: u16) u8 {
         // bits 5-4 select buttons/d-pad, 3-0 buttons (0 = pressed)
         IO.P1 => (self.mem[IO.P1] & 0x30) | 0x0F,
         IO.DIV, IO.TIMA, IO.TMA, IO.TAC => self.timer.read(addr),
-        IO.NR10...0xFF3F => self.apu.read(addr),
+        IO.NR10...IO.WAVE_RAM + 15 => self.apu.read(addr),
         else => self.mem[addr],
     };
     return value | IoReadOnes[addr - IO.P1];
@@ -282,7 +282,7 @@ fn writeIo(self: *Mmu, addr: u16, value: u8) void {
         },
         // LY is the line the PPU is on, it's read-only
         IO.LY => {},
-        IO.NR10...0xFF3F => {
+        IO.NR10...IO.WAVE_RAM + 15 => {
             self.apu.write(addr, value);
         },
         // Serial transfer with no link cable, so whatever's sent is just collected. With the
@@ -397,7 +397,7 @@ const IoReadOnes: [0x80]u8 = ones: {
         const addr, const mask = register;
         ones[addr - IO.P1] = mask;
     }
-    @memset(ones[0x30..0x40], 0x00); // wave RAM, FF30-FF3F
+    @memset(ones[IO.WAVE_RAM - IO.P1 ..][0..16], 0x00);
     break :ones ones;
 };
 
@@ -524,6 +524,7 @@ pub const IO = struct {
     pub const NR50 = 0xFF24;
     pub const NR51 = 0xFF25;
     pub const NR52 = 0xFF26;
+    pub const WAVE_RAM = 0xFF30;
     pub const LCDC = 0xFF40;
     /// LCD status register
     pub const STAT = 0xFF41;

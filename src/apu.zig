@@ -18,7 +18,6 @@ pub const Frame = extern struct { left: f32 = 0, right: f32 = 0 };
 pub const MaxFrames = 8192;
 
 const MCyclesPerSecond = 1 << 20;
-const WaveRam = 0xFF30;
 
 /// The 4 duty cycles, 12.5%, 25%, 50% and 75%, a bit for each step from the left
 const Duties = [4]u8{ 0b00000001, 0b10000001, 0b10000111, 0b01111110 };
@@ -354,7 +353,7 @@ fn period(self: *const Apu, nrx3: u16) u16 {
 
 /// NR10-NR52 and wave RAM. The bits that read as 1 are left to the MMU.
 pub fn read(self: *const Apu, addr: u16) u8 {
-    if (addr >= WaveRam) return self.wave_ram[self.waveIndex(addr) orelse return 0xFF];
+    if (addr >= IO.WAVE_RAM) return self.wave_ram[self.waveIndex(addr) orelse return 0xFF];
     if (addr == IO.NR52) {
         var status: u8 = if (self.powered) 0x80 else 0;
         if (self.ch1.on) status |= 0x01;
@@ -368,7 +367,7 @@ pub fn read(self: *const Apu, addr: u16) u8 {
 }
 
 pub fn write(self: *Apu, addr: u16, value: u8) void {
-    if (addr >= WaveRam) {
+    if (addr >= IO.WAVE_RAM) {
         self.wave_ram[self.waveIndex(addr) orelse return] = value;
         return;
     }
@@ -479,7 +478,7 @@ fn triggerWave(self: *Apu, value: u8) void {
 /// The byte of wave RAM the CPU gets at, null for none. While CH3's playing it has wave RAM, and
 /// the CPU gets the byte it's reading whatever the address, but on a DMG only as CH3 reads it.
 fn waveIndex(self: *const Apu, addr: u16) ?usize {
-    if (!self.ch3.on) return addr - WaveRam;
+    if (!self.ch3.on) return addr - IO.WAVE_RAM;
     if (self.ch3.read_clock != 1) return null;
     return self.ch3.position / 2;
 }
@@ -581,15 +580,15 @@ test "switched off, NR10-NR51 clear and can't be written, apart from a DMG's len
 test "while CH3's playing, the CPU only gets at wave RAM as CH3 reads it" {
     var apu: Apu = .{};
     apu.write(IO.NR52, 0x80);
-    apu.write(0xFF30, 0x12);
+    apu.write(IO.WAVE_RAM, 0x12);
     apu.write(IO.NR30, 0x80);
     apu.write(IO.NR33, 0xFF); // the highest frequency, a sample every clock
     apu.write(IO.NR34, 0x87);
 
     apu.tick(0); // still on the delay after the trigger
-    try testing.expectEqual(0xFF, apu.read(0xFF30));
+    try testing.expectEqual(0xFF, apu.read(IO.WAVE_RAM));
     while (apu.ch3.read_clock != 1) apu.tick(0);
-    try testing.expectEqual(0x12, apu.read(0xFF3F)); // the byte it's reading, whatever the address
+    try testing.expectEqual(0x12, apu.read(IO.WAVE_RAM + 15)); // the byte it's reading, whatever the address
 }
 
 test "frames come out at the sample rate, and the capacitor takes out a constant level" {

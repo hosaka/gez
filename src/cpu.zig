@@ -8,6 +8,7 @@ const Ppu = @import("./ppu.zig").Ppu;
 const IO = @import("./memory.zig").IO;
 const IRQ = @import("./memory.zig").IRQ;
 const OamAccess = @import("./memory.zig").OamAccess;
+const Region = @import("./memory.zig").Region;
 const Instruction = @import("./instructions.zig").Instruction;
 const InstructionNames = @import("./instructions.zig").InstructionNames;
 const CBInstructionNames = @import("./instructions.zig").CBInstructionNames;
@@ -388,7 +389,10 @@ pub fn readIncrementing(self: *Cpu, address: u16) u8 {
 /// OAM bug like a write would.
 /// https://gbdev.io/pandocs/OAM_Corruption_Bug.html#accurate-description
 pub fn oamBug(self: *Cpu, address: u16, access: OamAccess) void {
-    if (address >= 0xFE00 and address <= 0xFEFF) self.mmu.corruptOam(access);
+    switch (Region.of(address)) {
+        .oam, .unusable => self.mmu.corruptOam(access),
+        else => {},
+    }
 }
 
 pub fn read16(self: *Cpu, address: u16) u16 {
