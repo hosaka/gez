@@ -2,6 +2,8 @@ const std = @import("std");
 const rl = @import("raylib");
 const cl = @import("zclay");
 
+const build_options = @import("build_options");
+const cli = @import("./cli.zig");
 const gb = @import("./gameboy.zig");
 const ui = @import("./ui/layout.zig");
 const Renderer = @import("./render/raylib.zig").Renderer;
@@ -13,32 +15,42 @@ var renderer: Renderer = .{};
 test {
     // zig only runs tests in files that are referenced from a test, see gameboy.zig
     _ = gb;
+    _ = cli;
     _ = @import("./png.zig");
     _ = @import("./testrom.zig");
 }
 
-/// Exits with 1 when the ROM can't be loaded
+/// Exits with 1 for a mistake on the command line, or when the ROM can't be loaded
 pub fn main(init: std.process.Init) anyerror!u8 {
     // In debug builds this is a DebugAllocator with leak checks
     const allocator = init.gpa;
     const io = init.io;
 
     const args = try init.minimal.args.toSlice(init.arena.allocator());
-
-    var filename: ?[]const u8 = null;
-    var options: gb.Options = .{};
-    for (args[1..]) |arg| {
-        if (std.mem.eql(u8, arg, "--skip-bootrom")) {
-            options.skip_bootrom = true;
-        } else {
-            filename = arg;
-        }
-    }
-
-    const path = filename orelse {
-        std.debug.print("usage: gez [--skip-bootrom] rom\n", .{});
-        return 1;
+    var stderr_buffer: [1024]u8 = undefined;
+    var stderr = std.Io.File.stderr().writer(io, &stderr_buffer);
+    const parsed = cli.parse(allocator, args[1..], &stderr.interface) catch |err| switch (err) {
+        error.InvalidArguments => {
+            try stderr.interface.flush();
+            return 1;
+        },
+        else => |e| return e,
     };
+
+    var stdout_buffer: [1024]u8 = undefined;
+    var stdout = std.Io.File.stdout().writer(io, &stdout_buffer);
+    switch (parsed.action) {
+        .load => |load_args| return load(allocator, io, load_args),
+        .version => try stdout.interface.print("gez {s}\n", .{build_options.version}),
+        .help => |command| try cli.printHelp(&stdout.interface, command),
+    }
+    try stdout.interface.flush();
+    return 0;
+}
+
+/// Runs a ROM in a window
+fn load(allocator: std.mem.Allocator, io: std.Io, args: cli.Load) !u8 {
+    const path = args.rom;
     const rom_buffer = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .unlimited) catch |err| {
         switch (err) {
             error.FileNotFound => std.debug.print("file not found: {s}\n", .{path}),
@@ -59,7 +71,7 @@ pub fn main(init: std.process.Init) anyerror!u8 {
     try gameboy.init(allocator);
     defer gameboy.deinit();
     try gameboy.insertCart(&cart);
-    try gameboy.powerOn(options);
+    try gameboy.powerOn(.{ .skip_bootrom = args.skip_bootrom });
 
     // it carries on without sound if there's no device to play it on
     const sound = if (audio.init(allocator)) true else |err| no_sound: {

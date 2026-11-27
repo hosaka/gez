@@ -66,6 +66,14 @@ pub fn build(b: *std.Build) void {
     exe_mod.addImport("zaudio", zaudio_dep.module("root"));
     exe_mod.linkLibrary(zaudio_dep.artifact("miniaudio"));
 
+    // zig-clap, for the command line
+    exe_mod.addImport("clap", b.dependency("clap", .{}).module("clap"));
+
+    // gez's version, from build.zig.zon
+    const exe_options = b.addOptions();
+    exe_options.addOption([]const u8, "version", @import("build.zig.zon").version);
+    exe_mod.addOptions("build_options", exe_options);
+
     // Here we define an executable. An executable needs to have a root module
     // which needs to expose a `main` function.
     const exe = b.addExecutable(.{
