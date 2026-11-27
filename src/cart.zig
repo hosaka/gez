@@ -22,7 +22,7 @@ pub const CartHeader = extern struct {
     cgb_flag: u8, // 0x0143
     new_licensee_code: [2]u8, // 0x0144 - 0x0145
     sgb_flag: u8, // 0x0146
-    cart_type: u8, // 0x0147
+    cart_type: CartType, // 0x0147
     rom_size: u8, // 0x0148
     ram_size: u8, // 0x0149
     destination_code: u8, // 0x014A
@@ -110,9 +110,43 @@ pub fn dump(self: *const Cart) void {
         self.header.cgb_flag,
         self.header.new_licensee_code,
         self.header.sgb_flag,
-        self.header.cart_type,
+        @backingInt(self.header.cart_type),
     });
 }
+
+/// What's on the cart's board, it can be anything, so it's non-exhaustive
+/// https://gbdev.io/pandocs/The_Cartridge_Header.html#0147--cartridge-type
+pub const CartType = enum(u8) {
+    rom_only = 0x00,
+    mbc1 = 0x01,
+    mbc1_ram = 0x02,
+    mbc1_ram_battery = 0x03,
+    mbc2 = 0x05,
+    mbc2_battery = 0x06,
+    rom_ram = 0x08,
+    rom_ram_battery = 0x09,
+    mmm01 = 0x0B,
+    mmm01_ram = 0x0C,
+    mmm01_ram_battery = 0x0D,
+    mbc3_timer_battery = 0x0F,
+    mbc3_timer_ram_battery = 0x10,
+    mbc3 = 0x11,
+    mbc3_ram = 0x12,
+    mbc3_ram_battery = 0x13,
+    mbc5 = 0x19,
+    mbc5_ram = 0x1A,
+    mbc5_ram_battery = 0x1B,
+    mbc5_rumble = 0x1C,
+    mbc5_rumble_ram = 0x1D,
+    mbc5_rumble_ram_battery = 0x1E,
+    mbc6 = 0x20,
+    mbc7_sensor_rumble_ram_battery = 0x22,
+    pocket_camera = 0xFC,
+    bandai_tama5 = 0xFD,
+    huc3 = 0xFE,
+    huc1_ram_battery = 0xFF,
+    _,
+};
 
 /// What's actually on the board, according to the cart type in the header
 /// https://gbdev.io/pandocs/The_Cartridge_Header.html#0147--cartridge-type
@@ -121,14 +155,15 @@ const CartHardware = struct {
     ram: bool = false,
     battery: bool = false,
 
-    fn fromType(cart_type: u8) !CartHardware {
+    fn fromType(cart_type: CartType) !CartHardware {
         return switch (cart_type) {
-            0x00 => .{ .mbc = .None },
-            0x01 => .{ .mbc = .Mbc1 },
-            0x02 => .{ .mbc = .Mbc1, .ram = true },
-            0x03 => .{ .mbc = .Mbc1, .ram = true, .battery = true },
+            .rom_only => .{ .mbc = .None },
+            .mbc1 => .{ .mbc = .Mbc1 },
+            .mbc1_ram => .{ .mbc = .Mbc1, .ram = true },
+            .mbc1_ram_battery => .{ .mbc = .Mbc1, .ram = true, .battery = true },
             else => {
-                std.log.info("unsupported cartridge type: 0x{X:0>2}", .{cart_type});
+                const name = std.enums.tagName(CartType, cart_type) orelse "unknown";
+                std.log.info("unsupported cartridge type: 0x{X:0>2} {s}", .{ @backingInt(cart_type), name });
                 return error.UnsupportedCartridge;
             },
         };

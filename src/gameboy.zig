@@ -167,18 +167,18 @@ pub fn step(self: *Gameboy) usize {
 const testing = std.testing;
 
 /// A ROM image of a number of 16 KiB `banks`, where every byte of bank N is N, apart from the header.
-fn testRom(comptime banks: usize, cart_type: u8, ram_size: u8) [banks * 0x4000]u8 {
+fn testRom(comptime banks: usize, cart_type: Cart.CartType, ram_size: u8) [banks * 0x4000]u8 {
     var rom: [banks * 0x4000]u8 = undefined;
     for (0..banks) |bank| {
         @memset(rom[bank * 0x4000 ..][0..0x4000], @intCast(bank));
     }
-    rom[0x0147] = cart_type;
+    rom[0x0147] = @backingInt(cart_type);
     rom[0x0149] = ram_size;
     return rom;
 }
 
 test "the cart is locked in while the power is on" {
-    var rom = testRom(2, 0x00, 0x00);
+    var rom = testRom(2, .rom_only, 0x00);
     var cart = try Cart.init(testing.allocator, &rom);
     defer cart.deinit();
     var other = try Cart.init(testing.allocator, &rom);
@@ -224,9 +224,9 @@ test "with no cart the bootrom locks up at the logo check" {
 }
 
 test "power cycling resets the mapper, and RAM survives only with a battery" {
-    inline for (.{ .{ 0x02, false }, .{ 0x03, true } }) |case| {
+    inline for (.{ .{ .mbc1_ram, false }, .{ .mbc1_ram_battery, true } }) |case| {
         const cart_type, const battery = case;
-        var rom = testRom(4, cart_type, 0x02); // MBC1 + RAM (+ battery), 8 KiB
+        var rom = testRom(4, cart_type, 0x02); // 8 KiB of RAM
         var cart = try Cart.init(testing.allocator, &rom);
         defer cart.deinit();
 
@@ -257,7 +257,7 @@ test "a read happens in its own M-cycle, after the timer and PPU have caught up 
     // third M-cycle, so it sees the counter 12 T-cycles on from the start of the instruction.
     inline for (.{ .{ 0x0100 - 12, 0x01 }, .{ 0x0100 - 13, 0x00 } }) |case| {
         const counter, const div = case;
-        var rom = testRom(2, 0x00, 0x00);
+        var rom = testRom(2, .rom_only, 0x00);
         rom[0x0100..0x0102].* = .{ 0xF0, 0x04 }; // ldh a, (DIV)
         var cart = try Cart.init(testing.allocator, &rom);
         defer cart.deinit();
