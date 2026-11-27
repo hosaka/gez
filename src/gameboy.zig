@@ -3,6 +3,7 @@ const std = @import("std");
 pub const Cart = @import("./cart.zig").Cart;
 pub const AudioFrame = @import("./apu.zig").Frame;
 pub const Bug = @import("./cpu.zig").Bug;
+pub const Button = @import("./joypad.zig").Button;
 const Cpu = @import("./cpu.zig").Cpu;
 const Mmu = @import("./memory.zig").Mmu;
 const Ppu = @import("./ppu.zig").Ppu;
@@ -27,6 +28,7 @@ test {
     _ = @import("./cpu.zig");
     _ = @import("./dma.zig");
     _ = @import("./instructions.zig");
+    _ = @import("./joypad.zig");
     _ = @import("./mbc.zig");
     _ = @import("./memory.zig");
     _ = @import("./ppu.zig");
@@ -124,6 +126,11 @@ pub fn serialOutput(self: *Gameboy) []const u8 {
 
 pub fn clearSerial(self: *Gameboy) void {
     self.mmu.serial_out.clearRetainingCapacity();
+}
+
+/// The buttons held down. Whenever they change, or every frame
+pub fn setButtons(self: *Gameboy, held: std.EnumSet(Button)) void {
+    self.mmu.setButtons(held);
 }
 
 /// The sample rate the sound comes out at, 0 for none, which is the default

@@ -6,6 +6,7 @@ const assert = std.debug.assert;
 const Apu = @import("./apu.zig").Apu;
 const Cart = @import("./cart.zig").Cart;
 const Dma = @import("./dma.zig").Dma;
+const Joypad = @import("./joypad.zig").Joypad;
 const Timer = @import("./timer.zig").Timer;
 
 pub const Mmu = @This();
@@ -25,6 +26,9 @@ timer: Timer,
 
 /// NR10-NR52 and wave RAM, the APU goes by the timer's counter too
 apu: Apu,
+
+/// P1, and the buttons the frontend says are held
+joypad: Joypad,
 
 /// bytes sent over the serial port
 serial_out: std.ArrayList(u8),
@@ -72,6 +76,7 @@ pub fn init(allocator: std.mem.Allocator) !Mmu {
         .cart = null,
         .timer = .{},
         .apu = .{},
+        .joypad = .{},
         .dma = .{},
         .ppu_locks = .{},
         .if_lookahead = 0,
@@ -122,6 +127,7 @@ pub fn reset(self: *Mmu) void {
     // the timer's counted an M-cycle by the time the CPU fetches its first instruction
     self.timer = .{ .counter = 4 };
     self.apu.reset();
+    self.joypad = .{};
     self.dma = .{};
     self.ppu_locks = .{};
     self.if_lookahead = 0;
@@ -231,6 +237,11 @@ pub fn tick(self: *Mmu) void {
     self.serial_clock = serial_clock;
 }
 
+/// What the frontend says is held down. Pressing a button in a selected row requests the interrupt.
+pub fn setButtons(self: *Mmu, held: std.EnumSet(Joypad.Button)) void {
+    if (self.joypad.setHeld(held)) self.mem[IO.IF] |= IRQ.JOYPAD;
+}
+
 /// What OAM DMA reads from `addr`.
 pub fn dmaRead(self: *Mmu, addr: u16) u8 {
     return switch (Region.of(addr)) {
@@ -242,10 +253,7 @@ pub fn dmaRead(self: *Mmu, addr: u16) u8 {
 
 fn readIo(self: *Mmu, addr: u16) u8 {
     const value = switch (addr) {
-        // Joypad, there's no input yet so nothing is ever pressed
-        // https://gbdev.io/pandocs/Joypad_Input.html
-        // bits 5-4 select buttons/d-pad, 3-0 buttons (0 = pressed)
-        IO.P1 => (self.mem[IO.P1] & 0x30) | 0x0F,
+        IO.P1 => self.joypad.read(),
         IO.DIV, IO.TIMA, IO.TMA, IO.TAC => self.timer.read(addr),
         IO.NR10...IO.WAVE_RAM + 15 => self.apu.read(addr),
         else => self.mem[addr],
@@ -255,9 +263,10 @@ fn readIo(self: *Mmu, addr: u16) u8 {
 
 fn writeIo(self: *Mmu, addr: u16, value: u8) void {
     switch (addr) {
-        // Joypad, only the two select bits are writable
-        IO.P1 => {
-            self.mem[IO.P1] = value & 0x30;
+        // only the two select bits can be written, and selecting a row with a button held in it
+        // requests the interrupt
+        IO.P1 => if (self.joypad.write(value)) {
+            self.mem[IO.IF] |= IRQ.JOYPAD;
         },
         IO.DIV, IO.TIMA, IO.TMA, IO.TAC => {
             self.timer.write(addr, value);
@@ -697,4 +706,15 @@ test "the OAM bug garbles the row the OAM scan's reading, from the row before it
     const first_row = mmu.oam[0..8].*;
     mmu.corruptOam(.read);
     try testing.expectEqualSlices(u8, &first_row, mmu.oam[0..8]); // the first 2 objects are safe
+}
+
+test "a button pressed in a selected row shows in P1 and requests the joypad interrupt" {
+    var mmu = try Mmu.init(testing.allocator);
+    defer mmu.deinit();
+    mmu.write(IO.IF, 0);
+    mmu.write(IO.P1, 0x10); // the buttons row
+
+    mmu.setButtons(.initOne(.start));
+    try testing.expectEqual(0xD7, mmu.read(IO.P1)); // start is bit 3
+    try testing.expectEqual(IRQ.JOYPAD, mmu.read(IO.IF) & IRQ.JOYPAD);
 }

@@ -520,7 +520,6 @@ pub fn setup(self: *Cpu) void {
     // the bootrom unmaps itself as its very last instruction
     self.mmu.mem[IO.BANK] = 0x01;
 
-    self.mmu.mem[IO.P1] = 0xCF;
     self.mmu.mem[IO.SB] = 0x00;
     self.mmu.mem[IO.SC] = 0x7E;
     self.mmu.timer = .{ .counter = 0xABC8, .tima = 0x00, .tma = 0x00, .tac = 0xF8 }; // DIV is the counter's top byte
