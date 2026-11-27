@@ -21,6 +21,7 @@ pub const Gameboy = @This();
 
 test {
     // pull in all the tests
+    _ = @import("./alu.zig");
     _ = @import("./apu.zig");
     _ = @import("./cart.zig");
     _ = @import("./cpu.zig");

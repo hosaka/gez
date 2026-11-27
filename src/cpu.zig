@@ -151,8 +151,6 @@ test "Registers have the right width" {
     try testing.expectEqual(0x1200, regs.read(.HL));
 }
 
-test "ALU" {}
-
 /// A ROM-only cart with `code` at the entry point 0x0100
 fn testRom(code: []const u8) [0x8000]u8 {
     var rom: [0x8000]u8 = @splat(0);
