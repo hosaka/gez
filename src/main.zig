@@ -5,22 +5,20 @@ const cl = @import("zclay");
 const build_options = @import("build_options");
 const cli = @import("./cli.zig");
 const gb = @import("./gameboy.zig");
-const Ui = @import("./ui/layout.zig").Ui;
-const Settings = @import("./ui/layout.zig").Settings;
-const theme = @import("./ui/theme.zig");
+const ui = @import("./ui.zig");
 const Renderer = @import("./render/raylib.zig").Renderer;
 const audio = @import("./audio/miniaudio.zig");
 const input = @import("./input/raylib.zig");
 
 var gameboy: gb.Gameboy = undefined;
 var renderer: Renderer = .{};
-var ui: Ui = .{};
+var interface: ui.Ui = .{};
 
 test {
     // zig only runs tests in files that are referenced from a test, see gameboy.zig
     _ = gb;
     _ = cli;
-    _ = theme;
+    _ = ui;
     _ = @import("./png.zig");
     _ = @import("./testrom.zig");
 }
@@ -116,13 +114,13 @@ fn runRaylib(allocator: std.mem.Allocator, sound: bool) !void {
     defer rl.closeWindow();
     rl.setTargetFPS(60);
 
-    for (std.enums.values(theme.Text)) |text| {
+    for (std.enums.values(ui.Text)) |text| {
         try loadFont(@embedFile("resources/RobotoMono-Regular.ttf"), @backingInt(text), text.size());
     }
     try loadScreenTexture(gb.getScreenWidth(), gb.getScreenHeight());
 
     // audio volume
-    var volume: ?u8 = null;
+    var volume: ?f32 = null;
     var cursor: rl.MouseCursor = .default;
 
     while (!rl.windowShouldClose()) {
@@ -160,7 +158,7 @@ fn runRaylib(allocator: std.mem.Allocator, sound: bool) !void {
         if (sound) audio.queue(gameboy.audioFrames());
         gameboy.clearAudio();
 
-        const output = ui.layout(.{
+        const output = interface.layout(.{
             .width = @floatFromInt(rl.getScreenWidth()),
             .picture = &gameboy.ppu,
             .screen_width = gb.getScreenWidth(),
@@ -189,12 +187,12 @@ fn runRaylib(allocator: std.mem.Allocator, sound: bool) !void {
             cursor = wanted_cursor;
         }
         // Esc quits, unless the UI wants it to close something first
-        rl.setExitKey(if (ui.wantsCancel()) .null else .escape);
+        rl.setExitKey(if (interface.wantsCancel()) .null else .escape);
 
         // a volume that's being picked plays straight away.
-        const wanted_volume = ui.shown().volume;
+        const wanted_volume = interface.volume();
         if (sound and wanted_volume != volume) {
-            audio.setVolume(@as(f32, @floatFromInt(wanted_volume)) / Settings.max_volume);
+            audio.setVolume(wanted_volume);
             volume = wanted_volume;
         }
 
