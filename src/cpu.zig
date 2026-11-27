@@ -184,6 +184,28 @@ test "HALT waits for an interrupt, even with IME off" {
     try testing.expectEqual(0x0102, cpu.reg.pc);
 }
 
+test "an illegal opcode locks the CPU up, and an interrupt doesn't get it going again" {
+    var rom = testRom(&.{ 0xDD, 0x3C }); // illegal; inc a
+    var cart = try Cart.init(testing.allocator, &rom);
+    defer cart.deinit();
+    var mmu = try Mmu.init(testing.allocator);
+    defer mmu.deinit();
+    mmu.cart = &cart;
+    var cpu = try Cpu.init(&mmu);
+    cpu.setup();
+    cpu.reg.write(.A, 0);
+    testing.log_level = .err; // it warns about it
+
+    _ = cpu.tick(); // illegal
+    try testing.expect(cpu.locked);
+    cpu.ime = true;
+    mmu.write(IO.IE, IRQ.VBLANK);
+    mmu.write(IO.IF, IRQ.VBLANK);
+    for (0..10) |_| try testing.expectEqual(4, cpu.tick()); // time goes on
+    try testing.expectEqual(0x0101, cpu.reg.pc);
+    try testing.expectEqual(0, cpu.reg.read(.A));
+}
+
 test "HALT bug: byte after HALT is read twice" {
     var rom = testRom(&.{ 0x76, 0x3C, 0x00 }); // halt; inc a; nop
     var cart = try Cart.init(testing.allocator, &rom);
@@ -241,6 +263,7 @@ halt: bool,
 halt_started: ?bool, // HALT has just run, with IME as it was then
 halt_bug: bool,
 breakpoint: bool, // set when the CPU runs `LD B,B` (test ROMs and debuggers use it as a breakpoint)
+locked: bool, // an illegal opcode's hung it, till the power's switched off
 ppu: ?*Ppu, // the hardware runs off the same clock, null for CPU only tests
 
 pub fn init(mmu: *Mmu) !Cpu {
@@ -255,6 +278,7 @@ pub fn init(mmu: *Mmu) !Cpu {
         .halt_started = null,
         .halt_bug = false,
         .breakpoint = false,
+        .locked = false,
         .ppu = null,
     };
 }
@@ -268,6 +292,9 @@ pub fn tick(self: *Cpu) usize {
 }
 
 fn step(self: *Cpu) void {
+    // nothing gets a locked up CPU going again, not even an interrupt, but time goes on
+    if (self.locked) return self.cycle();
+
     // was there an EI right before this instruction?
     const enable_ime = self.ime_scheduled;
 
@@ -415,12 +442,6 @@ pub fn cycle(self: *Cpu) void {
     self.mmu.tick(); // timer, DMA
     if (self.ppu) |ppu| ppu.tick(4);
     self.ticks += 4;
-}
-
-pub fn dump(self: *Cpu) void {
-    std.debug.print(
-        \\ SP {x}
-    , .{self.reg.sp});
 }
 
 /// Setup registers and MMIO, if not using bootrom.

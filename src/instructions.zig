@@ -1375,12 +1375,12 @@ fn set(comptime bit_num: u3, comptime reg: Reg) Instruction {
     }.exec;
 }
 
+/// The opcodes the CPU doesn't have lock it up
+/// https://gbdev.io/pandocs/CPU_Comparison_with_Z80.html
 fn illegal(cpu: *Cpu) void {
-    const opcode = cpu.mmu.read(cpu.reg.pc -% 1);
-    std.debug.print(
-        \\ Illegal opcode: [{x}]
-    , .{opcode});
-    cpu.dump();
+    const address = cpu.reg.pc -% 1;
+    std.log.warn("illegal opcode 0x{X:0>2} at 0x{X:0>4}, the CPU's locked up", .{ cpu.mmu.read(address), address });
+    cpu.locked = true;
 }
 
 fn apply_offset(addr: u16, offset: u8) u16 {
