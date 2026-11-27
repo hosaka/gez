@@ -7,6 +7,7 @@ const Apu = @import("./apu.zig").Apu;
 const Cart = @import("./cart.zig").Cart;
 const Dma = @import("./dma.zig").Dma;
 const Joypad = @import("./joypad.zig").Joypad;
+const Serial = @import("./serial.zig").Serial;
 const Timer = @import("./timer.zig").Timer;
 
 pub const Mmu = @This();
@@ -30,12 +31,8 @@ apu: Apu,
 /// P1, and the buttons the frontend says are held
 joypad: Joypad,
 
-/// bytes sent over the serial port
-serial_out: std.ArrayList(u8),
-/// bits of the transfer still to go, 0 if there isn't one
-serial_bits: u4,
-/// the counter bit the serial clock comes from, as of the last M-cycle
-serial_clock: bool,
+/// SB and SC, and what's been sent over them
+serial: Serial,
 
 /// OAM DMA, it copies into OAM over the bus
 dma: Dma,
@@ -82,9 +79,7 @@ pub fn init(allocator: std.mem.Allocator) !Mmu {
         .if_lookahead = 0,
         .stat_written = false,
         .oam_scan_row = null,
-        .serial_out = .empty,
-        .serial_bits = 0,
-        .serial_clock = false,
+        .serial = .{},
         .rom0 = Region.rom0.slice(block),
         .rom1 = Region.rom1.slice(block),
         .vram = Region.vram.slice(block),
@@ -133,13 +128,11 @@ pub fn reset(self: *Mmu) void {
     self.if_lookahead = 0;
     self.stat_written = false;
     self.oam_scan_row = null;
-    self.serial_out.clearRetainingCapacity();
-    self.serial_bits = 0;
-    self.serial_clock = false;
+    self.serial.reset();
 }
 
 pub fn deinit(self: *Mmu) void {
-    self.serial_out.deinit(self.allocator);
+    self.serial.deinit(self.allocator);
     self.allocator.free(self.mem);
 }
 
@@ -221,20 +214,7 @@ pub fn tick(self: *Mmu) void {
     }
     self.apu.tick(self.timer.counter);
     self.dma.tick(self);
-
-    // The serial clock is bit 8 of the same counter as DIV, so its bits line up with when
-    // the console was switched on, not with when the transfer started. Nothing's on the other
-    // end, so 1s come in.
-    const serial_clock = self.timer.counter & 0x100 != 0;
-    if (self.serial_clock and !serial_clock and self.serial_bits > 0) {
-        self.mem[IO.SB] = self.mem[IO.SB] << 1 | 1;
-        self.serial_bits -= 1;
-        if (self.serial_bits == 0) {
-            self.mem[IO.SC] &= 0x7F; // done
-            self.mem[IO.IF] |= IRQ.SERIAL;
-        }
-    }
-    self.serial_clock = serial_clock;
+    if (self.serial.tick(self.timer.counter)) self.mem[IO.IF] |= IRQ.SERIAL;
 }
 
 /// What the frontend says is held down. Pressing a button in a selected row requests the interrupt.
@@ -254,6 +234,7 @@ pub fn dmaRead(self: *Mmu, addr: u16) u8 {
 fn readIo(self: *Mmu, addr: u16) u8 {
     const value = switch (addr) {
         IO.P1 => self.joypad.read(),
+        IO.SB, IO.SC => self.serial.read(addr),
         IO.DIV, IO.TIMA, IO.TMA, IO.TAC => self.timer.read(addr),
         IO.NR10...IO.WAVE_RAM + 15 => self.apu.read(addr),
         else => self.mem[addr],
@@ -294,15 +275,8 @@ fn writeIo(self: *Mmu, addr: u16, value: u8) void {
         IO.NR10...IO.WAVE_RAM + 15 => {
             self.apu.write(addr, value);
         },
-        // Serial transfer with no link cable, so whatever's sent is just collected. With the
-        // internal clock the 8 bits go at 8192 Hz, see `tick`.
-        // https://gbdev.io/pandocs/Serial_Data_Transfer_(Link_Cable).html
-        IO.SC => {
-            self.mem[IO.SC] = value;
-            if (value & 0x81 == 0x81) {
-                self.serial_out.append(self.allocator, self.mem[IO.SB]) catch {}; // dropping output is fine
-                self.serial_bits = 8;
-            }
+        IO.SB, IO.SC => {
+            self.serial.write(self.allocator, addr, value);
         },
         // Unmap bootrom
         IO.BANK => {
@@ -685,7 +659,7 @@ test "a serial transfer takes 8 ticks of the 8192 Hz clock, which runs off DIV's
     try testing.expectEqual(0x7F, mmu.read(IO.SC)); // done, with the unused bits reading 1
     try testing.expect(mmu.mem[IO.IF] & IRQ.SERIAL != 0);
     try testing.expectEqual(0xFF, mmu.read(IO.SB)); // nothing on the other end
-    try testing.expectEqualSlices(u8, &.{0x42}, mmu.serial_out.items);
+    try testing.expectEqualSlices(u8, &.{0x42}, mmu.serial.out.items);
 }
 
 test "the OAM bug garbles the row the OAM scan's reading, from the row before it" {

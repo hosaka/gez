@@ -121,11 +121,11 @@ fn reset(self: *Gameboy) !void {
 /// Bytes sent over the serial port
 /// The caller must print/consume them before calling `clearSerial()`
 pub fn serialOutput(self: *Gameboy) []const u8 {
-    return self.mmu.serial_out.items;
+    return self.mmu.serial.out.items;
 }
 
 pub fn clearSerial(self: *Gameboy) void {
-    self.mmu.serial_out.clearRetainingCapacity();
+    self.mmu.serial.out.clearRetainingCapacity();
 }
 
 /// The buttons held down. Whenever they change, or every frame
