@@ -12,13 +12,14 @@ const input = @import("./input/raylib.zig");
 
 var gameboy: gb.Gameboy = undefined;
 var renderer: Renderer = .{};
-var interface: ui.Ui = .{};
+var interface: ui.Ui = .{ .bindings = input.default_bindings };
 
 test {
     // zig only runs tests in files that are referenced from a test, see gameboy.zig
     _ = gb;
     _ = cli;
     _ = ui;
+    _ = input;
     _ = @import("./png.zig");
     _ = @import("./testrom.zig");
 }
@@ -198,7 +199,7 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
         }
 
         // the keyboard's the UI's while the picker's open
-        gameboy.setButtons(if (interface.capturesKeys()) .empty else input.held(presses));
+        gameboy.setButtons(if (interface.capturesKeys()) .empty else input.held(presses, interface.bindings));
         gameboy.tick(delta_sec);
 
         logSerial(&gameboy);
@@ -225,6 +226,8 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
                 .released = rl.isMouseButtonReleased(.left),
             },
             .keys = pressedKeys(presses),
+            .key_pressed = presses.first(),
+            .key_name = input.keyName,
             .measure_text = Renderer.measureText,
         });
 

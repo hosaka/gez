@@ -13,6 +13,10 @@ const button = @import("ui/button.zig").button;
 const isRomName = @import("ui/listing.zig").isRomName;
 const screen = @import("ui/screen.zig").screen;
 const Settings = @import("ui/settings.zig").Settings;
+const Controls = @import("ui/controls.zig").Controls;
+const Bindings = @import("input/bindings.zig").Bindings;
+const Key = @import("input/bindings.zig").Key;
+const KeyName = @import("input/bindings.zig").KeyName;
 
 pub const Ui = @This();
 
@@ -22,6 +26,7 @@ pub const Text = @import("ui/theme.zig").Text;
 test {
     _ = @import("ui/theme.zig");
     _ = @import("ui/listing.zig");
+    _ = @import("ui/controls.zig");
 }
 
 const rail_height = 44;
@@ -53,6 +58,9 @@ pub const Frame = struct {
     dropping: bool,
     pointer: Pointer.State,
     keys: Keys,
+    /// one of the keys pressed since the last frame, for a control waiting for its key
+    key_pressed: ?Key,
+    key_name: KeyName,
     measure_text: MeasureText,
 };
 
@@ -66,6 +74,10 @@ pub const Output = struct {
 settings: Settings = .{},
 /// the settings being edited in the popover, null while it's closed
 draft: ?Settings = null,
+/// which key plays each of the Game Boy's buttons
+bindings: Bindings,
+/// the controls being edited in their drop-down, null while it's closed
+controls: ?Controls = null,
 picker: ?Picker = null,
 /// where the picker was when it was closed, it opens there again
 picker_directory: ?[]u8 = null,
@@ -85,7 +97,7 @@ pub fn deinit(self: *Ui, gpa: std.mem.Allocator) void {
 
 /// Whether the UI is capturing the keys and the Gameboy itself.
 pub fn capturesKeys(self: *const Ui) bool {
-    return self.picker != null;
+    return self.picker != null or self.controls != null;
 }
 
 /// How loud to play, from 0 for silent to 1 for full. While the settings are open it's the one
@@ -105,6 +117,7 @@ fn shown(self: *const Ui) Settings {
 pub fn openPicker(self: *Ui, gpa: std.mem.Allocator, io: std.Io, directory: []const u8) !void {
     if (self.picker != null) return;
     self.draft = null;
+    self.controls = null;
     self.picker = try .open(gpa, io, self.picker_directory orelse directory);
 }
 
@@ -164,11 +177,22 @@ pub fn layout(self: *Ui, frame: Frame) Output {
         },
     };
 
-    // the popover closes like Cancel with Esc or a click anywhere else
+    // the drop-downs close like Cancel with Esc or a click anywhere else
     if (self.draft != null) {
-        const outside = frame.pointer.pressed and
-            !cl.pointerOver(Settings.popoverId()) and !cl.pointerOver(settingsButtonId());
-        if (frame.keys.escape or outside) self.draft = null;
+        if (frame.keys.escape or clickedOutside(frame, Settings.popoverId(), settingsButtonId())) self.draft = null;
+    }
+    if (self.controls) |*controls| {
+        const outside = clickedOutside(frame, Controls.popoverId(), controlsButtonId());
+        if (controls.waiting != null and !outside) {
+            // a button waiting for its key gets the next one, Esc stops it waiting
+            if (frame.keys.escape) {
+                controls.waiting = null;
+            } else if (frame.key_pressed) |key| {
+                controls.bind(key);
+            }
+        } else if (frame.keys.escape or outside) {
+            self.controls = null;
+        }
     }
 
     const current = self.shown();
@@ -232,7 +256,21 @@ fn rail(self: *Ui, ctx: Context, frame: Frame) ?Action {
             action = .open_picker;
         }
 
-        // the popover hangs off this
+        // the drop-downs hang off these
+        cl.UI()(.{ .id = .ID("ControlsAnchor") })({
+            if (button(ctx, controlsButtonId(), "Controls", .{ .looks = ctx.theme.ghost, .selected = self.controls != null })) {
+                self.controls = if (self.controls == null) .{ .bindings = self.bindings } else null;
+            }
+            if (self.controls) |*controls| switch (controls.popover(ctx, frame.key_name)) {
+                .none => {},
+                .cancel => self.controls = null,
+                .save => {
+                    self.bindings = controls.bindings;
+                    self.controls = null;
+                },
+            };
+        });
+
         cl.UI()(.{ .id = .ID("SettingsAnchor") })({
             if (button(ctx, settingsButtonId(), "Settings", .{ .looks = ctx.theme.ghost, .selected = self.draft != null })) {
                 self.draft = if (self.draft == null) self.settings else null;
@@ -254,4 +292,13 @@ fn rail(self: *Ui, ctx: Context, frame: Frame) ?Action {
 
 fn settingsButtonId() cl.ElementId {
     return .ID("SettingsButton");
+}
+
+fn controlsButtonId() cl.ElementId {
+    return .ID("ControlsButton");
+}
+
+/// A click that isn't in the drop-down or on the button that opened it
+fn clickedOutside(frame: Frame, popover_id: cl.ElementId, button_id: cl.ElementId) bool {
+    return frame.pointer.pressed and !cl.pointerOver(popover_id) and !cl.pointerOver(button_id);
 }

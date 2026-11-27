@@ -5,18 +5,24 @@ const std = @import("std");
 const rl = @import("raylib");
 
 const Button = @import("../joypad.zig").Button;
+const Bindings = @import("bindings.zig").Bindings;
+const Key = @import("bindings.zig").Key;
 
 /// mGBA's keys
-const keys = [_]struct { rl.KeyboardKey, Button }{
-    .{ .right, .right },
-    .{ .left, .left },
-    .{ .up, .up },
-    .{ .down, .down },
-    .{ .x, .a },
-    .{ .z, .b },
-    .{ .backspace, .select },
-    .{ .enter, .start },
-};
+pub const default_bindings: Bindings = .init(.{
+    .right = code(.right),
+    .left = code(.left),
+    .up = code(.up),
+    .down = code(.down),
+    .a = code(.x),
+    .b = code(.z),
+    .select = code(.backspace),
+    .start = code(.enter),
+});
+
+fn code(key: rl.KeyboardKey) Key {
+    return @intCast(@backingInt(key));
+}
 
 /// The face buttons where they are on the console, A on the right and B below it to the left
 const gamepad_buttons = [_]struct { rl.GamepadButton, Button }{
@@ -46,24 +52,32 @@ pub const Presses = struct {
         while (true) {
             const key = rl.getKeyPressed();
             if (key == .null) break;
-            const code: usize = @intCast(@backingInt(key));
-            if (code < max_keys) presses.keys.set(code);
+            if (code(key) < max_keys) presses.keys.set(code(key));
         }
         return presses;
     }
 
     pub fn has(self: Presses, key: rl.KeyboardKey) bool {
-        const code: usize = @intCast(@backingInt(key));
-        return code < max_keys and self.keys.isSet(code);
+        return self.hasCode(code(key));
+    }
+
+    fn hasCode(self: Presses, key: Key) bool {
+        return key < max_keys and self.keys.isSet(key);
+    }
+
+    /// One of the keys, for a binding to take
+    pub fn first(self: Presses) ?Key {
+        return @intCast(self.keys.findFirstSet() orelse return null);
     }
 };
 
 /// A key that went down since the last frame counts as held for this one, even if it's already
 /// back up, so the shortest tap still lasts a frame
-pub fn held(presses: Presses) std.EnumSet(Button) {
+pub fn held(presses: Presses, bindings: Bindings) std.EnumSet(Button) {
     var buttons: std.EnumSet(Button) = .empty;
-    for (keys) |key| {
-        if (rl.isKeyDown(key[0]) or presses.has(key[0])) buttons.insert(key[1]);
+    for (std.enums.values(Button)) |button| {
+        const key = bindings.get(button);
+        if (rl.isKeyDown(@fromBackingInt(key)) or presses.hasCode(key)) buttons.insert(button);
     }
 
     const gamepad = 0;
@@ -78,4 +92,58 @@ pub fn held(presses: Presses) std.EnumSet(Button) {
     if (y > stick_dead_zone) buttons.insert(.down);
     if (y < -stick_dead_zone) buttons.insert(.up);
     return buttons;
+}
+
+/// The key's name, as it's printed on a US keyboard. raylib (GLFW) codes keys by where they are on
+/// one, whatever the layout.
+pub fn keyName(key: Key) []const u8 {
+    for (key_names) |entry| {
+        if (entry.key == key) return entry.name;
+    }
+    return "?";
+}
+
+const key_names = names: {
+    @setEvalBranchQuota(100_000);
+    const keys = @typeInfo(rl.KeyboardKey).@"enum";
+    var names: [keys.field_names.len]struct { key: Key, name: []const u8 } = undefined;
+    for (keys.field_names, keys.field_values, &names) |tag, value, *name| name.* = .{ .key = value, .name = nameOf(tag) };
+    break :names names;
+};
+
+/// A name from raylib's for the key: the character for a letter, digit or symbol, otherwise its
+/// words spelled out
+fn nameOf(comptime tag: []const u8) []const u8 {
+    const symbols = .{
+        .{ "apostrophe", "'" }, .{ "comma", "," },         .{ "minus", "-" }, .{ "period", "." },
+        .{ "slash", "/" },      .{ "semicolon", ";" },     .{ "equal", "=" }, .{ "left_bracket", "[" },
+        .{ "backslash", "\\" }, .{ "right_bracket", "]" }, .{ "grave", "`" }, .{ "zero", "0" },
+        .{ "one", "1" },        .{ "two", "2" },           .{ "three", "3" }, .{ "four", "4" },
+        .{ "five", "5" },       .{ "six", "6" },           .{ "seven", "7" }, .{ "eight", "8" },
+        .{ "nine", "9" },       .{ "kb_menu", "Menu" },
+    };
+    inline for (symbols) |symbol| {
+        if (std.mem.eql(u8, tag, symbol[0])) return symbol[1];
+    }
+    if (std.mem.startsWith(u8, tag, "kp_")) {
+        const rest = nameOf(tag["kp_".len..]);
+        return "Keypad " ++ .{std.ascii.toLower(rest[0])} ++ rest[1..];
+    }
+
+    var name = tag[0..tag.len].*;
+    name[0] = std.ascii.toUpper(name[0]);
+    for (&name) |*char| {
+        if (char.* == '_') char.* = ' ';
+    }
+    const spelled = name;
+    return &spelled;
+}
+
+test "keys are named the way they're printed" {
+    try std.testing.expectEqualStrings("Z", keyName(code(.z)));
+    try std.testing.expectEqualStrings("Backspace", keyName(code(.backspace)));
+    try std.testing.expectEqualStrings("Left shift", keyName(code(.left_shift)));
+    try std.testing.expectEqualStrings("/", keyName(code(.slash)));
+    try std.testing.expectEqualStrings("Keypad 7", keyName(code(.kp_7)));
+    try std.testing.expectEqualStrings("Keypad enter", keyName(code(.kp_enter)));
 }

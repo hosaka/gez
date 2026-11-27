@@ -29,6 +29,8 @@ pub const Options = struct {
     size: Size = .regular,
     /// drawn held down, for a button whose popover is open
     selected: bool = false,
+    /// for buttons lined up in a column, the label's centred in it
+    width: ?f32 = null,
 };
 
 /// Returns true when it's clicked
@@ -45,9 +47,9 @@ pub fn button(ctx: Context, id: cl.ElementId, label: []const u8, options: Option
     cl.UI()(.{
         .id = id,
         .layout = .{
-            .sizing = .{ .h = .fixed(@floatFromInt(height)) },
+            .sizing = .{ .w = if (options.width) |width| .fixed(width) else .fit, .h = .fixed(@floatFromInt(height)) },
             .padding = .axes(0, 12),
-            .child_alignment = .{ .y = .center },
+            .child_alignment = .{ .x = .center, .y = .center },
         },
         .background_color = look.fill,
         .corner_radius = .all(@floatFromInt(height / 2)),
