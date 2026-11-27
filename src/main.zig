@@ -71,7 +71,7 @@ fn load(allocator: std.mem.Allocator, io: std.Io, args: cli.Args, options: cli.L
     try gameboy.init(allocator);
     defer gameboy.deinit();
     try gameboy.insertCart(&cart);
-    try gameboy.powerOn(.{ .skip_bootrom = options.skip_bootrom });
+    try gameboy.powerOn(.{ .skip_bootrom = options.skip_bootrom, .fixed = args.fixed });
 
     // it carries on without sound if there's no device to play it on
     const sound = if (audio.init(allocator)) true else |err| no_sound: {

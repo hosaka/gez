@@ -229,6 +229,42 @@ test "HALT bug: byte after HALT is read twice" {
     try testing.expectEqual(0x0102, cpu.reg.pc);
 }
 
+test "with the HALT bug fixed, the byte after HALT is read once" {
+    var rom = testRom(&.{ 0x76, 0x3C, 0x00 }); // halt; inc a; nop
+    var cart = try Cart.init(testing.allocator, &rom);
+    defer cart.deinit();
+    var mmu = try Mmu.init(testing.allocator);
+    defer mmu.deinit();
+    mmu.cart = &cart;
+    var cpu = try Cpu.init(&mmu);
+    cpu.setup();
+    cpu.fixed.insert(.halt);
+    cpu.reg.write(.A, 0);
+    mmu.write(IO.IE, IRQ.VBLANK);
+    mmu.write(IO.IF, IRQ.VBLANK);
+
+    _ = cpu.tick(); // halt
+    _ = cpu.tick(); // inc a
+    _ = cpu.tick(); // nop
+    try testing.expectEqual(1, cpu.reg.read(.A));
+    try testing.expectEqual(0x0103, cpu.reg.pc);
+}
+
+test "with the OAM bug fixed, the CPU leaves OAM alone during the OAM scan" {
+    var mmu = try Mmu.init(testing.allocator);
+    defer mmu.deinit();
+    var cpu = try Cpu.init(&mmu);
+    for (mmu.oam, 0..) |*byte, i| byte.* = @intCast(i);
+    mmu.oam_scan_row = 2;
+
+    cpu.fixed.insert(.oam);
+    cpu.oamBug(0xFE00, .write);
+    try testing.expectEqual(0x10, mmu.oam[0x10]);
+    cpu.fixed.remove(.oam);
+    cpu.oamBug(0xFE00, .write);
+    try testing.expect(mmu.oam[0x10] != 0x10);
+}
+
 test "HALT bug: EI right before HALT returns to the HALT" {
     var rom = testRom(&.{ 0xFB, 0x76, 0x00 }); // ei; halt; nop
     var cart = try Cart.init(testing.allocator, &rom);
@@ -253,6 +289,19 @@ test "HALT bug: EI right before HALT returns to the HALT" {
 
 pub const Cpu = @This();
 
+/// The DMG's bugs that can be fixed, to leave them out
+pub const Bug = enum {
+    halt,
+    oam,
+
+    pub fn description(bug: Bug) []const u8 {
+        return switch (bug) {
+            .halt => "HALT with IME off and an interrupt pending runs the next byte twice",
+            .oam => "the CPU touching FE00-FEFF during the OAM scan garbles OAM",
+        };
+    }
+};
+
 reg: Registers,
 mmu: *Mmu,
 ticks: usize,
@@ -264,6 +313,7 @@ halt_started: ?bool, // HALT has just run, with IME as it was then
 halt_bug: bool,
 breakpoint: bool, // set when the CPU runs `LD B,B` (test ROMs and debuggers use it as a breakpoint)
 locked: bool, // an illegal opcode's hung it, till the power's switched off
+fixed: std.EnumSet(Bug), // the bugs it leaves out
 ppu: ?*Ppu, // the hardware runs off the same clock, null for CPU only tests
 
 pub fn init(mmu: *Mmu) !Cpu {
@@ -279,6 +329,7 @@ pub fn init(mmu: *Mmu) !Cpu {
         .halt_bug = false,
         .breakpoint = false,
         .locked = false,
+        .fixed = .empty,
         .ppu = null,
     };
 }
@@ -313,7 +364,7 @@ fn step(self: *Cpu) void {
             self.halt_started = null;
             if (pending == 0) return;
             self.halt = false;
-            if (!ime) self.halt_bug = true;
+            if (!ime and !self.fixed.contains(.halt)) self.halt_bug = true;
         } else {
             if (pending & ~self.mmu.if_lookahead == 0) return;
             self.halt = false;
@@ -404,6 +455,7 @@ pub fn readIncrementing(self: *Cpu, address: u16) u8 {
 /// OAM bug like a write would.
 /// https://gbdev.io/pandocs/OAM_Corruption_Bug.html#accurate-description
 pub fn oamBug(self: *Cpu, address: u16, access: OamAccess) void {
+    if (self.fixed.contains(.oam)) return;
     switch (Region.of(address)) {
         .oam, .unusable => self.mmu.corruptOam(access),
         else => {},

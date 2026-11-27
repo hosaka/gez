@@ -2,6 +2,7 @@ const std = @import("std");
 
 pub const Cart = @import("./cart.zig").Cart;
 pub const AudioFrame = @import("./apu.zig").Frame;
+pub const Bug = @import("./cpu.zig").Bug;
 const Cpu = @import("./cpu.zig").Cpu;
 const Mmu = @import("./memory.zig").Mmu;
 const Ppu = @import("./ppu.zig").Ppu;
@@ -39,6 +40,8 @@ powered_on: bool,
 pub const Options = struct {
     /// start at 0x0100 with the post-bootrom registers set
     skip_bootrom: bool = false,
+    /// the DMG's bugs to leave out
+    fixed: std.EnumSet(Bug) = .empty,
 };
 
 /// A console switched off, with nothing in the cartridge slot.
@@ -82,6 +85,7 @@ pub fn powerOn(self: *Gameboy, options: Options) !void {
     if (self.powered_on) return;
 
     try self.reset();
+    self.cpu.fixed = options.fixed;
     if (self.mmu.cart) |cart| {
         cart.powerOn();
     }

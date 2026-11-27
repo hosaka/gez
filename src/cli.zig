@@ -5,12 +5,14 @@ const std = @import("std");
 const clap = @import("clap");
 
 const Backend = @import("./render.zig").Backend;
+const Bug = @import("./gameboy.zig").Bug;
 
 pub const Command = enum { load, version };
 
 /// What the command line asks for
 pub const Args = struct {
     renderer: Backend = .raylib,
+    fixed: std.EnumSet(Bug) = .empty,
     action: Action,
 };
 
@@ -33,18 +35,29 @@ const main_params = clap.parseParamsComptime(
     \\    --version              Print gez version.
     \\    --renderer <renderer>  What draws the screen, raylib by default. This gez has
 ++ " " ++ renderer_names ++ ".\n" ++
+    \\    --fix <bug>...         Leave out one of the DMG bugs, see below. Multiple flags can be passed.
     \\<command>
     \\
 );
 
-/// The renderers this gez has, for the help and errors
-const renderer_names = names: {
-    var list: []const u8 = "";
-    for (std.enums.values(Backend)) |backend| {
-        if (backend.builtIn()) list = list ++ (if (list.len == 0) "" else ", ") ++ @tagName(backend);
+/// For the help and errors
+const renderer_names = names(Backend, Backend.builtIn);
+const bug_names = names(Bug, null);
+
+/// The names of `E`'s values that `keep`, like "a, b and c"
+fn names(comptime E: type, comptime keep: ?fn (E) bool) []const u8 {
+    comptime {
+        var kept: []const []const u8 = &.{};
+        for (std.enums.values(E)) |value| {
+            if (keep == null or keep.?(value)) kept = kept ++ .{@tagName(value)};
+        }
+        var list: []const u8 = "";
+        for (kept, 0..) |name, i| {
+            list = list ++ (if (i == 0) "" else if (i == kept.len - 1) " and " else ", ") ++ name;
+        }
+        return list;
     }
-    break :names list;
-};
+}
 
 const load_params = clap.parseParamsComptime(
     \\-h, --help          Show this help.
@@ -59,7 +72,12 @@ const version_params = clap.parseParamsComptime(
 );
 
 /// Values are all taken as strings, and checked here so the errors can say which option it was
-const parsers = .{ .command = clap.parsers.string, .rom = clap.parsers.string, .renderer = clap.parsers.string };
+const parsers = .{
+    .command = clap.parsers.string,
+    .rom = clap.parsers.string,
+    .renderer = clap.parsers.string,
+    .bug = clap.parsers.string,
+};
 
 pub const Error = error{ InvalidArguments, OutOfMemory };
 
@@ -78,10 +96,11 @@ pub fn parse(gpa: std.mem.Allocator, args: []const []const u8, err: *std.Io.Writ
     if (res.args.help != 0) return .{ .action = .{ .help = null } };
     if (res.args.version != 0) return .{ .action = .version };
     const renderer = try parseRenderer(res.args.renderer, err);
+    const fixed = try parseFixes(res.args.fix, err);
     const first = res.positionals[0] orelse return invalid(err, "it needs a command or a ROM", .{});
     const command = std.meta.stringToEnum(Command, first) orelse
-        return .{ .renderer = renderer, .action = try parseLoad(gpa, &iter, first, err) };
-    return .{ .renderer = renderer, .action = switch (command) {
+        return .{ .renderer = renderer, .fixed = fixed, .action = try parseLoad(gpa, &iter, first, err) };
+    return .{ .renderer = renderer, .fixed = fixed, .action = switch (command) {
         .load => try parseLoad(gpa, &iter, null, err),
         .version => try parseVersion(gpa, &iter, err),
     } };
@@ -93,6 +112,15 @@ fn parseRenderer(name: ?[]const u8, err: *std.Io.Writer) error{InvalidArguments}
         return invalid(err, "--renderer: no renderer called '{s}', this gez has " ++ renderer_names, .{given});
     if (!backend.builtIn()) return invalid(err, "--renderer: this gez was built without {s}", .{given});
     return backend;
+}
+
+fn parseFixes(bugs: []const []const u8, err: *std.Io.Writer) error{InvalidArguments}!std.EnumSet(Bug) {
+    var fixed: std.EnumSet(Bug) = .empty;
+    for (bugs) |name| {
+        fixed.insert(std.meta.stringToEnum(Bug, name) orelse
+            return invalid(err, "--fix: no bug called '{s}', available: " ++ bug_names, .{name}));
+    }
+    return fixed;
 }
 
 /// `rom` is from `gez ROM`, the short way of saying `gez load ROM`
@@ -153,7 +181,10 @@ pub fn printHelp(out: *std.Io.Writer, command: ?Command) !void {
             \\Options:
             \\
         );
-        return clap.help(out, clap.Help, main_params[0 .. main_params.len - 1], options);
+        try clap.help(out, clap.Help, main_params[0 .. main_params.len - 1], options);
+        try out.writeAll("\nBugs for --fix:\n");
+        for (std.enums.values(Bug)) |bug| try out.print("    {s: <8}{s}\n", .{ @tagName(bug), bug.description() });
+        return;
     }) {
         .load => {
             try out.writeAll("Usage: gez [OPTIONS] load [LOAD OPTIONS] ROM\n\nRuns a ROM.\n\nLoad options:\n");
@@ -206,6 +237,13 @@ test "--renderer picks one of the renderers this gez has" {
     try testing.expectEqual(.raylib, (try testParse(&.{ "--renderer=raylib", "tetris.gb" })).renderer);
     try testing.expectEqual(.raylib, (try testParse(&.{ "--renderer", "raylib", "load", "tetris.gb" })).renderer);
     try expectInvalid(&.{ "--renderer=sdl", "tetris.gb" }, "gez: --renderer: no renderer called 'sdl', this gez has raylib\nSee gez --help\n");
+}
+
+test "--fix names the bugs to leave out" {
+    try testing.expectEqual(0, (try testParse(&.{"tetris.gb"})).fixed.count());
+    const fixed = (try testParse(&.{ "--fix=halt", "--fix", "oam", "tetris.gb" })).fixed;
+    try testing.expect(fixed.contains(.halt) and fixed.contains(.oam));
+    try expectInvalid(&.{ "--fix=stat", "tetris.gb" }, "gez: --fix: no bug called 'stat', available: halt and oam\nSee gez --help\n");
 }
 
 test "mistakes say what's wrong" {
