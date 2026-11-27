@@ -1,3 +1,5 @@
+//! The CPU's bus: what's at each address, and the timer, APU, DMA and serial port on it.
+
 const std = @import("std");
 const assert = std.debug.assert;
 
@@ -6,340 +8,340 @@ const Cart = @import("./cart.zig").Cart;
 const Dma = @import("./dma.zig").Dma;
 const Timer = @import("./timer.zig").Timer;
 
-pub const Mmu = struct {
-    // 65,536 bits can be accessed by the 8 bit cpu with a 16 bit bus
-    const memsize = 0x10000;
+pub const Mmu = @This();
 
-    mem: []u8,
-    allocator: std.mem.Allocator,
+// 65,536 bytes can be accessed by the 8 bit cpu with a 16 bit bus
+const memsize = 0x10000;
 
-    /// The cartridge slot, the cart sits on the bus at 0000-7FFF and A000-BFFF.
-    /// Use `Gameboy.insertCart()/ejectCart()` rather than setting this directly.
-    cart: ?*Cart,
+mem: []u8,
+allocator: std.mem.Allocator,
 
-    /// DIV, TIMA, TMA and TAC
-    timer: Timer,
+/// The cartridge slot, the cart sits on the bus at 0000-7FFF and A000-BFFF.
+/// Use `Gameboy.insertCart()/ejectCart()` rather than setting this directly.
+cart: ?*Cart,
 
-    /// NR10-NR52 and wave RAM, the APU goes by the timer's counter too
-    apu: Apu,
+/// DIV, TIMA, TMA and TAC
+timer: Timer,
 
-    /// bytes sent over the serial port
-    serial_out: std.ArrayList(u8),
-    /// bits of the transfer still to go, 0 if there isn't one
-    serial_bits: u4,
-    /// the counter bit the serial clock comes from, as of the last M-cycle
-    serial_clock: bool,
+/// NR10-NR52 and wave RAM, the APU goes by the timer's counter too
+apu: Apu,
 
-    /// OAM DMA, it copies into OAM over the bus
-    dma: Dma,
+/// bytes sent over the serial port
+serial_out: std.ArrayList(u8),
+/// bits of the transfer still to go, 0 if there isn't one
+serial_bits: u4,
+/// the counter bit the serial clock comes from, as of the last M-cycle
+serial_clock: bool,
 
-    /// what the PPU's using, so the CPU can't
-    ppu_locks: PpuLocks,
+/// OAM DMA, it copies into OAM over the bus
+dma: Dma,
 
-    /// Bits of IF set this M-cycle that a halted CPU doesn't see till the next
-    if_lookahead: u8,
+/// what the PPU's using, so the CPU can't
+ppu_locks: PpuLocks,
 
-    /// STAT was just written, see `writeIo`
-    stat_written: bool,
+/// Bits of IF set this M-cycle that a halted CPU doesn't see till the next
+if_lookahead: u8,
 
-    /// the row of OAM the OAM scan's reading this M-cycle, null if it isn't
-    oam_scan_row: ?u8,
+/// STAT was just written, see `writeIo`
+stat_written: bool,
 
-    rom0: []u8,
-    rom1: []u8,
-    vram: []u8,
-    ram: []u8,
-    wram0: []u8,
-    wram1: []u8,
-    echo: []u8,
-    oam: []u8,
-    unused: []u8,
-    mmio: []u8,
-    hram: []u8,
-    ie: []u8,
+/// the row of OAM the OAM scan's reading this M-cycle, null if it isn't
+oam_scan_row: ?u8,
 
-    pub fn init(allocator: std.mem.Allocator) !Mmu {
-        const block = try allocator.alloc(u8, memsize);
-        std.log.debug("allocated {} bytes to MMU", .{block.len});
-        errdefer allocator.free(block);
+rom0: []u8,
+rom1: []u8,
+vram: []u8,
+ram: []u8,
+wram0: []u8,
+wram1: []u8,
+echo: []u8,
+oam: []u8,
+unused: []u8,
+mmio: []u8,
+hram: []u8,
+ie: []u8,
 
-        var mmu = Mmu{
-            .mem = block,
-            .allocator = allocator,
-            .cart = null,
-            .timer = .{},
-            .apu = .{},
-            .dma = .{},
-            .ppu_locks = .{},
-            .if_lookahead = 0,
-            .stat_written = false,
-            .oam_scan_row = null,
-            .serial_out = .empty,
-            .serial_bits = 0,
-            .serial_clock = false,
-            .rom0 = Region.rom0.slice(block),
-            .rom1 = Region.rom1.slice(block),
-            .vram = Region.vram.slice(block),
-            .ram = Region.cart_ram.slice(block),
-            .wram0 = Region.wram0.slice(block),
-            .wram1 = Region.wram1.slice(block),
-            .echo = Region.echo.slice(block),
-            .oam = Region.oam.slice(block),
-            .unused = Region.unusable.slice(block),
-            .mmio = Region.io.slice(block),
-            .hram = Region.hram.slice(block),
-            .ie = Region.ie.slice(block),
-        };
-        mmu.reset();
-        return mmu;
-    }
+pub fn init(allocator: std.mem.Allocator) !Mmu {
+    const block = try allocator.alloc(u8, memsize);
+    std.log.debug("allocated {} bytes to MMU", .{block.len});
+    errdefer allocator.free(block);
 
-    /// Back to the power-on state. The cart, if any, stays in the slot.
-    pub fn reset(self: *Mmu) void {
-        // memset to zero
-        @memset(self.mem, 0);
+    var mmu = Mmu{
+        .mem = block,
+        .allocator = allocator,
+        .cart = null,
+        .timer = .{},
+        .apu = .{},
+        .dma = .{},
+        .ppu_locks = .{},
+        .if_lookahead = 0,
+        .stat_written = false,
+        .oam_scan_row = null,
+        .serial_out = .empty,
+        .serial_bits = 0,
+        .serial_clock = false,
+        .rom0 = Region.rom0.slice(block),
+        .rom1 = Region.rom1.slice(block),
+        .vram = Region.vram.slice(block),
+        .ram = Region.cart_ram.slice(block),
+        .wram0 = Region.wram0.slice(block),
+        .wram1 = Region.wram1.slice(block),
+        .echo = Region.echo.slice(block),
+        .oam = Region.oam.slice(block),
+        .unused = Region.unusable.slice(block),
+        .mmio = Region.io.slice(block),
+        .hram = Region.hram.slice(block),
+        .ie = Region.ie.slice(block),
+    };
+    mmu.reset();
+    return mmu;
+}
 
-        // WRAM and HRAM come up random, though here the same each time so runs repeat
-        // https://gbdev.io/pandocs/Power_Up_Sequence.html#common-remarks
-        var prng: std.Random.DefaultPrng = .init(0x6E7A);
-        const random = prng.random();
-        random.bytes(self.wram0);
-        random.bytes(self.wram1);
-        random.bytes(self.hram);
+/// Back to the power-on state. The cart, if any, stays in the slot.
+pub fn reset(self: *Mmu) void {
+    // memset to zero
+    @memset(self.mem, 0);
 
-        // map bootrom
-        self.mem[IO.BANK] = 0x00;
+    // WRAM and HRAM come up random, though here the same each time so runs repeat
+    // https://gbdev.io/pandocs/Power_Up_Sequence.html#common-remarks
+    var prng: std.Random.DefaultPrng = .init(0x6E7A);
+    const random = prng.random();
+    random.bytes(self.wram0);
+    random.bytes(self.wram1);
+    random.bytes(self.hram);
 
-        // DMA powers on as 0xFF, and so do the object palettes, which the bootrom leaves alone
-        // https://gbdev.io/pandocs/Power_Up_Sequence.html#hardware-registers
-        self.mem[IO.DMA] = 0xFF;
-        self.mem[IO.OBP0] = 0xFF;
-        self.mem[IO.OBP1] = 0xFF;
+    // map bootrom
+    self.mem[IO.BANK] = 0x00;
 
-        // the timer's counted an M-cycle by the time the CPU fetches its first instruction
-        self.timer = .{ .counter = 4 };
-        self.apu.reset();
-        self.dma = .{};
-        self.ppu_locks = .{};
-        self.if_lookahead = 0;
-        self.stat_written = false;
-        self.oam_scan_row = null;
-        self.serial_out.clearRetainingCapacity();
-        self.serial_bits = 0;
-        self.serial_clock = false;
-    }
+    // DMA powers on as 0xFF, and so do the object palettes, which the bootrom leaves alone
+    // https://gbdev.io/pandocs/Power_Up_Sequence.html#hardware-registers
+    self.mem[IO.DMA] = 0xFF;
+    self.mem[IO.OBP0] = 0xFF;
+    self.mem[IO.OBP1] = 0xFF;
 
-    pub fn deinit(self: *Mmu) void {
-        self.serial_out.deinit(self.allocator);
-        self.allocator.free(self.mem);
-    }
+    // the timer's counted an M-cycle by the time the CPU fetches its first instruction
+    self.timer = .{ .counter = 4 };
+    self.apu.reset();
+    self.dma = .{};
+    self.ppu_locks = .{};
+    self.if_lookahead = 0;
+    self.stat_written = false;
+    self.oam_scan_row = null;
+    self.serial_out.clearRetainingCapacity();
+    self.serial_bits = 0;
+    self.serial_clock = false;
+}
 
-    pub fn read(self: *Mmu, addr: u16) u8 {
-        if (self.dma.busConflict(addr)) |byte| return byte;
-        return switch (Region.of(addr)) {
-            .rom0, .rom1 => {
-                // the bootrom sits over the start of the ROM until it unmaps itself
-                if (addr < Bootrom.len and self.mem[IO.BANK] == 0x0) {
-                    return Bootrom[addr];
-                }
-                return self.readCart(addr);
-            },
-            .cart_ram => {
-                return self.readCart(addr);
-            },
-            // while the PPU or DMA are using VRAM and OAM the CPU gets 0xFF
-            // https://gbdev.io/pandocs/Accessing_VRAM_and_OAM.html
-            .vram, .oam => {
-                if (self.blockedForCpu(addr, .read)) return 0xFF;
-                return self.mem[addr];
-            },
-            // Echo RAM, mirror of C000-DDFF
-            .echo => {
-                return self.mem[addr - 0x2000];
-            },
-            .io => {
-                return self.readIo(addr);
-            },
-            .wram0, .wram1, .unusable, .hram, .ie => {
-                return self.mem[addr];
-            },
-        };
-    }
+pub fn deinit(self: *Mmu) void {
+    self.serial_out.deinit(self.allocator);
+    self.allocator.free(self.mem);
+}
 
-    pub fn write(self: *Mmu, addr: u16, value: u8) void {
-        if (self.dma.busConflict(addr) != null) return; // DMA has the bus
-        switch (Region.of(addr)) {
-            // ROM/RAM, writes to the ROM area are MBC register writes
-            .rom0, .rom1, .cart_ram => {
-                if (self.cart) |cart| {
-                    cart.write(addr, value);
-                }
-            },
-            // while the PPU or DMA are using VRAM and OAM the writes go nowhere
-            .vram, .oam => {
-                if (self.blockedForCpu(addr, .write)) return;
-                self.mem[addr] = value;
-            },
-            // Echo RAM, mirror of C000-DDFF
-            .echo => {
-                self.mem[addr - 0x2000] = value;
-            },
-            .io => {
-                self.writeIo(addr, value);
-            },
-            .wram0, .wram1, .unusable, .hram, .ie => {
-                self.mem[addr] = value;
-            },
-        }
-    }
-
-    /// The PPU locks OAM for the OAM scan, and OAM and VRAM while it draws.
-    fn blockedForCpu(self: *const Mmu, addr: u16, comptime access: enum { read, write }) bool {
-        const locks = self.ppu_locks;
-        return switch (Region.of(addr)) {
-            .vram => if (access == .read) locks.vram_read else locks.vram_write,
-            .oam => self.dma.isCopying() or (if (access == .read) locks.oam_read else locks.oam_write),
-            else => false,
-        };
-    }
-
-    pub fn tick(self: *Mmu) void {
-        self.if_lookahead = 0;
-        if (self.timer.tick()) {
-            // like the PPU's, a halted CPU only sees it next M-cycle
-            self.mem[IO.IF] |= IRQ.TIMER;
-            self.if_lookahead |= IRQ.TIMER;
-        }
-        self.apu.tick(self.timer.counter);
-        self.dma.tick(self);
-
-        // The serial clock is bit 8 of the same counter as DIV, so its bits line up with when
-        // the console was switched on, not with when the transfer started. Nothing's on the other
-        // end, so 1s come in.
-        const serial_clock = self.timer.counter & 0x100 != 0;
-        if (self.serial_clock and !serial_clock and self.serial_bits > 0) {
-            self.mem[IO.SB] = self.mem[IO.SB] << 1 | 1;
-            self.serial_bits -= 1;
-            if (self.serial_bits == 0) {
-                self.mem[IO.SC] &= 0x7F; // done
-                self.mem[IO.IF] |= IRQ.SERIAL;
+pub fn read(self: *Mmu, addr: u16) u8 {
+    if (self.dma.busConflict(addr)) |byte| return byte;
+    return switch (Region.of(addr)) {
+        .rom0, .rom1 => {
+            // the bootrom sits over the start of the ROM until it unmaps itself
+            if (addr < Bootrom.len and self.mem[IO.BANK] == 0x0) {
+                return Bootrom[addr];
             }
-        }
-        self.serial_clock = serial_clock;
-    }
+            return self.readCart(addr);
+        },
+        .cart_ram => {
+            return self.readCart(addr);
+        },
+        // while the PPU or DMA are using VRAM and OAM the CPU gets 0xFF
+        // https://gbdev.io/pandocs/Accessing_VRAM_and_OAM.html
+        .vram, .oam => {
+            if (self.blockedForCpu(addr, .read)) return 0xFF;
+            return self.mem[addr];
+        },
+        // Echo RAM, mirror of C000-DDFF
+        .echo => {
+            return self.mem[addr - 0x2000];
+        },
+        .io => {
+            return self.readIo(addr);
+        },
+        .wram0, .wram1, .unusable, .hram, .ie => {
+            return self.mem[addr];
+        },
+    };
+}
 
-    /// What OAM DMA reads from `addr`.
-    pub fn dmaRead(self: *Mmu, addr: u16) u8 {
-        return switch (Region.of(addr)) {
-            .rom0, .rom1, .cart_ram => self.readCart(addr),
-            .vram, .wram0, .wram1 => self.mem[addr],
-            .echo, .oam, .unusable, .io, .hram, .ie => self.mem[addr - 0x2000],
-        };
-    }
-
-    fn readIo(self: *Mmu, addr: u16) u8 {
-        const value = switch (addr) {
-            // Joypad, there's no input yet so nothing is ever pressed
-            // https://gbdev.io/pandocs/Joypad_Input.html
-            // bits 5-4 select buttons/d-pad, 3-0 buttons (0 = pressed)
-            IO.P1 => (self.mem[IO.P1] & 0x30) | 0x0F,
-            IO.DIV, IO.TIMA, IO.TMA, IO.TAC => self.timer.read(addr),
-            IO.NR10...0xFF3F => self.apu.read(addr),
-            else => self.mem[addr],
-        };
-        return value | IoReadOnes[addr - IO.P1];
-    }
-
-    fn writeIo(self: *Mmu, addr: u16, value: u8) void {
-        switch (addr) {
-            // Joypad, only the two select bits are writable
-            IO.P1 => {
-                self.mem[IO.P1] = value & 0x30;
-            },
-            IO.DIV, IO.TIMA, IO.TMA, IO.TAC => {
-                self.timer.write(addr, value);
-                // resetting DIV can make a falling edge for DIV-APU too
-                self.apu.clockDiv(self.timer.counter);
-            },
-            IO.IF => {
-                self.mem[IO.IF] = value & 0x1F;
-            },
-            // copies XX00-XX9F into OAM, and reads back as what was written
-            IO.DMA => {
-                self.mem[IO.DMA] = value;
-                self.dma.start(value);
-            },
-            // The CPU can only pick which STAT interrupts it wants (bits 3-6). The mode (bits 0-1)
-            // and LY=LYC (bit 2) are what the PPU is doing, so they're left alone. On a DMG the PPU
-            // sees all 4 picked at first, which can set off the interrupt (see `Ppu.tick`).
-            // https://gbdev.io/pandocs/STAT.html#spurious-stat-interrupts
-            IO.STAT => {
-                self.mem[IO.STAT] = (self.mem[IO.STAT] & 0x07) | (value & 0x78);
-                self.stat_written = true;
-            },
-            // LY is the line the PPU is on, it's read-only
-            IO.LY => {},
-            IO.NR10...0xFF3F => {
-                self.apu.write(addr, value);
-            },
-            // Serial transfer with no link cable, so whatever's sent is just collected. With the
-            // internal clock the 8 bits go at 8192 Hz, see `tick`.
-            // https://gbdev.io/pandocs/Serial_Data_Transfer_(Link_Cable).html
-            IO.SC => {
-                self.mem[IO.SC] = value;
-                if (value & 0x81 == 0x81) {
-                    self.serial_out.append(self.allocator, self.mem[IO.SB]) catch {}; // dropping output is fine
-                    self.serial_bits = 8;
-                }
-            },
-            // Unmap bootrom
-            IO.BANK => {
-                self.mem[IO.BANK] = 0x1;
-            },
-            else => {
-                self.mem[addr] = value;
-            },
-        }
-    }
-
-    /// On a DMG the CPU getting at OAM while the PPU's scanning it garbles the row the PPU's
-    /// reading, and that includes the 16-bit inc/dec unit working on an address there. A row's 4
-    /// 16-bit words and it's all bitwise, so it's done a byte of each word at a time.
-    /// https://gbdev.io/pandocs/OAM_Corruption_Bug.html
-    pub fn corruptOam(self: *Mmu, access: OamAccess) void {
-        const row = self.oam_scan_row orelse return;
-        if (row == 0) return; // the first 2 objects are safe
-        const oam = self.oam;
-        if (access == .read_incrementing and row >= 4 and row < 19) {
-            // the row before gets a mix of its neighbours' first words, and is copied over both
-            for (0..2) |byte| {
-                const a = oam[(row - 2) * 8 + byte];
-                const b = oam[(row - 1) * 8 + byte];
-                const c = oam[row * 8 + byte];
-                const d = oam[(row - 1) * 8 + 4 + byte];
-                oam[(row - 1) * 8 + byte] = (b & (a | c | d)) | (a & c & d);
+pub fn write(self: *Mmu, addr: u16, value: u8) void {
+    if (self.dma.busConflict(addr) != null) return; // DMA has the bus
+    switch (Region.of(addr)) {
+        // ROM/RAM, writes to the ROM area are MBC register writes
+        .rom0, .rom1, .cart_ram => {
+            if (self.cart) |cart| {
+                cart.write(addr, value);
             }
-            @memcpy(oam[row * 8 ..][0..8], oam[(row - 1) * 8 ..][0..8]);
-            @memcpy(oam[(row - 2) * 8 ..][0..8], oam[(row - 1) * 8 ..][0..8]);
+        },
+        // while the PPU or DMA are using VRAM and OAM the writes go nowhere
+        .vram, .oam => {
+            if (self.blockedForCpu(addr, .write)) return;
+            self.mem[addr] = value;
+        },
+        // Echo RAM, mirror of C000-DDFF
+        .echo => {
+            self.mem[addr - 0x2000] = value;
+        },
+        .io => {
+            self.writeIo(addr, value);
+        },
+        .wram0, .wram1, .unusable, .hram, .ie => {
+            self.mem[addr] = value;
+        },
+    }
+}
+
+/// The PPU locks OAM for the OAM scan, and OAM and VRAM while it draws.
+fn blockedForCpu(self: *const Mmu, addr: u16, comptime access: enum { read, write }) bool {
+    const locks = self.ppu_locks;
+    return switch (Region.of(addr)) {
+        .vram => if (access == .read) locks.vram_read else locks.vram_write,
+        .oam => self.dma.isCopying() or (if (access == .read) locks.oam_read else locks.oam_write),
+        else => false,
+    };
+}
+
+pub fn tick(self: *Mmu) void {
+    self.if_lookahead = 0;
+    if (self.timer.tick()) {
+        // like the PPU's, a halted CPU only sees it next M-cycle
+        self.mem[IO.IF] |= IRQ.TIMER;
+        self.if_lookahead |= IRQ.TIMER;
+    }
+    self.apu.tick(self.timer.counter);
+    self.dma.tick(self);
+
+    // The serial clock is bit 8 of the same counter as DIV, so its bits line up with when
+    // the console was switched on, not with when the transfer started. Nothing's on the other
+    // end, so 1s come in.
+    const serial_clock = self.timer.counter & 0x100 != 0;
+    if (self.serial_clock and !serial_clock and self.serial_bits > 0) {
+        self.mem[IO.SB] = self.mem[IO.SB] << 1 | 1;
+        self.serial_bits -= 1;
+        if (self.serial_bits == 0) {
+            self.mem[IO.SC] &= 0x7F; // done
+            self.mem[IO.IF] |= IRQ.SERIAL;
         }
-        // its first word's mixed with the row before's first and third, and the rest are copied
-        const this = oam[@as(usize, row) * 8 ..][0..8];
-        const before = oam[(@as(usize, row) - 1) * 8 ..][0..8];
+    }
+    self.serial_clock = serial_clock;
+}
+
+/// What OAM DMA reads from `addr`.
+pub fn dmaRead(self: *Mmu, addr: u16) u8 {
+    return switch (Region.of(addr)) {
+        .rom0, .rom1, .cart_ram => self.readCart(addr),
+        .vram, .wram0, .wram1 => self.mem[addr],
+        .echo, .oam, .unusable, .io, .hram, .ie => self.mem[addr - 0x2000],
+    };
+}
+
+fn readIo(self: *Mmu, addr: u16) u8 {
+    const value = switch (addr) {
+        // Joypad, there's no input yet so nothing is ever pressed
+        // https://gbdev.io/pandocs/Joypad_Input.html
+        // bits 5-4 select buttons/d-pad, 3-0 buttons (0 = pressed)
+        IO.P1 => (self.mem[IO.P1] & 0x30) | 0x0F,
+        IO.DIV, IO.TIMA, IO.TMA, IO.TAC => self.timer.read(addr),
+        IO.NR10...0xFF3F => self.apu.read(addr),
+        else => self.mem[addr],
+    };
+    return value | IoReadOnes[addr - IO.P1];
+}
+
+fn writeIo(self: *Mmu, addr: u16, value: u8) void {
+    switch (addr) {
+        // Joypad, only the two select bits are writable
+        IO.P1 => {
+            self.mem[IO.P1] = value & 0x30;
+        },
+        IO.DIV, IO.TIMA, IO.TMA, IO.TAC => {
+            self.timer.write(addr, value);
+            // resetting DIV can make a falling edge for DIV-APU too
+            self.apu.clockDiv(self.timer.counter);
+        },
+        IO.IF => {
+            self.mem[IO.IF] = value & 0x1F;
+        },
+        // copies XX00-XX9F into OAM, and reads back as what was written
+        IO.DMA => {
+            self.mem[IO.DMA] = value;
+            self.dma.start(value);
+        },
+        // The CPU can only pick which STAT interrupts it wants (bits 3-6). The mode (bits 0-1)
+        // and LY=LYC (bit 2) are what the PPU is doing, so they're left alone. On a DMG the PPU
+        // sees all 4 picked at first, which can set off the interrupt (see `Ppu.tick`).
+        // https://gbdev.io/pandocs/STAT.html#spurious-stat-interrupts
+        IO.STAT => {
+            self.mem[IO.STAT] = (self.mem[IO.STAT] & 0x07) | (value & 0x78);
+            self.stat_written = true;
+        },
+        // LY is the line the PPU is on, it's read-only
+        IO.LY => {},
+        IO.NR10...0xFF3F => {
+            self.apu.write(addr, value);
+        },
+        // Serial transfer with no link cable, so whatever's sent is just collected. With the
+        // internal clock the 8 bits go at 8192 Hz, see `tick`.
+        // https://gbdev.io/pandocs/Serial_Data_Transfer_(Link_Cable).html
+        IO.SC => {
+            self.mem[IO.SC] = value;
+            if (value & 0x81 == 0x81) {
+                self.serial_out.append(self.allocator, self.mem[IO.SB]) catch {}; // dropping output is fine
+                self.serial_bits = 8;
+            }
+        },
+        // Unmap bootrom
+        IO.BANK => {
+            self.mem[IO.BANK] = 0x1;
+        },
+        else => {
+            self.mem[addr] = value;
+        },
+    }
+}
+
+/// On a DMG the CPU getting at OAM while the PPU's scanning it garbles the row the PPU's
+/// reading, and that includes the 16-bit inc/dec unit working on an address there. A row's 4
+/// 16-bit words and it's all bitwise, so it's done a byte of each word at a time.
+/// https://gbdev.io/pandocs/OAM_Corruption_Bug.html
+pub fn corruptOam(self: *Mmu, access: OamAccess) void {
+    const row = self.oam_scan_row orelse return;
+    if (row == 0) return; // the first 2 objects are safe
+    const oam = self.oam;
+    if (access == .read_incrementing and row >= 4 and row < 19) {
+        // the row before gets a mix of its neighbours' first words, and is copied over both
         for (0..2) |byte| {
-            const a = this[byte];
-            const b = before[byte];
-            const c = before[4 + byte];
-            this[byte] = if (access == .write) ((a ^ c) & (b ^ c)) ^ c else b | (a & c);
+            const a = oam[(row - 2) * 8 + byte];
+            const b = oam[(row - 1) * 8 + byte];
+            const c = oam[row * 8 + byte];
+            const d = oam[(row - 1) * 8 + 4 + byte];
+            oam[(row - 1) * 8 + byte] = (b & (a | c | d)) | (a & c & d);
         }
-        @memcpy(this[2..], before[2..]);
+        @memcpy(oam[row * 8 ..][0..8], oam[(row - 1) * 8 ..][0..8]);
+        @memcpy(oam[(row - 2) * 8 ..][0..8], oam[(row - 1) * 8 ..][0..8]);
     }
+    // its first word's mixed with the row before's first and third, and the rest are copied
+    const this = oam[@as(usize, row) * 8 ..][0..8];
+    const before = oam[(@as(usize, row) - 1) * 8 ..][0..8];
+    for (0..2) |byte| {
+        const a = this[byte];
+        const b = before[byte];
+        const c = before[4 + byte];
+        this[byte] = if (access == .write) ((a ^ c) & (b ^ c)) ^ c else b | (a & c);
+    }
+    @memcpy(this[2..], before[2..]);
+}
 
-    fn readCart(self: *Mmu, addr: u16) u8 {
-        // with nothing in the slot the data lines are pulled high
-        const cart = self.cart orelse return 0xFF;
-        return cart.read(addr);
-    }
-};
+fn readCart(self: *Mmu, addr: u16) u8 {
+    // with nothing in the slot the data lines are pulled high
+    const cart = self.cart orelse return 0xFF;
+    return cart.read(addr);
+}
 
 /// The bits of FF00-FF7F that always read as 1.
 /// Bits that don't exist, write-only bits, and whole registers that aren't there on a DMG.

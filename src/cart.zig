@@ -1,6 +1,14 @@
+//! A Gameboy cart. ROM, RAM (if any) and the MBC in front of them.
+//!
+//! Like a real cart it exists on its own, it gets inserted into and ejected from a Gameboy
+//! and keeps its RAM in between. Whoever creates it owns its memory, and must keep it alive
+//! while it is inserted into a Gameboy's slot.
+
 const std = @import("std");
 
 const Mbc = @import("./mbc.zig").Mbc;
+
+pub const Cart = @This();
 
 const LogoSize = 48;
 const CartHeaderSize = 0x50;
@@ -24,94 +32,87 @@ pub const CartHeader = extern struct {
     global_checksum: [2]u8, // 0x014E - 0x014F
 };
 
-/// A Gameboy cart. ROM, RAM (if any) and the MBC in front of them.
-///
-/// Like a real cart it exists on its own, it gets inserted into and ejected from a Gameboy
-/// and keeps its RAM in between. Whoever creates owns it's memory, and must keep it alive
-/// while it is insertedd into a Gameboy's slot.
-pub const Cart = struct {
-    allocator: std.mem.Allocator,
-    // our own copy of the ROM, padded out to whole 16 KiB banks
-    rom: []u8,
-    // external RAM, empty if the cart has none
-    ram: []u8,
-    // RAM is kept alive by a battery while the power is off
-    battery: bool,
-    header: *const CartHeader,
-    mbc: Mbc,
+allocator: std.mem.Allocator,
+// our own copy of the ROM, padded out to whole 16 KiB banks
+rom: []u8,
+// external RAM, empty if the cart has none
+ram: []u8,
+// RAM is kept alive by a battery while the power is off
+battery: bool,
+header: *const CartHeader,
+mbc: Mbc,
 
-    // Make a cart out of a ROM image. The cart keeps its own copy, so `rom_data` can be freed.
-    pub fn init(allocator: std.mem.Allocator, rom_data: []const u8) !Cart {
-        std.log.debug("cart size {} bytes", .{rom_data.len});
-        if (rom_data.len < CartHeaderOffset + CartHeaderSize) {
-            return error.RomTooSmall;
-        }
-
-        // at least the two banks the console can see at once, missing bytes read as 0xFF
-        const bank_count = @max(2, std.math.divCeil(usize, rom_data.len, RomBankSize) catch unreachable);
-        const rom = try allocator.alloc(u8, bank_count * RomBankSize);
-        errdefer allocator.free(rom);
-        @memcpy(rom[0..rom_data.len], rom_data);
-        @memset(rom[rom_data.len..], 0xFF);
-
-        const header: *const CartHeader = @ptrCast(&rom[CartHeaderOffset]);
-        const hardware = try CartHardware.fromType(header.cart_type);
-
-        const ram = try allocator.alloc(u8, if (hardware.ram) ramSize(header.ram_size) else 0);
-        errdefer allocator.free(ram);
-        @memset(ram, 0);
-
-        return Cart{
-            .allocator = allocator,
-            .rom = rom,
-            .ram = ram,
-            .battery = hardware.battery,
-            .header = header,
-            .mbc = Mbc.init(hardware.mbc, rom, ram),
-        };
+// Make a cart out of a ROM image. The cart keeps its own copy, so `rom_data` can be freed.
+pub fn init(allocator: std.mem.Allocator, rom_data: []const u8) !Cart {
+    std.log.debug("cart size {} bytes", .{rom_data.len});
+    if (rom_data.len < CartHeaderOffset + CartHeaderSize) {
+        return error.RomTooSmall;
     }
 
-    pub fn deinit(self: *Cart) void {
-        self.allocator.free(self.ram);
-        self.allocator.free(self.rom);
-    }
+    // at least the two banks the console can see at once, missing bytes read as 0xFF
+    const bank_count = @max(2, std.math.divCeil(usize, rom_data.len, RomBankSize) catch unreachable);
+    const rom = try allocator.alloc(u8, bank_count * RomBankSize);
+    errdefer allocator.free(rom);
+    @memcpy(rom[0..rom_data.len], rom_data);
+    @memset(rom[rom_data.len..], 0xFF);
 
-    // The cart gets its power from the console. RAM without a battery loses
-    // whatever was in it.
-    pub fn powerOn(self: *Cart) void {
-        self.mbc.reset();
-        if (!self.battery) {
-            @memset(self.ram, 0);
-        }
-    }
+    const header: *const CartHeader = @ptrCast(&rom[CartHeaderOffset]);
+    const hardware = try CartHardware.fromType(header.cart_type);
 
-    pub fn read(self: *Cart, addr: u16) u8 {
-        return self.mbc.read(addr);
-    }
+    const ram = try allocator.alloc(u8, if (hardware.ram) ramSize(header.ram_size) else 0);
+    errdefer allocator.free(ram);
+    @memset(ram, 0);
 
-    pub fn write(self: *Cart, addr: u16, value: u8) void {
-        self.mbc.write(addr, value);
-    }
+    return Cart{
+        .allocator = allocator,
+        .rom = rom,
+        .ram = ram,
+        .battery = hardware.battery,
+        .header = header,
+        .mbc = Mbc.init(hardware.mbc, rom, ram),
+    };
+}
 
-    pub fn dump(self: *const Cart) void {
-        std.debug.print(
-            \\  entry_point: {X}
-            \\  title: {s}
-            \\  cgb_flag: {X}
-            \\  new_licensee_code: {X}
-            \\  sgb_flag: {X}
-            \\  cart_type: {X}
-            \\
-        , .{
-            self.header.entry_point,
-            self.header.title,
-            self.header.cgb_flag,
-            self.header.new_licensee_code,
-            self.header.sgb_flag,
-            self.header.cart_type,
-        });
+pub fn deinit(self: *Cart) void {
+    self.allocator.free(self.ram);
+    self.allocator.free(self.rom);
+}
+
+// The cart gets its power from the console. RAM without a battery loses
+// whatever was in it.
+pub fn powerOn(self: *Cart) void {
+    self.mbc.reset();
+    if (!self.battery) {
+        @memset(self.ram, 0);
     }
-};
+}
+
+pub fn read(self: *Cart, addr: u16) u8 {
+    return self.mbc.read(addr);
+}
+
+pub fn write(self: *Cart, addr: u16, value: u8) void {
+    self.mbc.write(addr, value);
+}
+
+pub fn dump(self: *const Cart) void {
+    std.debug.print(
+        \\  entry_point: {X}
+        \\  title: {s}
+        \\  cgb_flag: {X}
+        \\  new_licensee_code: {X}
+        \\  sgb_flag: {X}
+        \\  cart_type: {X}
+        \\
+    , .{
+        self.header.entry_point,
+        self.header.title,
+        self.header.cgb_flag,
+        self.header.new_licensee_code,
+        self.header.sgb_flag,
+        self.header.cart_type,
+    });
+}
 
 /// What's actually on the board, according to the cart type in the header
 /// https://gbdev.io/pandocs/The_Cartridge_Header.html#0147--cartridge-type
