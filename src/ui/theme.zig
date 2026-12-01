@@ -91,20 +91,14 @@ pub const scrim: Color = .{ 0, 0, 0, 90 };
 /// DMG's own red (raylib's RED).
 pub const led_on: Color = .{ 230, 41, 55, 255 };
 
-/// The DMG's shades, white to black, as the renderer draws the screen
-pub const lcd = [4]Color{
-    .{ 0xFF, 0xFF, 0xFF, 0xFF },
-    .{ 0xAA, 0xAA, 0xAA, 0xFF },
-    .{ 0x55, 0x55, 0x55, 0xFF },
-    .{ 0x00, 0x00, 0x00, 0xFF },
-};
-
-/// A button drawn on the screen itself, in its shades
-pub const lcd_button: ButtonLooks = .{
-    .rest = .{ .fill = clear, .edge = lcd[2], .text = lcd[2] },
-    .hovered = .{ .fill = lcd[1], .edge = lcd[3], .text = lcd[3] },
-    .pressed = .{ .fill = lcd[2], .edge = lcd[3], .text = lcd[0] },
-};
+/// A button drawn on the screen itself, in its shades (lightest first)
+pub fn lcdButton(lcd: [4]Color) ButtonLooks {
+    return .{
+        .rest = .{ .fill = clear, .edge = lcd[2], .text = lcd[2] },
+        .hovered = .{ .fill = lcd[1], .edge = lcd[3], .text = lcd[3] },
+        .pressed = .{ .fill = lcd[2], .edge = lcd[3], .text = lcd[0] },
+    };
+}
 
 /// The text styles, each one font loaded at exactly its size so that it's drawn pixel for pixel.
 /// The value is clay's font id.

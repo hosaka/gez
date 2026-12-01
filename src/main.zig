@@ -268,6 +268,9 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
             volume = wanted_volume;
         }
 
+        // use the palette as selected in the settings
+        renderer.setPalette(interface.shades());
+
         // draw
         rl.beginDrawing();
         renderer.draw(output.commands);

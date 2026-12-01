@@ -18,6 +18,7 @@ const Bindings = @import("input/bindings.zig").Bindings;
 const Key = @import("input/bindings.zig").Key;
 const KeyName = @import("input/bindings.zig").KeyName;
 const Shortcuts = @import("input/bindings.zig").Shortcuts;
+const Color = @import("ui/theme.zig").Color;
 
 pub const Ui = @This();
 
@@ -120,6 +121,12 @@ pub fn volume(self: *const Ui) f32 {
     return percent / Settings.max_volume;
 }
 
+/// The Game Boy's shades in the palette's colours, lightest first, for the renderer. While the
+/// settings are open it's the one being picked.
+pub fn shades(self: *const Ui) [4]Color {
+    return self.shown().palette.shades();
+}
+
 /// The settings to go by. While the popover's open that's its draft, so what's being picked
 /// shows straight away.
 fn shown(self: *const Ui) Settings {
@@ -214,6 +221,7 @@ pub fn layout(self: *Ui, frame: Frame) Output {
     const current = self.shown();
     const ctx: Context = .{
         .theme = current.scheme.theme(),
+        .lcd = current.palette.shades(),
         .pointer = &self.pointer,
         .measure_text = frame.measure_text,
     };

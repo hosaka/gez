@@ -8,6 +8,7 @@ const Context = @import("context.zig").Context;
 const dropdown = @import("dropdown.zig");
 const segmented = @import("segmented.zig").segmented;
 const slider = @import("slider.zig").slider;
+const Palette = @import("palette.zig").Palette;
 const Scheme = @import("theme.zig").Scheme;
 const Text = @import("theme.zig").Text;
 
@@ -17,6 +18,7 @@ pub const Settings = struct {
     /// percent, of the sound's full swing
     volume: u8 = 50,
     scheme: Scheme = .light,
+    palette: Palette = .dmg,
 
     pub const min_scale = 1;
     pub const max_scale = 6;
@@ -45,6 +47,12 @@ pub const Settings = struct {
                 cl.text("Theme", Text.body.config(theme.text));
                 cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow } } })({});
                 segmented(ctx, .ID("SchemePicker"), Scheme, &self.scheme);
+            });
+
+            cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_alignment = .{ .y = .center } } })({
+                cl.text("Palette", Text.body.config(theme.text));
+                cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow } } })({});
+                segmented(ctx, .ID("PalettePicker"), Palette, &self.palette);
             });
 
             choice = dropdown.footer(ctx, null, .ID("SettingsCancel"), .ID("SettingsSave"));

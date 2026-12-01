@@ -60,18 +60,18 @@ pub fn screen(ctx: Context, s: Screen) bool {
                 .id = .ID("Screen"),
                 .layout = .{ .sizing = .{ .w = .fixed(width), .h = .fixed(height) } },
                 // shows until the PPU draws its first frame
-                .background_color = theme.lcd[0],
+                .background_color = ctx.lcd[0],
                 .custom = .{ .custom_data = s.picture },
             })({
-                if (s.dropping) dropOverlay();
+                if (s.dropping) dropOverlay(ctx);
             });
         } else if (s.dropping) {
             cl.UI()(.{
                 .id = .ID("Screen"),
                 .layout = .{ .sizing = .{ .w = .fixed(width), .h = .fixed(height) } },
-                .background_color = theme.lcd[0],
+                .background_color = ctx.lcd[0],
             })({
-                dropOverlay();
+                dropOverlay(ctx);
             });
         } else {
             // the empty slot, said on the screen in its own shades
@@ -83,10 +83,10 @@ pub fn screen(ctx: Context, s: Screen) bool {
                     .child_alignment = .center,
                     .child_gap = 12,
                 },
-                .background_color = theme.lcd[0],
+                .background_color = ctx.lcd[0],
             })({
-                cl.text("No ROM loaded", theme.Text.body.config(theme.lcd[2]));
-                load_rom = button(ctx, .ID("ScreenLoadRom"), "Load ROM", .{ .looks = theme.lcd_button, .size = .small });
+                cl.text("No ROM loaded", theme.Text.body.config(ctx.lcd[2]));
+                load_rom = button(ctx, .ID("ScreenLoadRom"), "Load ROM", .{ .looks = theme.lcdButton(ctx.lcd), .size = .small });
             });
         }
     });
@@ -95,8 +95,8 @@ pub fn screen(ctx: Context, s: Screen) bool {
 
 /// Over the screen while a file's dragged over the window: the game shows faintly through it,
 /// with a place to drop the file marked out
-fn dropOverlay() void {
-    var veil = theme.lcd[0];
+fn dropOverlay(ctx: Context) void {
+    var veil = ctx.lcd[0];
     veil[3] = 220;
     cl.UI()(.{
         .layout = .{ .sizing = .grow, .padding = .all(8) },
@@ -105,9 +105,9 @@ fn dropOverlay() void {
         cl.UI()(.{
             .layout = .{ .sizing = .grow, .child_alignment = .center },
             .corner_radius = .all(6),
-            .border = .{ .color = theme.lcd[2], .width = .outside(2) },
+            .border = .{ .color = ctx.lcd[2], .width = .outside(2) },
         })({
-            cl.text("Drop to play", theme.Text.body.config(theme.lcd[3]));
+            cl.text("Drop to play", theme.Text.body.config(ctx.lcd[3]));
         });
     });
 }

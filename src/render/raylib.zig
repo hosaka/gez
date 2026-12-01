@@ -13,18 +13,18 @@ pub const Renderer = @This();
 pub const fonts = &clay_raylib.fonts;
 pub const measureText = clay_raylib.measureText;
 
-/// The colour used for each DMG shade (indexed by `Ppu.Shade`)
-const shade_colors = [4]rl.Color{
-    .{ .r = 0xFF, .g = 0xFF, .b = 0xFF, .a = 0xFF }, // white
-    .{ .r = 0xAA, .g = 0xAA, .b = 0xAA, .a = 0xFF }, // light
-    .{ .r = 0x55, .g = 0x55, .b = 0x55, .a = 0xFF }, // dark
-    .{ .r = 0x00, .g = 0x00, .b = 0x00, .a = 0xFF }, // black
-};
+/// The colour used for each DMG shade (indexed by `Ppu.Shade`), the palette's
+shades: [4]rl.Color = @splat(rl.Color.white),
 
 // note: we can also try using RenderTexture2D and BeginTextureMode/EndTextureMode
 screen_texture: ?rl.Texture2D = null,
 /// The PPU framebuffer converted to colours, in the R8G8B8A8 layout the texture was created with
 screen_pixels: [@as(usize, Ppu.ScreenWidth) * Ppu.ScreenHeight]rl.Color = undefined,
+
+/// The palette to draw the screen in, its shades lightest first
+pub fn setPalette(self: *Renderer, shades: [4]cl.Color) void {
+    for (&self.shades, shades) |*shade, color| shade.* = clay_raylib.raylibColorFromClayColor(color);
+}
 
 /// Rectangles, borders and text. The upstream renderer does the rest.
 pub fn draw(self: *Renderer, render_commands: []const cl.RenderCommand) void {
@@ -232,7 +232,7 @@ fn drawCustom(self: *Renderer, render_command: *const cl.RenderCommand) void {
         //
         for (ppu.framebuffer, 0..) |row, y| {
             for (row, 0..) |shade, x| {
-                self.screen_pixels[y * Ppu.ScreenWidth + x] = shade_colors[@backingInt(shade)];
+                self.screen_pixels[y * Ppu.ScreenWidth + x] = self.shades[@backingInt(shade)];
             }
         }
         rl.updateTexture(texture, &self.screen_pixels);
