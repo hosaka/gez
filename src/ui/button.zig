@@ -29,7 +29,7 @@ pub const Options = struct {
     size: Size = .regular,
     /// drawn held down, for a button whose popover is open
     selected: bool = false,
-    /// for buttons lined up in a column, the label's centred in it
+    /// at least this wide, for buttons lined up in a column, the label's centred in it
     width: ?f32 = null,
 };
 
@@ -47,7 +47,7 @@ pub fn button(ctx: Context, id: cl.ElementId, label: []const u8, options: Option
     cl.UI()(.{
         .id = id,
         .layout = .{
-            .sizing = .{ .w = if (options.width) |width| .fixed(width) else .fit, .h = .fixed(@floatFromInt(height)) },
+            .sizing = .{ .w = if (options.width) |width| .fitMinMax(.{ .min = width }) else .fit, .h = .fixed(@floatFromInt(height)) },
             .padding = .axes(0, 12),
             .child_alignment = .{ .x = .center, .y = .center },
         },
@@ -55,7 +55,7 @@ pub fn button(ctx: Context, id: cl.ElementId, label: []const u8, options: Option
         .corner_radius = .all(@floatFromInt(height / 2)),
         .border = .{ .color = look.edge, .width = .outside(1) },
     })({
-        cl.text(label, options.size.text().config(look.text));
+        cl.text(label, ctx.text(options.size.text(), look.text));
     });
     return interaction.clicked;
 }

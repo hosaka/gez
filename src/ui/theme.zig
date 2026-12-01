@@ -100,6 +100,9 @@ pub fn lcdButton(lcd: [4]Color) ButtonLooks {
     };
 }
 
+/// The body text's size the settings start with, and that fixed widths are laid out for
+pub const default_font_size = 18;
+
 /// The text styles, each one font loaded at exactly its size so that it's drawn pixel for pixel.
 /// The value is clay's font id.
 pub const Text = enum(u16) {
@@ -107,18 +110,19 @@ pub const Text = enum(u16) {
     small = 1,
     title = 2,
 
-    pub fn size(self: Text) u16 {
+    /// Its size when the body text is `body` big, the font size in the settings
+    pub fn size(self: Text, body: u16) u16 {
         return switch (self) {
-            .body => 14,
-            .small => 13,
-            .title => 16,
+            .body => body,
+            .small => body - 1,
+            .title => body + 2,
         };
     }
 
-    pub fn config(self: Text, color: Color) cl.TextElementConfig {
+    pub fn config(self: Text, color: Color, body: u16) cl.TextElementConfig {
         return .{
             .font_id = @backingInt(self),
-            .font_size = self.size(),
+            .font_size = self.size(body),
             .color = color,
             .wrap_mode = .none,
         };

@@ -96,6 +96,16 @@ pub fn build(b: *std.Build) void {
     // by passing `--prefix` or `-p`.
     b.installArtifact(exe);
 
+    // gez finds its resources next to itself, the way they're laid out installed:
+    // <prefix>/bin/gez and <prefix>/share/gez/resources (zig-out for a local build).
+    b.installDirectory(.{
+        .source_dir = b.path("src/resources"),
+        .install_dir = .{ .custom = "share/gez" },
+        .install_subdir = "resources",
+        // the built-in font's in the executable
+        .exclude_extensions = &.{"RobotoMono-Regular.ttf"},
+    });
+
     // ZLS Build-On-Save. Re-defining the same executable but
     // we're binding it to a dedicated build step. There is no installArtifact.
     const exe_check = b.addExecutable(.{

@@ -85,7 +85,7 @@ pub fn screen(ctx: Context, s: Screen) bool {
                 },
                 .background_color = ctx.lcd[0],
             })({
-                cl.text("No ROM loaded", theme.Text.body.config(ctx.lcd[2]));
+                cl.text("No ROM loaded", ctx.text(.body, ctx.lcd[2]));
                 load_rom = button(ctx, .ID("ScreenLoadRom"), "Load ROM", .{ .looks = theme.lcdButton(ctx.lcd), .size = .small });
             });
         }
@@ -107,7 +107,7 @@ fn dropOverlay(ctx: Context) void {
             .corner_radius = .all(6),
             .border = .{ .color = ctx.lcd[2], .width = .outside(2) },
         })({
-            cl.text("Drop to play", theme.Text.body.config(ctx.lcd[3]));
+            cl.text("Drop to play", ctx.text(.body, ctx.lcd[3]));
         });
     });
 }

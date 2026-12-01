@@ -49,6 +49,7 @@ pub const Controls = struct {
     } ++ if (builtin.mode == .debug) .{.{ Command.debug, "Debug" }} else .{};
 
     const width = 512;
+    /// at the default font size, it's wider with a bigger one so a long key's name fits
     const key_width = 120;
 
     pub fn popoverId() cl.ElementId {
@@ -102,13 +103,13 @@ pub const Controls = struct {
     fn row(self: *Controls, ctx: Context, id: cl.ElementId, name: []const u8, prefix: ?[]const u8, what: Waiting, key: []const u8) void {
         const waiting = if (self.waiting) |waiting| std.meta.eql(waiting, what) else false;
         cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 8, .child_alignment = .{ .y = .center } } })({
-            cl.text(name, Text.body.config(ctx.theme.text));
+            cl.text(name, ctx.text(.body, ctx.theme.text));
             cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow } } })({});
-            if (prefix) |text| cl.text(text, Text.small.config(ctx.theme.text));
+            if (prefix) |text| cl.text(text, ctx.text(.small, ctx.theme.text));
             if (button(ctx, id, if (waiting) "…" else key, .{
                 .looks = ctx.theme.secondary,
                 .selected = waiting,
-                .width = key_width,
+                .width = ctx.scaled(key_width),
             })) self.waiting = if (waiting) null else what;
         });
     }

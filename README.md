@@ -21,6 +21,11 @@ xbps-install -Su libglvnd-devel libX11-devel libXrandr-devel libXinerama-devel l
 
 When building with `-Dlinux-display=both` install all of the above.
 
+## Configuration
+
+### Fonts
+Roboto Mono is built in. Additional fonts can be added to the `share/gez/resources/fonts` directory. Any other `.ttf` or `.otf` font in the this dir can be picked in Settings.
+
 ## Tests
 
 A bunch of test ROMs are included in [roms/test/](roms/test/README.md):

@@ -10,6 +10,7 @@ const ui = @import("./ui.zig");
 const Renderer = @import("./render/raylib.zig").Renderer;
 const audio = @import("./audio/miniaudio.zig");
 const input = @import("./input/raylib.zig");
+const Resources = @import("./resources.zig");
 
 var gameboy: gb.Gameboy = undefined;
 var renderer: Renderer = .{};
@@ -21,6 +22,7 @@ test {
     _ = cli;
     _ = ui;
     _ = input;
+    _ = Resources;
     _ = @import("./png.zig");
     _ = @import("./testrom.zig");
 }
@@ -158,15 +160,24 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
     rl.setTargetFPS(60);
     rl.setExitKey(.null);
 
-    for (std.enums.values(ui.Text)) |text| {
-        try loadFont(@embedFile("resources/RobotoMono-Regular.ttf"), @backingInt(text), text.size());
-    }
     try loadScreenTexture(gb.getScreenWidth(), gb.getScreenHeight());
 
-    // the ROM picker starts out next to gez itself
+    // the ROM picker starts out next to gez itself, and its resources are there too
     const start_directory = std.process.executableDirPathAlloc(io, allocator) catch try allocator.dupe(u8, ".");
     defer allocator.free(start_directory);
+    var resources: Resources = try .find(allocator, start_directory);
+    defer resources.deinit(allocator);
+    const fonts = resources.fonts(allocator, io) catch |err| fonts: {
+        std.log.warn("can't list the fonts in {s}: {t}", .{ resources.dir, err });
+        break :fonts &.{};
+    };
+    defer Resources.freeFonts(allocator, fonts);
+    interface.fonts = fonts;
     defer interface.deinit(allocator);
+
+    var font: LoadedFont = .{};
+    defer if (font.data) |data| allocator.free(data);
+    font.use(allocator, io, resources, interface.font());
 
     // audio volume
     var volume: ?f32 = null;
@@ -231,6 +242,9 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
             if (sound) audio.queue(gameboy.audioFrames());
             gameboy.clearAudio();
         }
+
+        // a font or size being picked shows straight away
+        font.use(allocator, io, resources, interface.font());
 
         const output = interface.layout(.{
             .width = @floatFromInt(rl.getScreenWidth()),
@@ -318,10 +332,54 @@ const font_codepoints = blk: {
     break :blk codepoints;
 };
 
-/// Loaded at the size it's drawn at, so text is drawn pixel for pixel
-fn loadFont(file_data: ?[]const u8, font_id: u16, font_size: i32) !void {
-    Renderer.fonts[font_id] = try rl.loadFontFromMemory(".ttf", file_data, font_size, &font_codepoints);
-    rl.setTextureFilter(Renderer.fonts[font_id].?.texture, .bilinear);
+const builtin_font = @embedFile("resources/RobotoMono-Regular.ttf");
+
+/// The font the text styles are loaded in, and the size
+const LoadedFont = struct {
+    font: ?ui.Ui.Font = null,
+    /// the font file's bytes, to load it at another size without reading it again
+    data: ?[]u8 = null,
+
+    /// Loads a font for each text style in `wanted`'s file at its size, unless they're loaded.
+    /// One that can't be loaded gets the built-in one, and a notice saying why.
+    fn use(self: *LoadedFont, allocator: std.mem.Allocator, io: std.Io, resources: Resources, wanted: ui.Ui.Font) void {
+        if (self.font) |loaded| if (loaded.eql(wanted)) return;
+        const same_file = if (self.font) |loaded| (ui.Ui.Font{ .file = loaded.file, .size = wanted.size }).eql(wanted) else false;
+        if (!same_file) {
+            if (self.data) |data| allocator.free(data);
+            self.data = null;
+            if (wanted.file) |file| self.data = resources.readFont(allocator, io, file) catch |err| data: {
+                std.log.err("can't read the font {s}: {t}", .{ file, err });
+                interface.notify(rl.getTime(), "Can't read the font {s}, {t}", .{ file, err });
+                break :data null;
+            };
+        }
+        self.font = wanted;
+
+        const extension = if (wanted.file) |file| std.fs.path.extension(file) else ".ttf";
+        for (std.enums.values(ui.Text)) |text| {
+            const size = text.size(wanted.size);
+            if (self.data) |data| if (loadFont(data, extension, @backingInt(text), size)) continue else |err| {
+                std.log.err("can't load the font {s}: {t}", .{ wanted.file.?, err });
+                interface.notify(rl.getTime(), "Can't load the font {s}, using Roboto Mono for now", .{std.fs.path.stem(wanted.file.?)});
+            };
+            loadFont(builtin_font, ".ttf", @backingInt(text), size) catch |err| std.log.err("can't load the built-in font: {t}", .{err});
+        }
+        // the sizes clay measured are for the fonts before
+        cl.resetMeasureTextCache();
+    }
+};
+
+/// Loaded at the size it's drawn at, so text is drawn pixel for pixel. It takes the place of the
+/// font with the id.
+fn loadFont(file_data: []const u8, extension: []const u8, font_id: u16, font_size: u16) !void {
+    var file_type: [8:0]u8 = @splat(0);
+    if (extension.len >= file_type.len) return error.UnknownFontType;
+    @memcpy(file_type[0..extension.len], extension);
+    const font = try rl.loadFontFromMemory(file_type[0..extension.len :0], file_data, font_size, &font_codepoints);
+    rl.setTextureFilter(font.texture, .bilinear);
+    if (Renderer.fonts[font_id]) |old| rl.unloadFont(old);
+    Renderer.fonts[font_id] = font;
 }
 
 fn loadScreenTexture(width: comptime_int, height: comptime_int) !void {

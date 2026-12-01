@@ -13,15 +13,16 @@ pub const Choice = enum { none, cancel, save };
 pub const z_index = 100;
 
 /// Declares the drop-down with its title, what's in it goes in the block after:
-/// `dropdown.open(ctx, id, "Title", width)({ ... })`
-pub inline fn open(ctx: Context, id: cl.ElementId, title: []const u8, width: f32) fn (void) void {
+/// `dropdown.open(ctx, id, "Title", min_width)({ ... })`. It's wider when what's in it needs it,
+/// with a bigger font.
+pub inline fn open(ctx: Context, id: cl.ElementId, title: []const u8, min_width: f32) fn (void) void {
     const close = cl.UI()(.{
         .id = id,
         .layout = .{
             .direction = .top_to_bottom,
-            .sizing = .{ .w = .fixed(width) },
+            .sizing = .{ .w = .fitMinMax(.{ .min = min_width }) },
             .padding = .all(16),
-            .child_gap = 18,
+            .child_gap = 14,
         },
         .background_color = ctx.theme.background,
         .corner_radius = .all(12),
@@ -33,7 +34,7 @@ pub inline fn open(ctx: Context, id: cl.ElementId, title: []const u8, width: f32
             .z_index = z_index,
         },
     });
-    cl.text(title, Text.title.config(ctx.theme.text));
+    cl.text(title, ctx.text(.title, ctx.theme.text));
     return close;
 }
 
@@ -41,7 +42,7 @@ pub inline fn open(ctx: Context, id: cl.ElementId, title: []const u8, width: f32
 pub fn footer(ctx: Context, hint: ?[]const u8, cancel_id: cl.ElementId, save_id: cl.ElementId) Choice {
     var choice: Choice = .none;
     cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 8, .child_alignment = .{ .y = .center } } })({
-        if (hint) |text| cl.text(text, Text.small.config(ctx.theme.text));
+        if (hint) |text| cl.text(text, ctx.text(.small, ctx.theme.text));
         cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow } } })({});
         if (button(ctx, cancel_id, "Cancel", .{ .looks = ctx.theme.secondary })) choice = .cancel;
         if (button(ctx, save_id, "Save", .{ .looks = ctx.theme.primary })) choice = .save;

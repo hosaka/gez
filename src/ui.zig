@@ -80,6 +80,10 @@ pub const Output = struct {
 settings: Settings = .{},
 /// the settings being edited in the popover, null while it's closed
 draft: ?Settings = null,
+/// the font files in the resources, to pick from as well as the built-in one
+fonts: []const []const u8 = &.{},
+/// whether the settings' list of fonts is showing
+font_list_open: bool = false,
 /// which key plays each of the Game Boy's buttons
 bindings: Bindings,
 /// which key, with Ctrl, does each of gez's own commands
@@ -132,6 +136,26 @@ pub fn rescale(self: *Ui, direction: enum { up, down }) void {
 
 /// The Game Boy's shades in the palette's colours, lightest first, for the renderer. While the
 /// settings are open it's the one being picked.
+/// The font to draw text in, and the body text's size. While the settings are open it's the one
+/// being picked.
+pub const Font = struct {
+    /// one of `fonts`, null for the built-in one
+    file: ?[]const u8,
+    size: u16,
+
+    pub fn eql(a: Font, b: Font) bool {
+        if (a.size != b.size) return false;
+        const a_file = a.file orelse return b.file == null;
+        const b_file = b.file orelse return false;
+        return std.mem.eql(u8, a_file, b_file);
+    }
+};
+
+pub fn font(self: *const Ui) Font {
+    const shown_settings = self.shown();
+    return .{ .file = shown_settings.font, .size = shown_settings.font_size };
+}
+
 pub fn shades(self: *const Ui) [4]Color {
     return self.shown().palette.shades();
 }
@@ -208,7 +232,10 @@ pub fn layout(self: *Ui, frame: Frame) Output {
 
     // the drop-downs close like Cancel with Esc or a click anywhere else
     if (self.draft != null) {
-        if (frame.keys.escape or clickedOutside(frame, Settings.popoverId(), settingsButtonId())) self.draft = null;
+        // the list of fonts hangs out of it
+        const outside = clickedOutside(frame, Settings.popoverId(), settingsButtonId()) and
+            !cl.pointerOver(Settings.fontListId());
+        if (frame.keys.escape or outside) self.draft = null;
     }
     if (self.controls) |*controls| {
         const outside = clickedOutside(frame, Controls.popoverId(), controlsButtonId());
@@ -231,6 +258,7 @@ pub fn layout(self: *Ui, frame: Frame) Output {
     const ctx: Context = .{
         .theme = current.scheme.theme(),
         .lcd = current.palette.shades(),
+        .font_size = current.font_size,
         .pointer = &self.pointer,
         .measure_text = frame.measure_text,
     };
@@ -282,8 +310,8 @@ fn rail(self: *Ui, ctx: Context, frame: Frame) ?Action {
                 self.notice[0..self.notice_len]
             else
                 frame.cart_title orelse "No ROM";
-            cl.text(title, Text.small.config(ctx.theme.text));
-            if (frame.paused) cl.text("Paused", Text.small.config(ctx.theme.text));
+            cl.text(title, ctx.text(.small, ctx.theme.text));
+            if (frame.paused) cl.text("Paused", ctx.text(.small, ctx.theme.text));
         });
 
         if (button(ctx, .ID("LoadRom"), "Load ROM", .{ .looks = ctx.theme.ghost, .selected = self.picker != null })) {
@@ -309,8 +337,9 @@ fn rail(self: *Ui, ctx: Context, frame: Frame) ?Action {
         cl.UI()(.{ .id = .ID("SettingsAnchor") })({
             if (button(ctx, settingsButtonId(), "Settings", .{ .looks = ctx.theme.ghost, .selected = self.draft != null })) {
                 self.draft = if (self.draft == null) self.settings else null;
+                self.font_list_open = false;
             }
-            if (self.draft) |*draft| switch (draft.popover(ctx)) {
+            if (self.draft) |*draft| switch (draft.popover(ctx, self.fonts, &self.font_list_open)) {
                 .none => {},
                 .cancel => self.draft = null,
                 .save => {

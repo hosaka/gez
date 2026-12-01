@@ -204,10 +204,10 @@ pub fn panel(self: *Picker, ctx: Context, area: cl.Dimensions) void {
             .corner_radius = .all(12),
             .border = .{ .color = colors.edge, .width = .outside(1) },
         })({
-            cl.text("Load ROM", Text.title.config(colors.text));
+            cl.text("Load ROM", ctx.text(.title, colors.text));
 
             cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow } }, .clip = .{ .horizontal = true } })({
-                cl.text(self.fitPath(ctx, width - 2 * padding), Text.small.config(colors.text));
+                cl.text(self.fitPath(ctx, width - 2 * padding), ctx.text(.small, colors.text));
             });
 
             cl.UI()(.{
@@ -226,7 +226,7 @@ pub fn panel(self: *Picker, ctx: Context, area: cl.Dimensions) void {
             });
 
             cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_alignment = .{ .y = .center } } })({
-                cl.text("Enter opens, Esc closes", Text.small.config(colors.text));
+                cl.text("Enter opens, Esc closes", ctx.text(.small, colors.text));
                 cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow } } })({});
                 if (button(ctx, .ID("PickerClose"), "Close", .{ .looks = colors.secondary })) self.pending = .close;
             });
@@ -239,7 +239,7 @@ fn declareRow(self: *Picker, ctx: Context, row: usize) void {
     if (ctx.pointer.interact(id).clicked) self.pending = .{ .row = row };
 
     const look = if (row == self.selected) ctx.theme.ghost.hovered else ctx.theme.ghost.rest;
-    const text = Text.body.config(look.text);
+    const text = ctx.text(.body, look.text);
     cl.UI()(.{
         .id = id,
         .layout = .{
@@ -264,8 +264,8 @@ fn declareRow(self: *Picker, ctx: Context, row: usize) void {
 /// A line in the list that isn't a row, for an empty or unreadable folder
 fn message(ctx: Context, text: []const u8, reason: []const u8) void {
     cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow, .h = .fixed(row_height) }, .padding = .axes(0, 12), .child_alignment = .{ .y = .center } } })({
-        cl.text(text, Text.small.config(ctx.theme.text));
-        cl.text(reason, Text.small.config(ctx.theme.text));
+        cl.text(text, ctx.text(.small, ctx.theme.text));
+        cl.text(reason, ctx.text(.small, ctx.theme.text));
     });
 }
 
@@ -302,7 +302,7 @@ fn scrollList(self: *Picker) void {
 
 /// The path, with as many folders left off the start as it takes to fit in `width`
 fn fitPath(self: *Picker, ctx: Context, width: f32) []const u8 {
-    var config = Text.small.config(ctx.theme.text);
+    var config = ctx.text(.small, ctx.theme.text);
     const full = self.listing.path;
     if (ctx.measure_text(full, &config, {}).w <= width) return full;
     var label = full;
