@@ -5,6 +5,7 @@ const std = @import("std");
 
 const Button = @import("../joypad.zig").Button;
 
+/// The backend's code for a key, or for the mouse wheel turning one way or the other
 pub const Key = u16;
 
 pub const Bindings = std.EnumArray(Button, Key);
@@ -17,6 +18,9 @@ pub const Command = enum {
     pause,
     reset,
     quit,
+    /// the screen a scale bigger, or smaller
+    scale_up,
+    scale_down,
     /// only in debug builds
     debug,
 };

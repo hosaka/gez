@@ -44,9 +44,11 @@ pub const Controls = struct {
         .{ .pause, "Pause" },
         .{ .reset, "Reset" },
         .{ .quit, "Quit" },
+        .{ .scale_up, "Scale up" },
+        .{ .scale_down, "Scale down" },
     } ++ if (builtin.mode == .debug) .{.{ Command.debug, "Debug" }} else .{};
 
-    const width = 480;
+    const width = 512;
     const key_width = 120;
 
     pub fn popoverId() cl.ElementId {

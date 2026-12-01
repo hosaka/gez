@@ -27,12 +27,21 @@ pub const default_shortcuts: Shortcuts = .init(.{
     .pause = code(.p),
     .reset = code(.r),
     .quit = code(.q),
+    .scale_up = wheel_up,
+    .scale_down = wheel_down,
     .debug = code(.d),
 });
 
 fn code(key: rl.KeyboardKey) Key {
     return @intCast(@backingInt(key));
 }
+
+/// The mouse wheel turning a notch counts as a key, with a code past raylib's MAX_KEYBOARD_KEYS
+const wheel_up: Key = 512;
+const wheel_down: Key = 513;
+
+/// How far the wheel's turned towards the next notch. A touchpad turns it a little at a time.
+var wheel_turned: f32 = 0;
 
 /// The face buttons where they are on the console, A on the right and B below it to the left
 const gamepad_buttons = [_]struct { rl.GamepadButton, Button }{
@@ -53,16 +62,28 @@ const stick_dead_zone = 0.5;
 pub const Presses = struct {
     keys: std.StaticBitSet(max_keys) = .empty,
 
-    /// raylib's MAX_KEYBOARD_KEYS, its key codes are below it
-    const max_keys = 512;
+    /// the keys' codes, and the wheel's after them
+    const max_keys = wheel_down + 1;
 
-    /// Empties raylib's queue of presses, so only once a frame
+    /// Empties raylib's queue of presses, so only once a frame. A notch of the wheel is a press.
     pub fn take() Presses {
         var presses: Presses = .{};
         while (true) {
             const key = rl.getKeyPressed();
             if (key == .null) break;
             if (code(key) < max_keys) presses.keys.set(code(key));
+        }
+
+        const turn = rl.getMouseWheelMove();
+        // the other way starts over
+        if (turn * wheel_turned < 0) wheel_turned = 0;
+        wheel_turned += turn;
+        if (wheel_turned >= 1) {
+            presses.keys.set(wheel_up);
+            wheel_turned -= 1;
+        } else if (wheel_turned <= -1) {
+            presses.keys.set(wheel_down);
+            wheel_turned += 1;
         }
         return presses;
     }
@@ -94,9 +115,7 @@ pub const Presses = struct {
 /// The command whose key went down with Ctrl since the last frame, if one did. Ctrl counts if it
 /// went down since the last frame too, it can come back up in the same frame like any other key.
 pub fn command(presses: Presses, shortcuts: Shortcuts) ?Command {
-    const ctrl = rl.isKeyDown(.left_control) or rl.isKeyDown(.right_control) or
-        presses.has(.left_control) or presses.has(.right_control);
-    if (!ctrl) return null;
+    if (!ctrl(presses)) return null;
     for (std.enums.values(Command)) |which| {
         if (presses.hasCode(shortcuts.get(which))) return which;
     }
@@ -128,7 +147,15 @@ pub fn held(presses: Presses, bindings: Bindings) std.EnumSet(Button) {
 
 /// The key's name, as it's printed on a US keyboard. raylib (GLFW) codes keys by where they are on
 /// one, whatever the layout.
+/// Whether Ctrl is down, or went down since the last frame
+pub fn ctrl(presses: Presses) bool {
+    return rl.isKeyDown(.left_control) or rl.isKeyDown(.right_control) or
+        presses.has(.left_control) or presses.has(.right_control);
+}
+
 pub fn keyName(key: Key) []const u8 {
+    if (key == wheel_up) return "Wheel up";
+    if (key == wheel_down) return "Wheel down";
     for (key_names) |entry| {
         if (entry.key == key) return entry.name;
     }
@@ -178,4 +205,5 @@ test "keys are named the way they're printed" {
     try std.testing.expectEqualStrings("/", keyName(code(.slash)));
     try std.testing.expectEqualStrings("Keypad 7", keyName(code(.kp_7)));
     try std.testing.expectEqualStrings("Keypad enter", keyName(code(.kp_enter)));
+    try std.testing.expectEqualStrings("Wheel down", keyName(wheel_down));
 }

@@ -186,6 +186,8 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
                 paused = false;
             },
             .quit => break,
+            .scale_up => interface.rescale(.up),
+            .scale_down => interface.rescale(.down),
             .debug => if (builtin.mode == .debug) cl.setDebugModeEnabled(!cl.isDebugModeEnabled()),
         };
 
@@ -195,7 +197,8 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
             .y = mouse_pos.y,
         }, rl.isMouseButtonDown(.left));
 
-        const scroll_delta = rl.getMouseWheelMoveV().multiply(.{ .x = 6, .y = 6 });
+        // Ctrl and the wheel are gez's, they don't scroll the picker
+        const scroll_delta = if (input.ctrl(presses)) rl.Vector2.zero() else rl.getMouseWheelMoveV().multiply(.{ .x = 6, .y = 6 });
         cl.updateScrollContainers(
             false,
             .{ .x = scroll_delta.x, .y = scroll_delta.y },

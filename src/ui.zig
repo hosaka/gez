@@ -121,6 +121,15 @@ pub fn volume(self: *const Ui) f32 {
     return percent / Settings.max_volume;
 }
 
+/// Makes the screen a scale bigger or smaller, the settings' or while they're open their draft's
+pub fn rescale(self: *Ui, direction: enum { up, down }) void {
+    const settings = if (self.draft) |*draft| draft else &self.settings;
+    settings.scale = switch (direction) {
+        .up => @min(settings.scale + 1, Settings.max_scale),
+        .down => @max(settings.scale - 1, Settings.min_scale),
+    };
+}
+
 /// The Game Boy's shades in the palette's colours, lightest first, for the renderer. While the
 /// settings are open it's the one being picked.
 pub fn shades(self: *const Ui) [4]Color {
