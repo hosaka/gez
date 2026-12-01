@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const rl = @import("raylib");
 const cl = @import("zclay");
 
@@ -12,7 +13,7 @@ const input = @import("./input/raylib.zig");
 
 var gameboy: gb.Gameboy = undefined;
 var renderer: Renderer = .{};
-var interface: ui.Ui = .{ .bindings = input.default_bindings };
+var interface: ui.Ui = .{ .bindings = input.default_bindings, .shortcuts = input.default_shortcuts };
 
 test {
     // zig only runs tests in files that are referenced from a test, see gameboy.zig
@@ -88,6 +89,14 @@ const Slot = struct {
         if (self.cart) |*cart| cart.deinit();
     }
 
+    /// Switches the console off and on again with the same cart in it, like the power switch.
+    /// A cart with a battery keeps its RAM.
+    fn reset(self: *Slot) !void {
+        if (self.cart == null) return;
+        gameboy.powerOff();
+        try gameboy.powerOn(self.options);
+    }
+
     /// Switches the console off, swaps the cart for one with the ROM at `path`, and switches it
     /// back on. A ROM that can't be loaded leaves the console as it was.
     fn load(self: *Slot, allocator: std.mem.Allocator, io: std.Io, path: []const u8) !void {
@@ -119,11 +128,13 @@ fn whyNot(err: anyerror) []const u8 {
 }
 
 /// Loads the ROM in place of the running one, and says why not when it can't
-fn openRom(allocator: std.mem.Allocator, io: std.Io, slot: *Slot, path: []const u8) void {
+fn openRom(allocator: std.mem.Allocator, io: std.Io, slot: *Slot, path: []const u8) bool {
     slot.load(allocator, io, path) catch |err| {
         std.log.err("can't load {s}: {s}", .{ path, whyNot(err) });
         interface.notify(rl.getTime(), "Can't load {s}, {s}", .{ std.fs.path.basename(path), whyNot(err) });
+        return false;
     };
+    return true;
 }
 
 /// A window drawn by raylib, with clay's layout
@@ -136,7 +147,7 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
     const memory = try allocator.alloc(u8, min_memory_size);
     defer allocator.free(memory);
     const arena: cl.Arena = .init(memory);
-    _ = cl.initialize(arena, .{ .w = windowWidth, .h = windowHeight }, .{});
+    _ = cl.initialize(arena, .{ .w = windowWidth, .h = windowHeight }, .{ .error_handler_function = logClayError });
     cl.setMeasureTextFunction(void, {}, Renderer.measureText);
 
     // init raylib
@@ -160,14 +171,23 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
     // audio volume
     var volume: ?f32 = null;
     var cursor: rl.MouseCursor = .default;
+    // stopped on the frame it's showing
+    var paused = false;
 
     while (!rl.windowShouldClose()) {
         // taken once a frame, for both the Game Boy and the UI
         const presses: input.Presses = .take();
 
-        if (presses.has(.d)) {
-            cl.setDebugModeEnabled(!cl.isDebugModeEnabled());
-        }
+        // gez's own keys, but not while a control's waiting to take whatever key comes next
+        if (!interface.waitingForKey()) if (input.command(presses, interface.shortcuts)) |command| switch (command) {
+            .pause => paused = !paused,
+            .reset => {
+                slot.reset() catch |err| interface.notify(rl.getTime(), "Can't reset, {t}", .{err});
+                paused = false;
+            },
+            .quit => break,
+            .debug => if (builtin.mode == .debug) cl.setDebugModeEnabled(!cl.isDebugModeEnabled()),
+        };
 
         const mouse_pos = rl.getMousePosition();
         cl.setPointerState(.{
@@ -198,14 +218,16 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
             if (dropped.count > 0) interface.drop(rl.getTime(), std.mem.span(dropped.paths[0]));
         }
 
-        // the keyboard's the UI's while the picker's open
-        gameboy.setButtons(if (interface.capturesKeys()) .empty else input.held(presses, interface.bindings));
-        gameboy.tick(delta_sec);
+        if (!paused) {
+            // the keyboard's the UI's while the picker's open
+            gameboy.setButtons(if (interface.capturesKeys()) .empty else input.held(presses, interface.bindings));
+            gameboy.tick(delta_sec);
 
-        logSerial(&gameboy);
+            logSerial(&gameboy);
 
-        if (sound) audio.queue(gameboy.audioFrames());
-        gameboy.clearAudio();
+            if (sound) audio.queue(gameboy.audioFrames());
+            gameboy.clearAudio();
+        }
 
         const output = interface.layout(.{
             .width = @floatFromInt(rl.getScreenWidth()),
@@ -216,6 +238,7 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
             .screen_height = gb.getScreenHeight(),
             .cart_title = if (gameboy.insertedCart()) |cart| cart.title() else null,
             .powered = gameboy.isPoweredOn(),
+            .paused = paused,
             // TODO: raylib (GLFW) only says when a file's dropped, not while it's dragged over
             .dropping = false,
             .pointer = .{
@@ -227,6 +250,7 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
             },
             .keys = pressedKeys(presses),
             .key_pressed = presses.first(),
+            .shortcut_key = presses.firstExceptCtrl(),
             .key_name = input.keyName,
             .measure_text = Renderer.measureText,
         });
@@ -257,7 +281,9 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
             .open_picker => interface.openPicker(allocator, io, start_directory) catch |err| {
                 interface.notify(rl.getTime(), "Can't open the picker, {t}", .{err});
             },
-            .load => |path| openRom(allocator, io, slot, path),
+            .load => |path| if (openRom(allocator, io, slot, path)) {
+                paused = false;
+            },
         };
     }
 }
@@ -296,6 +322,13 @@ fn loadScreenTexture(width: comptime_int, height: comptime_int) !void {
     const image: rl.Image = rl.genImageColor(width, height, rl.Color.blank);
     renderer.screen_texture = try rl.loadTextureFromImage(image);
     rl.unloadImage(image);
+}
+
+const clay_log = std.log.scoped(.clay);
+
+/// clay's complaints about the layout, like two elements with the same id
+fn logClayError(data: cl.ErrorData) callconv(.c) void {
+    clay_log.err("{t}: {s}", .{ data.error_type, data.error_text.chars[0..@intCast(data.error_text.length)] });
 }
 
 const serial_log = std.log.scoped(.serial);

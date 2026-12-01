@@ -11,11 +11,10 @@ pub const Choice = enum { none, cancel, save };
 
 /// above the rail it hangs from
 pub const z_index = 100;
-const width = 280;
 
 /// Declares the drop-down with its title, what's in it goes in the block after:
-/// `dropdown.open(ctx, id, "Title")({ ... })`
-pub inline fn open(ctx: Context, id: cl.ElementId, title: []const u8) fn (void) void {
+/// `dropdown.open(ctx, id, "Title", width)({ ... })`
+pub inline fn open(ctx: Context, id: cl.ElementId, title: []const u8, width: f32) fn (void) void {
     const close = cl.UI()(.{
         .id = id,
         .layout = .{

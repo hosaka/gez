@@ -17,6 +17,7 @@ const Controls = @import("ui/controls.zig").Controls;
 const Bindings = @import("input/bindings.zig").Bindings;
 const Key = @import("input/bindings.zig").Key;
 const KeyName = @import("input/bindings.zig").KeyName;
+const Shortcuts = @import("input/bindings.zig").Shortcuts;
 
 pub const Ui = @This();
 
@@ -54,12 +55,16 @@ pub const Frame = struct {
     /// the inserted cart's, null for an empty slot
     cart_title: ?[]const u8,
     powered: bool,
+    /// the emulator's stopped on the frame it's showing
+    paused: bool,
     /// a file's being dragged over the window
     dropping: bool,
     pointer: Pointer.State,
     keys: Keys,
     /// one of the keys pressed since the last frame, for a control waiting for its key
     key_pressed: ?Key,
+    /// the same but not Ctrl, for a shortcut waiting for its key, as it goes down with Ctrl
+    shortcut_key: ?Key,
     key_name: KeyName,
     measure_text: MeasureText,
 };
@@ -76,6 +81,8 @@ settings: Settings = .{},
 draft: ?Settings = null,
 /// which key plays each of the Game Boy's buttons
 bindings: Bindings,
+/// which key, with Ctrl, does each of gez's own commands
+shortcuts: Shortcuts,
 /// the controls being edited in their drop-down, null while it's closed
 controls: ?Controls = null,
 picker: ?Picker = null,
@@ -98,6 +105,12 @@ pub fn deinit(self: *Ui, gpa: std.mem.Allocator) void {
 /// Whether the UI is capturing the keys and the Gameboy itself.
 pub fn capturesKeys(self: *const Ui) bool {
     return self.picker != null or self.controls != null;
+}
+
+/// Whether one of the controls is waiting to take the next key that's pressed, whatever it is
+pub fn waitingForKey(self: *const Ui) bool {
+    const controls = self.controls orelse return false;
+    return controls.waiting != null;
 }
 
 /// How loud to play, from 0 for silent to 1 for full. While the settings are open it's the one
@@ -184,10 +197,13 @@ pub fn layout(self: *Ui, frame: Frame) Output {
     if (self.controls) |*controls| {
         const outside = clickedOutside(frame, Controls.popoverId(), controlsButtonId());
         if (controls.waiting != null and !outside) {
-            // a button waiting for its key gets the next one, Esc stops it waiting
+            // what's waiting for its key gets the next one, Esc stops it waiting
             if (frame.keys.escape) {
                 controls.waiting = null;
-            } else if (frame.key_pressed) |key| {
+            } else if (switch (controls.waiting.?) {
+                .button => frame.key_pressed,
+                .command => frame.shortcut_key,
+            }) |key| {
                 controls.bind(key);
             }
         } else if (frame.keys.escape or outside) {
@@ -244,12 +260,13 @@ fn rail(self: *Ui, ctx: Context, frame: Frame) ?Action {
         .background_color = ctx.theme.background,
         .floating = .{ .attach_to = .to_parent, .z_index = 10 },
     })({
-        cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow } }, .clip = .{ .horizontal = true } })({
+        cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 12 }, .clip = .{ .horizontal = true } })({
             const title = if (frame.now < self.notice_until)
                 self.notice[0..self.notice_len]
             else
                 frame.cart_title orelse "No ROM";
             cl.text(title, Text.small.config(ctx.theme.text));
+            if (frame.paused) cl.text("Paused", Text.small.config(ctx.theme.text));
         });
 
         if (button(ctx, .ID("LoadRom"), "Load ROM", .{ .looks = ctx.theme.ghost, .selected = self.picker != null })) {
@@ -259,13 +276,14 @@ fn rail(self: *Ui, ctx: Context, frame: Frame) ?Action {
         // the drop-downs hang off these
         cl.UI()(.{ .id = .ID("ControlsAnchor") })({
             if (button(ctx, controlsButtonId(), "Controls", .{ .looks = ctx.theme.ghost, .selected = self.controls != null })) {
-                self.controls = if (self.controls == null) .{ .bindings = self.bindings } else null;
+                self.controls = if (self.controls == null) .{ .bindings = self.bindings, .shortcuts = self.shortcuts } else null;
             }
             if (self.controls) |*controls| switch (controls.popover(ctx, frame.key_name)) {
                 .none => {},
                 .cancel => self.controls = null,
                 .save => {
                     self.bindings = controls.bindings;
+                    self.shortcuts = controls.shortcuts;
                     self.controls = null;
                 },
             };

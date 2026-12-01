@@ -6,7 +6,9 @@ const rl = @import("raylib");
 
 const Button = @import("../joypad.zig").Button;
 const Bindings = @import("bindings.zig").Bindings;
+const Command = @import("bindings.zig").Command;
 const Key = @import("bindings.zig").Key;
+const Shortcuts = @import("bindings.zig").Shortcuts;
 
 /// mGBA's keys
 pub const default_bindings: Bindings = .init(.{
@@ -18,6 +20,14 @@ pub const default_bindings: Bindings = .init(.{
     .b = code(.z),
     .select = code(.backspace),
     .start = code(.enter),
+});
+
+/// With Ctrl
+pub const default_shortcuts: Shortcuts = .init(.{
+    .pause = code(.p),
+    .reset = code(.r),
+    .quit = code(.q),
+    .debug = code(.d),
 });
 
 fn code(key: rl.KeyboardKey) Key {
@@ -69,7 +79,29 @@ pub const Presses = struct {
     pub fn first(self: Presses) ?Key {
         return @intCast(self.keys.findFirstSet() orelse return null);
     }
+
+    /// One of the keys that isn't Ctrl, for a shortcut to take. It's pressed with Ctrl, which
+    /// usually goes down first.
+    pub fn firstExceptCtrl(self: Presses) ?Key {
+        var keys = self.keys.iterator(.{});
+        while (keys.next()) |key| {
+            if (key != code(.left_control) and key != code(.right_control)) return @intCast(key);
+        }
+        return null;
+    }
 };
+
+/// The command whose key went down with Ctrl since the last frame, if one did. Ctrl counts if it
+/// went down since the last frame too, it can come back up in the same frame like any other key.
+pub fn command(presses: Presses, shortcuts: Shortcuts) ?Command {
+    const ctrl = rl.isKeyDown(.left_control) or rl.isKeyDown(.right_control) or
+        presses.has(.left_control) or presses.has(.right_control);
+    if (!ctrl) return null;
+    for (std.enums.values(Command)) |which| {
+        if (presses.hasCode(shortcuts.get(which))) return which;
+    }
+    return null;
+}
 
 /// A key that went down since the last frame counts as held for this one, even if it's already
 /// back up, so the shortest tap still lasts a frame

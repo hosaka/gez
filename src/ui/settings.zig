@@ -30,7 +30,7 @@ pub const Settings = struct {
     pub fn popover(self: *Settings, ctx: Context) dropdown.Choice {
         const theme = ctx.theme;
         var choice: dropdown.Choice = .none;
-        dropdown.open(ctx, popoverId(), "Settings")({
+        dropdown.open(ctx, popoverId(), "Settings", 280)({
             group()({
                 labelRow(ctx, "Scaling", scale_labels[self.scale - min_scale]);
                 slider(ctx, .ID("ScalingSlider"), &self.scale, min_scale, max_scale, .{ .z_index = dropdown.z_index + 1, .ticks = true });

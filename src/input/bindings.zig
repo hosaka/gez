@@ -11,3 +11,14 @@ pub const Bindings = std.EnumArray(Button, Key);
 
 /// The key's name, for showing it
 pub const KeyName = *const fn (key: Key) []const u8;
+
+/// gez's own commands, each on a key that's pressed with Ctrl
+pub const Command = enum {
+    pause,
+    reset,
+    quit,
+    /// only in debug builds
+    debug,
+};
+
+pub const Shortcuts = std.EnumArray(Command, Key);
