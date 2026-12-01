@@ -68,7 +68,7 @@ pub fn init(allocator: std.mem.Allocator, rom_data: []const u8) !Cart {
         .ram = ram,
         .battery = hardware.battery,
         .header = header,
-        .mbc = Mbc.init(hardware.mbc, rom, ram),
+        .mbc = Mbc.init(hardware.mbc, rom, ram, .{ .timer = hardware.timer }),
     };
 }
 
@@ -101,6 +101,11 @@ pub fn read(self: *Cart, addr: u16) u8 {
 
 pub fn write(self: *Cart, addr: u16, value: u8) void {
     self.mbc.write(addr, value);
+}
+
+/// An M-cycle's gone by. Only MBC3's clock needs to know.
+pub fn tick(self: *Cart) void {
+    self.mbc.tick();
 }
 
 pub fn dump(self: *const Cart) void {
@@ -162,6 +167,8 @@ const CartHardware = struct {
     mbc: Mbc.Kind,
     ram: bool = false,
     battery: bool = false,
+    /// MBC3's real-time clock
+    timer: bool = false,
 
     fn fromType(cart_type: CartType) !CartHardware {
         return switch (cart_type) {
@@ -169,6 +176,11 @@ const CartHardware = struct {
             .mbc1 => .{ .mbc = .Mbc1 },
             .mbc1_ram => .{ .mbc = .Mbc1, .ram = true },
             .mbc1_ram_battery => .{ .mbc = .Mbc1, .ram = true, .battery = true },
+            .mbc3_timer_battery => .{ .mbc = .Mbc3, .timer = true, .battery = true },
+            .mbc3_timer_ram_battery => .{ .mbc = .Mbc3, .timer = true, .ram = true, .battery = true },
+            .mbc3 => .{ .mbc = .Mbc3 },
+            .mbc3_ram => .{ .mbc = .Mbc3, .ram = true },
+            .mbc3_ram_battery => .{ .mbc = .Mbc3, .ram = true, .battery = true },
             else => {
                 const name = std.enums.tagName(CartType, cart_type) orelse "unknown";
                 std.log.info("unsupported cartridge type: 0x{X:0>2} {s}", .{ @backingInt(cart_type), name });

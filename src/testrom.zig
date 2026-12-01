@@ -63,7 +63,9 @@ pub const suites = [_]Suite{
     .{ .dir = "turtle-tests", .check = .screenshot, .stop = .time, .frames = 30 },
     .{ .dir = "scribbltests", .check = .screenshot, .stop = .time, .frames = 300 },
     .{ .dir = "little-things-gb", .check = .screenshot, .stop = .time, .frames = 30 },
-    .{ .dir = "mbc3-tester", .check = .screenshot, .stop = .time, .frames = 40 },
+    // c-sp says it's done after 40 frames, apparently counted from when it turns the LCD on. It
+    // has the LCD off for a bit before that, so by our count it's done after 42.
+    .{ .dir = "mbc3-tester", .check = .screenshot, .stop = .time, .frames = 60 },
     .{ .dir = "windesync", .check = .screenshot, .stop = .time, .frames = 30 },
 };
 

@@ -201,6 +201,7 @@ pub fn tick(self: *Mmu) void {
     self.apu.tick(self.timer.counter);
     self.dma.tick(self);
     if (self.serial.tick(self.timer.counter)) self.mem[IO.IF] |= IRQ.SERIAL;
+    if (self.cart) |cart| cart.tick();
 }
 
 /// What the frontend says is held down. Pressing a button in a selected row requests the interrupt.

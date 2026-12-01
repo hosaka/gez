@@ -10,19 +10,35 @@ const RamBankSize = 0x2000; // 8 KiB
 pub const Mbc = union(enum) {
     None: MbcNone,
     Mbc1: Mbc1,
+    Mbc3: Mbc3,
 
     pub const Kind = std.meta.Tag(Mbc);
 
-    pub fn init(kind: Kind, rom: []const u8, ram: []u8) Mbc {
+    /// What else is on the board for the mapper to look after
+    pub const Extras = struct {
+        /// MBC3's real-time clock
+        timer: bool = false,
+    };
+
+    pub fn init(kind: Kind, rom: []const u8, ram: []u8, extras: Extras) Mbc {
         return switch (kind) {
             .None => Mbc{ .None = MbcNone.init(rom) },
             .Mbc1 => Mbc{ .Mbc1 = Mbc1.init(rom, ram) },
+            .Mbc3 => Mbc{ .Mbc3 = Mbc3.init(rom, ram, extras.timer) },
         };
     }
 
     pub fn reset(self: *Mbc) void {
         switch (self.*) {
             inline else => |*m| m.reset(),
+        }
+    }
+
+    /// An M-cycle's gone by
+    pub fn tick(self: *Mbc) void {
+        switch (self.*) {
+            .Mbc3 => |*m| m.tick(),
+            else => {},
         }
     }
 
@@ -38,6 +54,19 @@ pub const Mbc = union(enum) {
         };
     }
 };
+
+/// Where `addr` in a 16 KiB window lands in the ROM. The bank number is wrapped to however
+/// many banks the cart actually has.
+fn romOffset(rom: []const u8, bank: usize, addr: u16) usize {
+    const bank_count = rom.len / RomBankSize;
+    return (bank % bank_count) * RomBankSize + addr % RomBankSize;
+}
+
+/// Where `addr` in the 8 KiB window lands in the RAM. Carts with less RAM than the bank
+/// number reaches just see it mirrored.
+fn ramOffset(ram: []const u8, bank: usize, addr: u16) usize {
+    return (bank * RamBankSize + addr % RamBankSize) % ram.len;
+}
 
 /// ROM only, 32 KiB, no external RAM
 pub const MbcNone = struct {
@@ -126,10 +155,8 @@ pub const Mbc1 = struct {
         self.mode = 0;
     }
 
-    fn ramOffset(self: *Mbc1, addr: u16) usize {
-        const bank: usize = if (self.mode == 1) self.bank_hi else 0;
-        // carts with less than 32 KiB of RAM just see it mirrored
-        return (bank * RamBankSize + addr % RamBankSize) % self.ram.len;
+    fn ramBank(self: *const Mbc1) usize {
+        return if (self.mode == 1) self.bank_hi else 0;
     }
 
     /// MBC1M carts are 1 MiB of 256 KiB games, and have the next game's header in bank 0x10.
@@ -146,27 +173,21 @@ pub const Mbc1 = struct {
         return @as(usize, self.bank_hi) << if (self.multicart) 4 else 5;
     }
 
-    fn romOffset(self: *Mbc1, bank: usize, addr: u16) usize {
-        // the bank number is masked to however many banks the cart actually has
-        const bank_count = self.rom.len / RomBankSize;
-        return (bank % bank_count) * RomBankSize + (addr % RomBankSize);
-    }
-
     pub fn read(self: *Mbc1, addr: u16) u8 {
         switch (Region.of(addr)) {
             // bank 0 (or bank 0x20/0x40/0x60 in mode 1 on large carts)
             .rom0 => {
                 const bank: usize = if (self.mode == 1) self.bankHi() else 0;
-                return self.rom[self.romOffset(bank, addr)];
+                return self.rom[romOffset(self.rom, bank, addr)];
             },
             // switchable bank
             .rom1 => {
                 const low: usize = if (self.multicart) self.rom_bank & 0x0F else self.rom_bank;
-                return self.rom[self.romOffset(self.bankHi() | low, addr)];
+                return self.rom[romOffset(self.rom, self.bankHi() | low, addr)];
             },
             .cart_ram => {
                 if (!self.ram_enabled or self.ram.len == 0) return 0xFF;
-                return self.ram[self.ramOffset(addr)];
+                return self.ram[ramOffset(self.ram, self.ramBank(), addr)];
             },
             else => unreachable,
         }
@@ -187,9 +208,236 @@ pub const Mbc1 = struct {
             },
             .cart_ram => {
                 if (!self.ram_enabled or self.ram.len == 0) return;
-                self.ram[self.ramOffset(addr)] = value;
+                self.ram[ramOffset(self.ram, self.ramBank(), addr)] = value;
             },
             else => unreachable,
+        }
+    }
+};
+
+/// https://gbdev.io/pandocs/MBC3.html
+pub const Mbc3 = struct {
+    rom: []const u8,
+    ram: []u8, // empty if the cart has no RAM
+    /// the real-time clock, on carts with a timer
+    rtc: ?Rtc,
+    /// an MBC30, with twice the ROM and RAM banks, only Pocket Monsters: Crystal used one
+    mbc30: bool,
+    /// RAM and the clock both
+    ram_enabled: bool,
+    rom_bank: u8,
+    /// what's at A000-BFFF, a RAM bank (0x00-0x07) or one of the clock's registers (0x08-0x0C)
+    ram_select: u8,
+    /// 0x00 was the last thing written to the latch register, so 0x01 latches the clock
+    latch_armed: bool,
+
+    /// The registers, each written through a quarter of the ROM's addresses
+    /// https://gbdev.io/pandocs/MBC3.html#registers
+    const Register = enum {
+        ram_enable,
+        rom_bank,
+        ram_select,
+        latch,
+
+        fn of(addr: u16) Register {
+            return switch (addr) {
+                0x0000...0x1FFF => .ram_enable,
+                0x2000...0x3FFF => .rom_bank,
+                0x4000...0x5FFF => .ram_select,
+                0x6000...0x7FFF => .latch,
+                else => unreachable,
+            };
+        }
+    };
+
+    pub fn init(rom: []const u8, ram: []u8, timer: bool) Mbc3 {
+        var mbc = Mbc3{
+            .rom = rom,
+            .ram = ram,
+            .rtc = if (timer) .{} else null,
+            .mbc30 = rom.len > 128 * RomBankSize or ram.len > 4 * RamBankSize,
+            .ram_enabled = undefined,
+            .rom_bank = undefined,
+            .ram_select = undefined,
+            .latch_armed = undefined,
+        };
+        mbc.reset();
+        return mbc;
+    }
+
+    /// The registers power on, the clock keeps going on the battery
+    pub fn reset(self: *Mbc3) void {
+        self.ram_enabled = false;
+        self.rom_bank = 1;
+        self.ram_select = 0;
+        self.latch_armed = false;
+    }
+
+    pub fn tick(self: *Mbc3) void {
+        if (self.rtc) |*rtc| rtc.tick();
+    }
+
+    pub fn read(self: *Mbc3, addr: u16) u8 {
+        switch (Region.of(addr)) {
+            .rom0 => return self.rom[addr],
+            .rom1 => return self.rom[romOffset(self.rom, self.rom_bank, addr)],
+            .cart_ram => {
+                if (!self.ram_enabled) return 0xFF;
+                return switch (self.ram_select) {
+                    0x00...0x07 => if (self.ram.len == 0) 0xFF else self.ram[ramOffset(self.ram, self.ram_select, addr)],
+                    0x08...0x0C => if (self.rtc) |*rtc| rtc.read(@fromBackingInt(self.ram_select)) else 0xFF,
+                    else => 0xFF,
+                };
+            },
+            else => unreachable,
+        }
+    }
+
+    pub fn write(self: *Mbc3, addr: u16, value: u8) void {
+        switch (Region.of(addr)) {
+            // writes to "ROM" are how the game talks to the mapper
+            .rom0, .rom1 => switch (Register.of(addr)) {
+                .ram_enable => self.ram_enabled = (value & 0x0F) == 0x0A,
+                .rom_bank => {
+                    // 7 bits, all of them this time so 0x20, 0x40 and 0x60 can be picked too,
+                    // but bank 0 still can't, 0 is treated as 1
+                    const bank = value & @as(u8, if (self.mbc30) 0xFF else 0x7F);
+                    self.rom_bank = if (bank == 0) 1 else bank;
+                },
+                .ram_select => self.ram_select = value,
+                // writing 0x00 then 0x01 copies the clock's counters to where they're read from
+                .latch => {
+                    if (self.latch_armed and value == 0x01) {
+                        if (self.rtc) |*rtc| rtc.latch();
+                    }
+                    self.latch_armed = value == 0x00;
+                },
+            },
+            .cart_ram => {
+                if (!self.ram_enabled) return;
+                switch (self.ram_select) {
+                    0x00...0x07 => if (self.ram.len > 0) {
+                        self.ram[ramOffset(self.ram, self.ram_select, addr)] = value;
+                    },
+                    0x08...0x0C => if (self.rtc) |*rtc| rtc.write(@fromBackingInt(self.ram_select), value),
+                    else => {},
+                }
+            },
+            else => unreachable,
+        }
+    }
+};
+
+/// MBC3's real-time clock: seconds, minutes, hours and a 9-bit day counter. It has its own
+/// 32.768 kHz crystal and the cart's battery keeps it going, here it goes by the emulated time
+/// so it keeps pace with the game.
+/// https://gbdev.io/pandocs/MBC3.html#the-clock-counter-registers
+/// What Pan Docs leaves out is from rtc3test, which was checked against the hardware:
+/// https://github.com/aaaaaa123456789/rtc3test/blob/master/tests.md
+pub const Rtc = struct {
+    /// the counters as they go
+    live: Counters = .{},
+    /// what the game reads, a copy of `live` from the last time it latched them
+    latched: Counters = .{},
+    /// M-cycles into the current second
+    subsecond: u32 = 0,
+
+    /// a second of the crystal's, in the CPU's M-cycles (4 MiHz / 4)
+    pub const CyclesPerSecond = 1 << 20;
+
+    /// What 4000-5FFF selects them with
+    pub const Register = enum(u8) {
+        seconds = 0x08,
+        minutes = 0x09,
+        hours = 0x0A,
+        /// the bottom 8 bits of the day counter
+        days_low = 0x0B,
+        /// `DaysHigh`
+        days_high = 0x0C,
+    };
+
+    pub const DaysHigh = packed struct(u8) {
+        /// the day counter's top bit
+        day8: u1,
+        _: u5 = 0,
+        /// stops the clock
+        halted: bool,
+        /// the day counter's gone past 511, it stays set until it's written 0
+        carry: bool,
+    };
+
+    /// Each counter only has the bits it needs, the rest read as 0
+    pub const Counters = struct {
+        seconds: u6 = 0,
+        minutes: u6 = 0,
+        hours: u5 = 0,
+        days: u9 = 0,
+        halted: bool = false,
+        carry: bool = false,
+
+        /// One second on. A counter carries into the next when it goes past 59 (or 23), but one
+        /// that's been set past that counts on to the top of its bits and wraps to 0 without carrying.
+        fn nextSecond(self: *Counters) void {
+            if (count(u6, &self.seconds, 59) and count(u6, &self.minutes, 59) and count(u5, &self.hours, 23)) {
+                self.days +%= 1;
+                if (self.days == 0) self.carry = true;
+            }
+        }
+
+        /// Counts on by one, and says whether that carried
+        fn count(comptime T: type, counter: *T, last: T) bool {
+            if (counter.* == last) {
+                counter.* = 0;
+                return true;
+            }
+            counter.* +%= 1;
+            return false;
+        }
+    };
+
+    pub fn tick(self: *Rtc) void {
+        if (self.live.halted) return;
+        self.subsecond += 1;
+        if (self.subsecond == CyclesPerSecond) {
+            self.subsecond = 0;
+            self.live.nextSecond();
+        }
+    }
+
+    /// Copies the counters to where they're read from, so they can be read while they keep going
+    pub fn latch(self: *Rtc) void {
+        self.latched = self.live;
+    }
+
+    pub fn read(self: *const Rtc, register: Register) u8 {
+        const c = self.latched;
+        return switch (register) {
+            .seconds => c.seconds,
+            .minutes => c.minutes,
+            .hours => c.hours,
+            .days_low => @truncate(c.days),
+            .days_high => @bitCast(DaysHigh{ .day8 = @truncate(c.days >> 8), .halted = c.halted, .carry = c.carry }),
+        };
+    }
+
+    /// Writes go to the counters themselves, what's read only changes when they're latched again
+    pub fn write(self: *Rtc, register: Register, value: u8) void {
+        const c = &self.live;
+        switch (register) {
+            .seconds => {
+                c.seconds = @truncate(value);
+                // and the second starts over
+                self.subsecond = 0;
+            },
+            .minutes => c.minutes = @truncate(value),
+            .hours => c.hours = @truncate(value),
+            .days_low => c.days = (c.days & 0x100) | value,
+            .days_high => {
+                const high: DaysHigh = @bitCast(value);
+                c.days = (c.days & 0xFF) | @as(u9, high.day8) << 8;
+                c.halted = high.halted;
+                c.carry = high.carry;
+            },
         }
     }
 };
@@ -220,4 +468,193 @@ test "an MBC1M multicart's 2-bit register picks banks 0x10 apart, and the main o
     try testing.expectEqual(0x12, multicart.read(0x4000));
     multicart.write(0x2000, 0x10); // but it still stops 0 meaning 1
     try testing.expectEqual(0x10, multicart.read(0x4000));
+}
+
+/// A ROM of `banks` 16 KiB banks, where every byte of bank N is N
+fn bankedRom(banks: usize) ![]u8 {
+    const rom = try testing.allocator.alloc(u8, banks * RomBankSize);
+    for (0..banks) |bank| @memset(rom[bank * RomBankSize ..][0..RomBankSize], @truncate(bank));
+    return rom;
+}
+
+/// Writes one of the clock's registers, the way a game does
+fn setClock(mbc: *Mbc3, register: Rtc.Register, value: u8) void {
+    mbc.write(0x4000, @backingInt(register));
+    mbc.write(0xA000, value);
+}
+
+/// Reads one of the clock's registers as it was last latched, the way a game does
+fn readClock(mbc: *Mbc3, register: Rtc.Register) u8 {
+    mbc.write(0x4000, @backingInt(register));
+    return mbc.read(0xA000);
+}
+
+fn latchClock(mbc: *Mbc3) void {
+    mbc.write(0x6000, 0x00);
+    mbc.write(0x6000, 0x01);
+}
+
+fn runCycles(mbc: *Mbc3, cycles: usize) void {
+    for (0..cycles) |_| mbc.tick();
+}
+
+test "MBC3 picks any ROM bank but 0 with 7 bits, 0x20, 0x40 and 0x60 too, and an MBC30 with 8" {
+    const rom = try bankedRom(128);
+    defer testing.allocator.free(rom);
+    var mbc = Mbc3.init(rom, &.{}, false);
+    try testing.expect(!mbc.mbc30);
+    try testing.expectEqual(0, mbc.read(0x0000));
+    try testing.expectEqual(1, mbc.read(0x4000));
+    for ([_]u8{ 0x20, 0x40, 0x60, 0x7F }) |bank| {
+        mbc.write(0x2000, bank);
+        try testing.expectEqual(bank, mbc.read(0x4000));
+    }
+    mbc.write(0x2000, 0x00);
+    try testing.expectEqual(1, mbc.read(0x4000));
+    mbc.write(0x2000, 0x80); // bit 7 isn't there, so it's 0, which is 1
+    try testing.expectEqual(1, mbc.read(0x4000));
+
+    const big = try bankedRom(256);
+    defer testing.allocator.free(big);
+    var mbc30 = Mbc3.init(big, &.{}, false);
+    try testing.expect(mbc30.mbc30);
+    mbc30.write(0x2000, 0x80);
+    try testing.expectEqual(0x80, mbc30.read(0x4000));
+}
+
+test "MBC3's RAM has 4 banks, and it's enabled along with the clock that shares its addresses" {
+    const rom = try bankedRom(2);
+    defer testing.allocator.free(rom);
+    var ram: [4 * RamBankSize]u8 = @splat(0);
+    var mbc = Mbc3.init(rom, &ram, true);
+
+    // disabled, reads are 0xFF and writes go nowhere
+    mbc.write(0xA000, 0x42);
+    try testing.expectEqual(0xFF, mbc.read(0xA000));
+    try testing.expectEqual(0, ram[0]);
+
+    mbc.write(0x0000, 0x0A);
+    for (0..4) |bank| {
+        mbc.write(0x4000, @intCast(bank));
+        mbc.write(0xA123, @intCast(0x10 + bank));
+    }
+    for (0..4) |bank| try testing.expectEqual(0x10 + bank, ram[bank * RamBankSize + 0x123]);
+
+    setClock(&mbc, .minutes, 7);
+    latchClock(&mbc);
+    try testing.expectEqual(7, readClock(&mbc, .minutes));
+    try testing.expectEqual(0x10, ram[0x123]); // the clock isn't in RAM
+
+    mbc.write(0x0000, 0x00);
+    try testing.expectEqual(0xFF, readClock(&mbc, .minutes));
+
+    // a cart without a clock has nothing there
+    var no_clock = Mbc3.init(rom, &ram, false);
+    no_clock.write(0x0000, 0x0A);
+    setClock(&no_clock, .minutes, 7);
+    latchClock(&no_clock);
+    try testing.expectEqual(0xFF, readClock(&no_clock, .minutes));
+}
+
+test "MBC3's clock counts seconds, and what's read only changes when it's latched with 0x00 then 0x01" {
+    const rom = try bankedRom(2);
+    defer testing.allocator.free(rom);
+    var mbc = Mbc3.init(rom, &.{}, true);
+    mbc.write(0x0000, 0x0A);
+
+    runCycles(&mbc, Rtc.CyclesPerSecond - 1);
+    latchClock(&mbc);
+    try testing.expectEqual(0, readClock(&mbc, .seconds));
+    mbc.tick();
+    try testing.expectEqual(0, readClock(&mbc, .seconds));
+    mbc.write(0x6000, 0x01); // not without the 0x00 first
+    try testing.expectEqual(0, readClock(&mbc, .seconds));
+    latchClock(&mbc);
+    try testing.expectEqual(1, readClock(&mbc, .seconds));
+
+    // writes go to the counters, not what's read
+    setClock(&mbc, .minutes, 5);
+    try testing.expectEqual(0, readClock(&mbc, .minutes));
+    latchClock(&mbc);
+    try testing.expectEqual(5, readClock(&mbc, .minutes));
+}
+
+test "MBC3's clock registers only keep the bits they use, the rest read as 0" {
+    const rom = try bankedRom(2);
+    defer testing.allocator.free(rom);
+    var mbc = Mbc3.init(rom, &.{}, true);
+    mbc.write(0x0000, 0x0A);
+
+    const registers = [_]Rtc.Register{ .days_high, .seconds, .minutes, .hours, .days_low };
+    for (registers) |register| setClock(&mbc, register, 0xFF);
+    latchClock(&mbc);
+    for (registers, [_]u8{ 0xC1, 0x3F, 0x3F, 0x1F, 0xFF }) |register, expected| {
+        try testing.expectEqual(expected, readClock(&mbc, register));
+    }
+}
+
+test "the clock's counters carry past 59 and 23, ones set past that count to the top of their bits and wrap without carrying" {
+    // before and after a second, from rtc3test's
+    const cases = [_]struct { Rtc.Counters, Rtc.Counters }{
+        .{ .{ .days = 255, .hours = 23, .minutes = 59, .seconds = 59 }, .{ .days = 256 } },
+        .{ .{ .hours = 28, .minutes = 63, .seconds = 60 }, .{ .hours = 28, .minutes = 63, .seconds = 61 } },
+        .{ .{ .seconds = 63 }, .{} },
+        .{ .{ .minutes = 63, .seconds = 59 }, .{} },
+        .{ .{ .hours = 31, .minutes = 59, .seconds = 59 }, .{} },
+        .{ .{ .minutes = 60, .seconds = 59 }, .{ .minutes = 61 } },
+        .{ .{ .hours = 24, .minutes = 59, .seconds = 59 }, .{ .hours = 25 } },
+        // past day 511 it's back to 0 with the carry set, which stays set
+        .{ .{ .days = 511, .hours = 23, .minutes = 59, .seconds = 59 }, .{ .carry = true } },
+        .{ .{ .carry = true }, .{ .seconds = 1, .carry = true } },
+    };
+    for (cases) |case| {
+        var counters, const expected = case;
+        counters.nextSecond();
+        try testing.expectEqual(expected, counters);
+    }
+}
+
+test "MBC3's clock stops while it's halted, and writing the seconds starts the second over" {
+    const rom = try bankedRom(2);
+    defer testing.allocator.free(rom);
+    var mbc = Mbc3.init(rom, &.{}, true);
+    mbc.write(0x0000, 0x0A);
+
+    runCycles(&mbc, Rtc.CyclesPerSecond / 2);
+    setClock(&mbc, .days_high, 0x40);
+    runCycles(&mbc, 2 * Rtc.CyclesPerSecond);
+    latchClock(&mbc);
+    try testing.expectEqual(0, readClock(&mbc, .seconds));
+    try testing.expectEqual(0x40, readClock(&mbc, .days_high));
+
+    // it carries on with the half second it had
+    setClock(&mbc, .days_high, 0x00);
+    runCycles(&mbc, Rtc.CyclesPerSecond / 2);
+    latchClock(&mbc);
+    try testing.expectEqual(1, readClock(&mbc, .seconds));
+
+    runCycles(&mbc, Rtc.CyclesPerSecond / 2);
+    setClock(&mbc, .seconds, 10);
+    runCycles(&mbc, Rtc.CyclesPerSecond - 1);
+    latchClock(&mbc);
+    try testing.expectEqual(10, readClock(&mbc, .seconds));
+    mbc.tick();
+    latchClock(&mbc);
+    try testing.expectEqual(11, readClock(&mbc, .seconds));
+}
+
+test "MBC3's registers power on again, its clock keeps going on the battery" {
+    const rom = try bankedRom(4);
+    defer testing.allocator.free(rom);
+    var mbc = Mbc3.init(rom, &.{}, true);
+    mbc.write(0x0000, 0x0A);
+    mbc.write(0x2000, 3);
+    setClock(&mbc, .hours, 12);
+
+    mbc.reset();
+    try testing.expectEqual(1, mbc.read(0x4000));
+    try testing.expectEqual(0xFF, mbc.read(0xA000));
+    mbc.write(0x0000, 0x0A);
+    latchClock(&mbc);
+    try testing.expectEqual(12, readClock(&mbc, .hours));
 }
