@@ -252,8 +252,14 @@ fn drawCustom(self: *Renderer, render_command: *const cl.RenderCommand) void {
 const raylib_log = std.log.scoped(.raylib);
 
 /// raylib's own messages go through `std.log` too, under the raylib scope
-pub fn routeLogging() void {
+pub fn routeLogging(level: std.log.Level) void {
     SetTraceLogCallback(&logRaylib);
+    rl.setTraceLogLevel(switch (level) {
+        .debug => .debug,
+        .info => .info,
+        .warn => .warning,
+        .err => .err,
+    });
 }
 
 // raylib-zig leaves this one out because of the callback's va_list. It only passes through to

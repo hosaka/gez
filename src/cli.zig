@@ -14,6 +14,7 @@ pub const Command = enum { load, version };
 pub const Args = struct {
     renderer: Backend = .raylib,
     fixed: std.EnumSet(Bug) = .empty,
+    log_level: std.log.Level = .warn,
     action: Action,
 };
 
@@ -38,6 +39,8 @@ const main_params = clap.parseParamsComptime(
     \\    --renderer <renderer>  What draws the screen, raylib by default. This gez has
 ++ " " ++ renderer_names ++ ".\n" ++
     \\    --fix <bug>...         Leave out one of the DMG bugs, see below. Multiple flags can be passed.
+    \\    --log <level>          Log verbosity, warn by default. From least to most:
+++ " " ++ level_names ++ ".\n" ++
     \\<command>
     \\
 );
@@ -45,6 +48,7 @@ const main_params = clap.parseParamsComptime(
 /// For the help and errors
 const renderer_names = names(Backend, Backend.builtIn);
 const bug_names = names(Bug, null);
+const level_names = names(std.log.Level, null);
 
 /// The names of `E`'s values that `keep`, like "a, b and c"
 fn names(comptime E: type, comptime keep: ?fn (E) bool) []const u8 {
@@ -79,6 +83,7 @@ const parsers = .{
     .rom = clap.parsers.string,
     .renderer = clap.parsers.string,
     .bug = clap.parsers.string,
+    .level = clap.parsers.string,
 };
 
 pub const Error = error{ InvalidArguments, OutOfMemory };
@@ -99,13 +104,16 @@ pub fn parse(gpa: std.mem.Allocator, args: []const []const u8, err: *std.Io.Writ
     if (res.args.version != 0) return .{ .action = .version };
     const renderer = try parseRenderer(res.args.renderer, err);
     const fixed = try parseFixes(res.args.fix, err);
-    const first = res.positionals[0] orelse return .{ .renderer = renderer, .fixed = fixed, .action = .{ .load = .{} } };
-    const command = std.meta.stringToEnum(Command, first) orelse
-        return .{ .renderer = renderer, .fixed = fixed, .action = try parseLoad(gpa, &iter, first, err) };
-    return .{ .renderer = renderer, .fixed = fixed, .action = switch (command) {
-        .load => try parseLoad(gpa, &iter, null, err),
-        .version => try parseVersion(gpa, &iter, err),
-    } };
+    const log_level = try parseLogLevel(res.args.log, err);
+    const action: Action = action: {
+        const first = res.positionals[0] orelse break :action .{ .load = .{} };
+        const command = std.meta.stringToEnum(Command, first) orelse break :action try parseLoad(gpa, &iter, first, err);
+        break :action switch (command) {
+            .load => try parseLoad(gpa, &iter, null, err),
+            .version => try parseVersion(gpa, &iter, err),
+        };
+    };
+    return .{ .renderer = renderer, .fixed = fixed, .log_level = log_level, .action = action };
 }
 
 fn parseRenderer(name: ?[]const u8, err: *std.Io.Writer) error{InvalidArguments}!Backend {
@@ -123,6 +131,12 @@ fn parseFixes(bugs: []const []const u8, err: *std.Io.Writer) error{InvalidArgume
             return invalid(err, "--fix: no bug called '{s}', available: " ++ bug_names, .{name}));
     }
     return fixed;
+}
+
+fn parseLogLevel(name: ?[]const u8, err: *std.Io.Writer) error{InvalidArguments}!std.log.Level {
+    const given = name orelse return .warn;
+    return std.meta.stringToEnum(std.log.Level, given) orelse
+        invalid(err, "--log: no level called '{s}', available: " ++ level_names, .{given});
 }
 
 /// `rom` is from `gez ROM`, the short way of saying `gez load ROM`
@@ -248,6 +262,14 @@ test "--fix names the bugs to leave out" {
     const fixed = (try testParse(&.{ "--fix=halt", "--fix", "oam", "tetris.gb" })).fixed;
     try testing.expect(fixed.contains(.halt) and fixed.contains(.oam));
     try expectInvalid(&.{ "--fix=stat", "tetris.gb" }, "gez: --fix: no bug called 'stat', available: halt and oam\nSee gez --help\n");
+}
+
+test "--log says how much to log, for every scope" {
+    try testing.expectEqual(.warn, (try testParse(&.{"tetris.gb"})).log_level);
+    try testing.expectEqual(.debug, (try testParse(&.{ "--log=debug", "tetris.gb" })).log_level);
+    try testing.expectEqual(.err, (try testParse(&.{ "--log", "err", "load" })).log_level);
+    try testing.expectEqual(.info, (try testParse(&.{ "--log", "info" })).log_level);
+    try expectInvalid(&.{ "--log=trace", "tetris.gb" }, "gez: --log: no level called 'trace', available: err, warn, info and debug\nSee gez --help\n");
 }
 
 test "with no ROM it's the window with an empty cartridge slot, the options still count" {

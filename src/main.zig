@@ -17,6 +17,18 @@ var renderer: Renderer = .{};
 var interface: ui.Ui = .{ .bindings = input.default_bindings, .shortcuts = input.default_shortcuts };
 
 const log = std.log.scoped(.gez);
+var log_level: std.log.Level = .warn;
+
+pub const std_options: std.Options = .{
+    .log_level = .debug,
+    .logFn = logUpTo,
+};
+
+/// Prints what's at `log_level` or higher, for every scope
+fn logUpTo(comptime level: std.log.Level, comptime scope: @EnumLiteral(), comptime format: []const u8, args: anytype) void {
+    if (@backingInt(level) > @backingInt(log_level)) return;
+    std.log.defaultLog(level, scope, format, args);
+}
 
 test {
     // zig only runs tests in files that are referenced from a test, see gameboy.zig
@@ -45,6 +57,8 @@ pub fn main(init: std.process.Init) anyerror!u8 {
         },
         else => |e| return e,
     };
+
+    log_level = parsed.log_level;
 
     var stdout_buffer: [1024]u8 = undefined;
     var stdout = std.Io.File.stdout().writer(io, &stdout_buffer);
@@ -336,7 +350,7 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
     cl.setMeasureTextFunction(void, {}, Renderer.measureText);
 
     // init raylib
-    Renderer.routeLogging();
+    Renderer.routeLogging(log_level);
     rl.setConfigFlags(.{ .msaa_4x_hint = true, .window_resizable = true });
     rl.initWindow(windowWidth, windowHeight, "gez");
     defer rl.closeWindow();
