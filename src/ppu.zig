@@ -285,7 +285,45 @@ pub fn init(mmu: *Mmu) !Ppu {
 /// line 153, where LY already reads 0. LY goes to 1 120 M-cycles after 0x0100.
 pub fn setup(self: *Ppu) void {
     self.line = 153;
-    self.dot = TicksPerScanline - 24;
+    self.dot = TicksPerScanline - 64;
+
+    // the cart's logo from its header, every pixel doubled: a byte is 4 rows of a tile, a nibble
+    // to 2 rows, in the low bit plane. Tile 0 stays blank.
+    const vram = Region.vram.slice(self.mmu.mem);
+    for (0..LogoSize) |i| {
+        const byte = self.mmu.read(@intCast(LogoAddress + i));
+        for ([_]u4{ @truncate(byte >> 4), @truncate(byte) }, 0..) |nibble, half| {
+            const row = doubledPixels(nibble);
+            vram[0x10 + i * 8 + half * 4] = row;
+            vram[0x10 + i * 8 + half * 4 + 2] = row;
+        }
+    }
+    for (Trademark, 0..) |row, i| vram[@as(usize, TrademarkTile) * 16 + i * 2] = row;
+
+    // in two rows of 12 in the middle of the BG map, the ® at the top right
+    const map = 0x1800;
+    for (0..12) |i| {
+        vram[map + 8 * 32 + 4 + i] = @intCast(1 + i);
+        vram[map + 9 * 32 + 4 + i] = @intCast(13 + i);
+    }
+    vram[map + 8 * 32 + 16] = TrademarkTile;
+}
+
+/// The logo in the cart's header
+const LogoAddress = 0x0104;
+const LogoSize = 0x30;
+
+/// The bootrom's trademark, it puts it after the logo's 24 tiles
+const Trademark = [8]u8{ 0x3C, 0x42, 0xB9, 0xA5, 0xB9, 0xA5, 0x42, 0x3C };
+const TrademarkTile = 0x19;
+
+/// 4 pixels of a row of the logo, each twice as wide
+fn doubledPixels(nibble: u4) u8 {
+    var row: u8 = 0;
+    for (0..4) |bit| {
+        if (nibble & (@as(u4, 0b1000) >> @intCast(bit)) != 0) row |= @as(u8, 0b11000000) >> @intCast(bit * 2);
+    }
+    return row;
 }
 
 pub fn tick(self: *Ppu, cpu_ticks: usize) void {

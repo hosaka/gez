@@ -103,6 +103,7 @@ pub const Result = struct {
 };
 
 pub const Options = struct {
+    bootrom: gb.Bootrom = gb.bootrom.default,
     skip_bootrom: bool = false,
     /// instead of the suite's
     frames: ?u32 = null,
@@ -132,7 +133,7 @@ pub fn run(allocator: Allocator, io: Io, rom_path: []const u8, options: Options)
     try gameboy.init(allocator);
     defer gameboy.deinit();
     try gameboy.insertCart(&cart);
-    try gameboy.powerOn(.{ .skip_bootrom = options.skip_bootrom });
+    try gameboy.powerOn(.{ .bootrom = options.bootrom, .skip_bootrom = options.skip_bootrom });
 
     var serial: std.ArrayList(u8) = .empty;
     defer serial.deinit(allocator);

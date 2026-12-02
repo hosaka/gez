@@ -166,7 +166,7 @@ pub fn reset(self: *Apu) void {
     self.setSampleRate(rate);
 }
 
-/// What the bootrom leaves behind: its chime on CH1, still fading out
+/// What the DMG's bootrom leaves behind: its chime on CH1, faded out by the time it hands over
 pub fn setup(self: *Apu) void {
     self.write(IO.NR52, 0x80);
     self.write(IO.NR11, 0x80);
@@ -175,6 +175,13 @@ pub fn setup(self: *Apu) void {
     self.write(IO.NR50, 0x77);
     self.write(IO.NR13, 0xC1);
     self.write(IO.NR14, 0x87);
+    // where the chime's got to, and DIV-APU with it
+    self.frame_step = 1;
+    self.ch1.envelope.volume = 0;
+    self.ch1.envelope.timer = 1;
+    self.ch1.timer = 6;
+    self.ch1.duty_step = 2;
+    self.sweep.timer = 5;
 }
 
 /// Frames come out at `rate`, 0 for none. It's below the 1 MHz the channels change at.

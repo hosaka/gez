@@ -78,6 +78,14 @@ pub fn build(b: *std.Build) void {
     // zig-clap, for the command line
     exe_mod.addImport("clap", b.dependency("clap", .{}).module("clap"));
 
+    // The bootrom gez runs unless it's given another, built into gez.
+    const bootrom = b.option(
+        std.Build.LazyPath,
+        "bootrom",
+        "The DMG bootrom to build into gez, a 256 byte file.",
+    ) orelse b.path("src/bootroms/SameBoy.bin");
+    exe_mod.addAnonymousImport("bootrom", .{ .root_source_file = bootrom });
+
     // gez's version, from build.zig.zon
     const exe_options = b.addOptions();
     exe_options.addOption([]const u8, "version", @import("build.zig.zon").version);
@@ -149,6 +157,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
+    headless_mod.addAnonymousImport("bootrom", .{ .root_source_file = bootrom });
     const headless_exe = b.addExecutable(.{
         .name = "gez-headless",
         .root_module = headless_mod,
@@ -175,7 +184,13 @@ pub fn build(b: *std.Build) void {
     testrom_options.addOptionPathDirectory("roms_dir", b.path("roms/test"));
     testrom_options.addOptionPathUntracked("actual_dir", actual_dir);
 
-    const rom_skip_bootrom = b.option(bool, "skip-bootrom", "Start the test ROMs at 0x0100 without running the bootrom") orelse false;
+    // The test ROMs check the DMG from where its own bootrom hands over. Skipping the bootrom
+    // starts them there, the way the DMG's would leave them, so they don't need Nintendo's.
+    const rom_skip_bootrom = b.option(
+        bool,
+        "skip-bootrom",
+        "Start the test ROMs at 0x0100 as the DMG's bootrom would leave them, without running one (default: true)",
+    ) orelse true;
     testrom_options.addOption(bool, "skip_bootrom", rom_skip_bootrom);
     const testrom_mod = b.createModule(.{
         .root_source_file = b.path("src/testrom.zig"),
@@ -183,6 +198,7 @@ pub fn build(b: *std.Build) void {
         .optimize = .ReleaseSafe,
     });
     testrom_mod.addOptions("build_options", testrom_options);
+    testrom_mod.addAnonymousImport("bootrom", .{ .root_source_file = bootrom });
 
     const rom_tests = b.addTest(.{
         .name = "rom-tests",

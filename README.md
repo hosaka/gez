@@ -33,3 +33,7 @@ A bunch of test ROMs are included in [roms/test/](roms/test/README.md):
 zig build test-roms # full test suite
 zig build headless -- roms/test/blargg/halt_bug.gb # single ROM results
 ```
+
+# Credits
+
+- [SameBoy](https://github.com/LIJI32/SameBoy) DMG bootrom by Lior Halphon, [MIT](src/bootroms/LICENSE-SameBoy)

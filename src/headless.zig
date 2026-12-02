@@ -19,13 +19,20 @@ pub fn main(init: std.process.Init) anyerror!u8 {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
 
     var filename: ?[]const u8 = null;
-    var skip_bootrom = false;
+    // test ROMs start as the DMG's bootrom would leave them, like `zig build test-roms`, unless
+    // they're given a bootrom to run
+    var skip_bootrom: ?bool = null;
+    var bootrom: gb.Bootrom = gb.bootrom.default;
     var max_frames: ?u32 = null;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
         if (std.mem.eql(u8, arg, "--skip-bootrom")) {
             skip_bootrom = true;
+        } else if (std.mem.eql(u8, arg, "--bootrom") and i + 1 < args.len) {
+            i += 1;
+            bootrom = try gb.bootrom.read(io, args[i]);
+            skip_bootrom = skip_bootrom orelse false;
         } else if (std.mem.eql(u8, arg, "--frames") and i + 1 < args.len) {
             i += 1;
             max_frames = try std.fmt.parseInt(u32, args[i], 10);
@@ -35,17 +42,18 @@ pub fn main(init: std.process.Init) anyerror!u8 {
     }
 
     const path = filename orelse {
-        std.debug.print("usage: gez-headless [--skip-bootrom] [--frames N] rom\n", .{});
+        std.debug.print("usage: gez-headless [--bootrom FILE] [--skip-bootrom] [--frames N] rom\n", .{});
         return error.MissingArgument;
     };
 
     if (testrom.suiteOf(path) == null) {
-        try runPlain(allocator, io, path, skip_bootrom, max_frames orelse DefaultMaxFrames);
+        try runPlain(allocator, io, path, .{ .bootrom = bootrom, .skip_bootrom = skip_bootrom orelse false }, max_frames orelse DefaultMaxFrames);
         return 0;
     }
 
     const result = try testrom.run(allocator, io, path, .{
-        .skip_bootrom = skip_bootrom,
+        .bootrom = bootrom,
+        .skip_bootrom = skip_bootrom orelse true,
         .frames = max_frames,
         .actual_dir = build_options.actual_dir,
         .echo_serial = true,
@@ -63,7 +71,7 @@ pub fn main(init: std.process.Init) anyerror!u8 {
     };
 }
 
-fn runPlain(allocator: std.mem.Allocator, io: std.Io, path: []const u8, skip_bootrom: bool, frames: u32) !void {
+fn runPlain(allocator: std.mem.Allocator, io: std.Io, path: []const u8, options: gb.Gameboy.Options, frames: u32) !void {
     const rom_buffer = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .unlimited);
     defer allocator.free(rom_buffer);
     std.log.debug("loaded {} bytes from {s}", .{ rom_buffer.len, path });
@@ -77,7 +85,7 @@ fn runPlain(allocator: std.mem.Allocator, io: std.Io, path: []const u8, skip_boo
     try gameboy.init(allocator);
     defer gameboy.deinit();
     try gameboy.insertCart(&cart);
-    try gameboy.powerOn(.{ .skip_bootrom = skip_bootrom });
+    try gameboy.powerOn(options);
 
     for (0..frames) |_| {
         gameboy.tickOneFrame();

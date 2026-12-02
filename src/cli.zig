@@ -30,6 +30,7 @@ pub const Action = union(enum) {
 pub const Load = struct {
     /// without one the cartridge slot's empty and the console's switched off
     rom: ?[]const u8 = null,
+    bootrom: ?[]const u8 = null,
     skip_bootrom: bool = false,
 };
 
@@ -66,8 +67,9 @@ fn names(comptime E: type, comptime keep: ?fn (E) bool) []const u8 {
 }
 
 const load_params = clap.parseParamsComptime(
-    \\-h, --help          Show this help.
-    \\    --skip-bootrom  Start the ROM straight away, with the registers as the bootrom leaves them.
+    \\-h, --help            Show this help.
+    \\    --bootrom <file>  Run this bootrom at power on, instead of the built-in one.
+    \\    --skip-bootrom    Start the ROM straight away, with the registers as the bootrom leaves them.
     \\<rom>...
     \\
 );
@@ -81,6 +83,7 @@ const version_params = clap.parseParamsComptime(
 const parsers = .{
     .command = clap.parsers.string,
     .rom = clap.parsers.string,
+    .file = clap.parsers.string,
     .renderer = clap.parsers.string,
     .bug = clap.parsers.string,
     .level = clap.parsers.string,
@@ -153,6 +156,7 @@ fn parseLoad(gpa: std.mem.Allocator, iter: *clap.args.SliceIterator, rom: ?[]con
     if ((rom != null and roms.len > 0) or roms.len > 1) return invalid(err, "one ROM at a time", .{});
     return .{ .load = .{
         .rom = rom orelse if (roms.len == 1) roms[0] else null,
+        .bootrom = res.args.bootrom,
         .skip_bootrom = res.args.@"skip-bootrom" != 0,
     } };
 }
@@ -241,6 +245,14 @@ test "gez ROM is short for gez load ROM, and the load options can go after it" {
     try testing.expect(long.action.load.skip_bootrom);
 
     try testing.expect((try testParse(&.{ "tetris.gb", "--skip-bootrom" })).action.load.skip_bootrom);
+}
+
+test "--bootrom names a file with the bootrom to run instead of the built-in one" {
+    try testing.expectEqual(null, (try testParse(&.{"tetris.gb"})).action.load.bootrom);
+    const load = (try testParse(&.{ "tetris.gb", "--bootrom", "dmg_boot.bin" })).action.load;
+    try testing.expectEqualStrings("dmg_boot.bin", load.bootrom.?);
+    try testing.expectEqualStrings("tetris.gb", load.rom.?);
+    try testing.expectEqualStrings("dmg_boot.bin", (try testParse(&.{ "load", "--bootrom=dmg_boot.bin" })).action.load.bootrom.?);
 }
 
 test "gez version and gez --version, and the help" {

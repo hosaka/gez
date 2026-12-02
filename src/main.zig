@@ -74,8 +74,13 @@ pub fn main(init: std.process.Init) anyerror!u8 {
 /// Opens the window, with the ROM's cart in the slot and the console switched on. Without a ROM
 /// the slot's empty and the console's switched off.
 fn load(allocator: std.mem.Allocator, io: std.Io, args: cli.Args, options: cli.Load) !u8 {
+    const bootrom = if (options.bootrom) |path| gb.bootrom.read(io, path) catch |err| {
+        log.err("can't load the bootrom {s}: {s}", .{ path, whyNot(err) });
+        return 1;
+    } else gb.bootrom.default;
+
     // the cart outlives the console it's in
-    var slot: Slot = .{ .options = .{ .skip_bootrom = options.skip_bootrom, .fixed = args.fixed } };
+    var slot: Slot = .{ .options = .{ .bootrom = bootrom, .skip_bootrom = options.skip_bootrom, .fixed = args.fixed } };
     defer slot.deinit(allocator, io);
     try gameboy.init(allocator);
     defer gameboy.deinit();
@@ -319,6 +324,7 @@ fn whyNot(err: anyerror) []const u8 {
         error.IsDir => "it's a folder",
         error.AccessDenied, error.PermissionDenied => "it can't be read",
         error.RomTooSmall => "it's too small to be a ROM",
+        error.NotABootrom => "a DMG bootrom is 256 bytes",
         error.UnsupportedCartridge => "its cartridge type isn't supported yet",
         error.SaveUnreadable => "its save can't be read",
         error.SaveFailed => "the cart in the slot can't be saved",

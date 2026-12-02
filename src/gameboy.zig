@@ -4,6 +4,8 @@ pub const Cart = @import("./cart.zig").Cart;
 pub const AudioFrame = @import("./apu.zig").Frame;
 pub const Bug = @import("./cpu.zig").Bug;
 pub const Button = @import("./joypad.zig").Button;
+pub const bootrom = @import("./bootrom.zig");
+pub const Bootrom = bootrom.Bootrom;
 const Cpu = @import("./cpu.zig").Cpu;
 const Mmu = @import("./memory.zig").Mmu;
 const Ppu = @import("./ppu.zig").Ppu;
@@ -24,6 +26,7 @@ test {
     // pull in all the tests
     _ = @import("./alu.zig");
     _ = @import("./apu.zig");
+    _ = bootrom;
     _ = @import("./cart.zig");
     _ = @import("./cpu.zig");
     _ = @import("./dma.zig");
@@ -41,7 +44,8 @@ ppu: Ppu,
 powered_on: bool,
 
 pub const Options = struct {
-    /// start at 0x0100 with the post-bootrom registers set
+    bootrom: Bootrom = bootrom.default,
+    /// start at 0x0100 with the registers already set
     skip_bootrom: bool = false,
     /// the DMG's bugs to leave out
     fixed: std.EnumSet(Bug) = .empty,
@@ -82,12 +86,12 @@ pub fn insertedCart(self: *const Gameboy) ?*Cart {
     return self.mmu.cart;
 }
 
-/// Flip the power switch on. Works with an empty slot too like the real thing,
-/// the bootrom then fails its logo check and locks up.
+/// Flip the power switch on. Works with an empty slot too like the real thing.
 pub fn powerOn(self: *Gameboy, options: Options) !void {
     if (self.powered_on) return;
 
     try self.reset();
+    self.mmu.bootrom = options.bootrom;
     self.cpu.fixed = options.fixed;
     if (self.mmu.cart) |cart| {
         cart.powerOn();
@@ -217,21 +221,55 @@ test "an empty slot reads as 0xFF" {
     defer gameboy.deinit();
     try gameboy.powerOn(.{});
 
-    try testing.expectEqual(0x31, gameboy.mmu.read(0x0000)); // the bootrom is still there
+    try testing.expectEqual(bootrom.default[0], gameboy.mmu.read(0x0000)); // the bootrom is still there
     try testing.expectEqual(0xFF, gameboy.mmu.read(0x0104));
     try testing.expectEqual(0xFF, gameboy.mmu.read(0x4000));
     try testing.expectEqual(0xFF, gameboy.mmu.read(0xA000));
 }
 
-test "with no cart the bootrom locks up at the logo check" {
+test "the bootrom it's given sits over the cart until it writes to BANK" {
+    var rom = testRom(2, .rom_only, 0x00);
+    var cart = try Cart.init(testing.allocator, &rom);
+    defer cart.deinit();
+
+    // nops, then `ld a, $01` and `ldh (BANK), a` as the last 2 instructions, like the DMG's
+    var nops: Bootrom = @splat(0x00);
+    nops[0xFC..].* = .{ 0x3E, 0x01, 0xE0, 0x50 };
+
     var gameboy: Gameboy = undefined;
     try gameboy.init(testing.allocator);
     defer gameboy.deinit();
-    try gameboy.powerOn(.{});
+    try gameboy.insertCart(&cart);
+    try gameboy.powerOn(.{ .bootrom = nops });
+    try testing.expectEqual(0x3E, gameboy.mmu.read(0x00FC));
 
-    for (0..400) |_| gameboy.tickOneFrame();
-    // 0x00E9: `jr nz, @` right after comparing the logo
-    try testing.expectEqual(0x00E9, gameboy.cpu.reg.pc);
+    while (gameboy.cpu.reg.pc != 0x0100) _ = gameboy.step();
+    try testing.expectEqual(0x00, gameboy.mmu.read(0x00FC)); // the cart's, every byte of bank 0 is 0
+
+    // a power cycle puts it back
+    gameboy.powerOff();
+    try gameboy.powerOn(.{ .bootrom = nops });
+    try testing.expectEqual(0x3E, gameboy.mmu.read(0x00FC));
+}
+
+test "skipping the bootrom still leaves the cart's logo in VRAM, and the (r)" {
+    var rom = testRom(2, .rom_only, 0x00);
+    rom[0x0104] = 0xCE; // the logo's first byte, 1100 and 1110
+    var cart = try Cart.init(testing.allocator, &rom);
+    defer cart.deinit();
+
+    var gameboy: Gameboy = undefined;
+    try gameboy.init(testing.allocator);
+    defer gameboy.deinit();
+    try gameboy.insertCart(&cart);
+    try gameboy.powerOn(.{ .skip_bootrom = true });
+
+    // tile 1's first 4 rows, the pixels doubled, in the low bit plane
+    try testing.expectEqualSlices(u8, &.{ 0xF0, 0x00, 0xF0, 0x00, 0xFC, 0x00, 0xFC, 0x00 }, gameboy.mmu.mem[0x8010..0x8018]);
+    try testing.expectEqual(0x3C, gameboy.mmu.mem[0x8190]); // the ®'s top row, tile 0x19
+    try testing.expectEqual(1, gameboy.mmu.mem[0x9904]);
+    try testing.expectEqual(0x19, gameboy.mmu.mem[0x9910]);
+    try testing.expectEqual(24, gameboy.mmu.mem[0x992F]);
 }
 
 test "power cycling resets the mapper, and RAM survives only with a battery" {

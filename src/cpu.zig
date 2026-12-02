@@ -521,6 +521,7 @@ pub fn setup(self: *Cpu) void {
     self.mmu.mem[IO.BANK] = 0x01;
 
     self.mmu.timer = .{ .counter = 0xABC8, .tima = 0x00, .tma = 0x00, .tac = 0xF8 }; // DIV is the counter's top byte
+    self.mmu.serial.clock = self.mmu.timer.counter & 0x100 != 0; // the serial clock's from the same counter
     self.mmu.mem[IO.IF] = 0xE1;
     self.mmu.mem[IO.LCDC] = 0x91;
     self.mmu.mem[IO.STAT] = 0x85;
