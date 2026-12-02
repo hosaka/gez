@@ -9,6 +9,7 @@ pub const Bootrom = bootrom.Bootrom;
 const Cpu = @import("./cpu.zig").Cpu;
 const Mmu = @import("./memory.zig").Mmu;
 const Ppu = @import("./ppu.zig").Ppu;
+const savestate = @import("./savestate.zig");
 
 const MasterClock = 4_194_304; // Hz
 
@@ -35,6 +36,7 @@ test {
     _ = @import("./mbc.zig");
     _ = @import("./memory.zig");
     _ = @import("./ppu.zig");
+    _ = savestate;
     _ = @import("./timer.zig");
 }
 
@@ -118,8 +120,18 @@ fn reset(self: *Gameboy) !void {
     self.mmu.reset();
     self.cpu = try Cpu.init(&self.mmu);
     self.ppu = try Ppu.init(&self.mmu);
-    // the CPU runs the PPU with every M-cycle it spends (the timer and DMA come with the MMU)
+    // the CPU runs the PPU with every M-cycle it spends
     self.cpu.ppu = &self.ppu;
+}
+
+/// Writes everything about the console and its cart as they are now, for `loadState` to put back.
+pub fn saveState(self: *const Gameboy, allocator: std.mem.Allocator, w: *std.Io.Writer, now: i64) savestate.SaveError!void {
+    return savestate.save(allocator, w, self, now);
+}
+
+/// Puts the console and its cart back the way `saveState` found them, with the same cart in.
+pub fn loadState(self: *Gameboy, allocator: std.mem.Allocator, state: []const u8, now: i64) savestate.LoadError!void {
+    return savestate.load(allocator, self, state, now);
 }
 
 /// Bytes sent over the serial port

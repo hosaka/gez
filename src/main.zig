@@ -105,10 +105,13 @@ fn load(allocator: std.mem.Allocator, io: std.Io, args: cli.Args, options: cli.L
 /// The cart in the console's slot. Loading a ROM swaps it for a new one. What a cart's battery
 /// keeps is saved next to its ROM, read when it goes in and kept up to date with the cart while
 /// it's played, like the battery would, and written once more when it comes out or gez quits.
+/// The console's state can be saved next to it too, and loaded back to carry on from there.
 const Slot = struct {
     cart: ?gb.Cart = null,
     /// where the cart's saved, null for one without a battery
     save_path: ?[]u8 = null,
+    /// where the console's state is saved, null while the slot's empty
+    state_path: ?[]u8 = null,
     /// what the console's switched on with
     options: gb.Gameboy.Options,
 
@@ -121,8 +124,10 @@ const Slot = struct {
     fn empty(self: *Slot, allocator: std.mem.Allocator) void {
         if (self.cart) |*cart| cart.deinit();
         if (self.save_path) |path| allocator.free(path);
+        if (self.state_path) |path| allocator.free(path);
         self.cart = null;
         self.save_path = null;
+        self.state_path = null;
     }
 
     /// Saves the cart as it comes out, if it has a battery
@@ -162,15 +167,36 @@ const Slot = struct {
     fn load(self: *Slot, allocator: std.mem.Allocator, io: std.Io, path: []const u8) !void {
         // before the new cart's save is read, it could be the same game going back in
         try self.save(io);
-        const cart, const save_path = try openCart(allocator, io, path);
+        const state_path = try besideRom(allocator, path, ".state");
+        const cart, const save_path = openCart(allocator, io, path) catch |err| {
+            allocator.free(state_path);
+            return err;
+        };
 
         gameboy.powerOff();
         _ = gameboy.ejectCart() catch unreachable; // it's switched off
         self.empty(allocator);
         self.cart = cart;
         self.save_path = save_path;
+        self.state_path = state_path;
         gameboy.insertCart(&self.cart.?) catch unreachable; // switched off, and the slot's empty
         try gameboy.powerOn(self.options);
+    }
+
+    /// Saves the console's state in place of the one that was there
+    fn saveState(self: *Slot, allocator: std.mem.Allocator, io: std.Io) !void {
+        const path = self.state_path orelse return error.NoGame;
+        try replaceFile(io, path, gb.Gameboy.saveState, .{ &gameboy, allocator });
+        log.debug("saved the state to {s}", .{path});
+    }
+
+    /// Puts the console back the way it was when its state was saved
+    fn loadState(self: *Slot, allocator: std.mem.Allocator, io: std.Io) !void {
+        const path = self.state_path orelse return error.NoGame;
+        const state = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .unlimited);
+        defer allocator.free(state);
+        try gameboy.loadState(allocator, state, unixTime(io));
+        log.debug("loaded the state from {s}", .{path});
     }
 };
 
@@ -185,7 +211,7 @@ fn openCart(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !struct 
     errdefer cart.deinit();
     if (!cart.battery) return .{ cart, null };
 
-    const save_path = try savePath(allocator, path);
+    const save_path = try besideRom(allocator, path, ".sav");
     errdefer allocator.free(save_path);
     const save = std.Io.Dir.cwd().readFileAlloc(io, save_path, allocator, .unlimited) catch |err| switch (err) {
         error.FileNotFound => {
@@ -204,38 +230,46 @@ fn openCart(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !struct 
     return .{ cart, save_path };
 }
 
-/// A ROM's save is next to it with the same name, roms/tetris.gb's is roms/tetris.sav
-fn savePath(allocator: std.mem.Allocator, rom_path: []const u8) ![]u8 {
+/// A ROM's files are next to it with the same name, roms/tetris.gb's save is roms/tetris.sav and
+/// its state is roms/tetris.state
+fn besideRom(allocator: std.mem.Allocator, rom_path: []const u8, extension: []const u8) ![]u8 {
     const name = rom_path[0 .. rom_path.len - std.fs.path.extension(rom_path).len];
-    return std.mem.concat(allocator, u8, &.{ name, ".sav" });
+    return std.mem.concat(allocator, u8, &.{ name, extension });
 }
 
-/// Writes what the cart's battery keeps to `path`. It goes to a file of its own that then takes
-/// the save's place, so a crash halfway through doesn't lose the one that was there.
+/// Writes what the cart's battery keeps to `path`
 fn writeSave(io: std.Io, cart: *gb.Cart, path: []const u8) !void {
+    try replaceFile(io, path, gb.Cart.save, .{cart});
+}
+
+/// Writes the file at `path` with `write`, called with `args` then the writer and the Unix time. It
+/// goes to a file of its own that then takes the place of the one at `path`, so a crash halfway
+/// through doesn't lose the one that was there.
+fn replaceFile(io: std.Io, path: []const u8, comptime write: anytype, args: anytype) !void {
     var file = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
     defer file.deinit(io);
     var buffer: [4096]u8 = undefined;
     var writer = file.file.writer(io, &buffer);
-    cart.save(&writer.interface, unixTime(io)) catch return writer.err orelse error.WriteFailed;
+    @call(.auto, write, args ++ .{ &writer.interface, unixTime(io) }) catch |err| return writer.err orelse err;
     writer.interface.flush() catch return writer.err orelse error.WriteFailed;
     try file.replace(io);
 }
 
-/// Seconds since 1970, for MBC3's clock to catch up on the time between being saved and loaded
+/// For MBC3's clock to catch up on the time between being saved and loaded
 fn unixTime(io: std.Io) i64 {
     return std.Io.Clock.real.now(io).toSeconds();
 }
 
-test "a ROM's save is next to it with the same name" {
-    const cases = [_]struct { []const u8, []const u8 }{
-        .{ "roms/tetris.gb", "roms/tetris.sav" },
-        .{ "Pokemon - Crystal Version (USA).gbc", "Pokemon - Crystal Version (USA).sav" },
-        .{ "roms.old/homebrew", "roms.old/homebrew.sav" },
+test "a ROM's files are next to it with the same name" {
+    const cases = [_]struct { []const u8, []const u8, []const u8 }{
+        .{ "roms/tetris.gb", ".sav", "roms/tetris.sav" },
+        .{ "pokemon.gbc", ".sav", "pokemon.sav" },
+        .{ "roms.old/homebrew", ".sav", "roms.old/homebrew.sav" },
+        .{ "roms/tetris.gb", ".state", "roms/tetris.state" },
     };
     for (cases) |case| {
-        const rom, const expected = case;
-        const path = try savePath(std.testing.allocator, rom);
+        const rom, const extension, const expected = case;
+        const path = try besideRom(std.testing.allocator, rom, extension);
         defer std.testing.allocator.free(path);
         try std.testing.expectEqualStrings(expected, path);
     }
@@ -317,7 +351,37 @@ test "a cart with a battery is saved next to its ROM, and put back from there wh
     try std.testing.expectEqual(null, no_path);
 }
 
-/// Why a ROM couldn't be loaded, in words
+test "the console's state is saved next to the ROM, and loaded back from there" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const rom: [0x8000]u8 = @splat(0); // nothing but nops
+    try tmp.dir.writeFile(io, .{ .sub_path = "game.gb", .data = &rom });
+    const rom_path = try std.fs.path.join(allocator, &.{ ".zig-cache", "tmp", &tmp.sub_path, "game.gb" });
+    defer allocator.free(rom_path);
+
+    try gameboy.init(allocator);
+    defer gameboy.deinit();
+    var slot: Slot = .{ .options = .{ .skip_bootrom = true } };
+    defer slot.deinit(allocator, io);
+    try std.testing.expectError(error.NoGame, slot.saveState(allocator, io));
+
+    try slot.load(allocator, io, rom_path);
+    try std.testing.expectError(error.FileNotFound, slot.loadState(allocator, io));
+    gameboy.tickOneFrame();
+    try slot.saveState(allocator, io);
+    try tmp.dir.access(io, "game.state", .{});
+    const pc = gameboy.cpu.reg.pc;
+
+    gameboy.tickOneFrame();
+    try std.testing.expect(gameboy.cpu.reg.pc != pc);
+    try slot.loadState(allocator, io);
+    try std.testing.expectEqual(pc, gameboy.cpu.reg.pc);
+}
+
+/// Why a ROM or a state couldn't be loaded, or saved, in words
 fn whyNot(err: anyerror) []const u8 {
     return switch (err) {
         error.FileNotFound => "it isn't there",
@@ -328,6 +392,11 @@ fn whyNot(err: anyerror) []const u8 {
         error.UnsupportedCartridge => "its cartridge type isn't supported yet",
         error.SaveUnreadable => "its save can't be read",
         error.SaveFailed => "the cart in the slot can't be saved",
+        error.NoGame => "there's no game running",
+        error.NotAState => "it isn't a save state",
+        error.WrongGez => "it's from another version of gez",
+        error.WrongRom => "it's for another ROM",
+        error.CorruptState => "it's corrupt",
         else => @errorName(err),
     };
 }
@@ -340,6 +409,29 @@ fn openRom(allocator: std.mem.Allocator, io: std.Io, slot: *Slot, path: []const 
         return false;
     };
     return true;
+}
+
+/// Saves the console's state, and says so, or why not
+fn saveState(allocator: std.mem.Allocator, io: std.Io, slot: *Slot) void {
+    if (slot.saveState(allocator, io)) {
+        interface.notify(rl.getTime(), "State saved", .{});
+    } else |err| {
+        log.err("can't save the state: {s}", .{whyNot(err)});
+        interface.notify(rl.getTime(), "Can't save the state, {s}", .{whyNot(err)});
+    }
+}
+
+/// Loads the console's state, and says so, or why not
+fn loadState(allocator: std.mem.Allocator, io: std.Io, slot: *Slot) void {
+    if (slot.loadState(allocator, io)) {
+        interface.notify(rl.getTime(), "State loaded", .{});
+    } else |err| switch (err) {
+        error.FileNotFound => interface.notify(rl.getTime(), "There's no state saved yet", .{}),
+        else => {
+            log.err("can't load the state: {s}", .{whyNot(err)});
+            interface.notify(rl.getTime(), "Can't load the state, {s}", .{whyNot(err)});
+        },
+    }
 }
 
 /// A window drawn by raylib, with clay's layout
@@ -399,6 +491,8 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
                 slot.reset() catch |err| interface.notify(rl.getTime(), "Can't reset, {t}", .{err});
                 paused = false;
             },
+            .save_state => saveState(allocator, io, slot),
+            .load_state => loadState(allocator, io, slot),
             .quit => break,
             .scale_up => interface.rescale(.up),
             .scale_down => interface.rescale(.down),

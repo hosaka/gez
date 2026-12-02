@@ -17,8 +17,9 @@ pub const KeyName = *const fn (key: Key) []const u8;
 pub const Command = enum {
     pause,
     reset,
+    save_state,
+    load_state,
     quit,
-    /// the screen a scale bigger, or smaller
     scale_up,
     scale_down,
     /// only in debug builds

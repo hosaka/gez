@@ -43,6 +43,8 @@ pub const Controls = struct {
     const commands = [_]struct { Command, []const u8 }{
         .{ .pause, "Pause" },
         .{ .reset, "Reset" },
+        .{ .save_state, "Save state" },
+        .{ .load_state, "Load state" },
         .{ .quit, "Quit" },
         .{ .scale_up, "Scale up" },
         .{ .scale_down, "Scale down" },
