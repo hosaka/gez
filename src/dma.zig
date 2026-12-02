@@ -34,7 +34,7 @@ pub fn isCopying(self: *const Dma) bool {
 /// https://gbdev.io/pandocs/OAM_DMA_Transfer.html#oam-dma-bus-conflicts
 pub fn busConflict(self: *const Dma, addr: u16) ?u8 {
     const transfer = self.copying orelse return null;
-    if (busOf(addr) != busOf(transfer.source)) return null;
+    if (busOf(addr) != sourceBus(transfer.source)) return null;
     return self.copied;
 }
 
@@ -46,6 +46,11 @@ fn busOf(addr: u16) Bus {
         .oam, .unusable, .io, .hram, .ie => .internal,
         else => .external, // the cart and WRAM, echo RAM too
     };
+}
+
+/// The bus DMA copies from. Past DFFF that's WRAM's again on a DMG, see `Mmu.dmaRead`.
+fn sourceBus(source: u16) Bus {
+    return if (source >= 0xE000) .external else busOf(source);
 }
 
 pub fn tick(self: *Dma, mmu: *Mmu) void {
@@ -121,4 +126,18 @@ test "copying from WRAM, the CPU gets DMA's byte from that bus and can't write i
     try testing.expectEqual(0x55, mmu.read(0x8000)); // VRAM's on its own
     mmu.write(0xFF80, 0x66);
     try testing.expectEqual(0x66, mmu.read(0xFF80)); // and so is HRAM
+}
+
+test "copying from FE00-FFFF it's WRAM DMA's on, so HRAM's still the CPU's" {
+    var mmu = try Mmu.init(testing.allocator);
+    defer mmu.deinit();
+    for (0..Length) |i| mmu.mem[0xDE00 + i] = @intCast(i + 1);
+    mmu.mem[0xFF80] = 0x66;
+
+    mmu.write(IO.DMA, 0xFE);
+    for (0..1 + 3) |_| mmu.dma.tick(&mmu);
+    try testing.expectEqual(0x66, mmu.read(0xFF80));
+    try testing.expectEqual(0x03, mmu.read(0xC000));
+    for (0..Length - 3) |_| mmu.dma.tick(&mmu);
+    try testing.expectEqual(0xA0, mmu.mem[0xFE9F]);
 }
