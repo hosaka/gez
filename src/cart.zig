@@ -68,7 +68,7 @@ pub fn init(allocator: std.mem.Allocator, rom_data: []const u8) !Cart {
         .ram = ram,
         .battery = hardware.battery,
         .header = header,
-        .mbc = Mbc.init(hardware.mbc, rom, ram, .{ .timer = hardware.timer }),
+        .mbc = Mbc.init(hardware.mbc, rom, ram, .{ .timer = hardware.timer, .rumble = hardware.rumble }),
     };
 }
 
@@ -169,6 +169,8 @@ const CartHardware = struct {
     battery: bool = false,
     /// MBC3's real-time clock
     timer: bool = false,
+    /// MBC5's rumble motor
+    rumble: bool = false,
 
     fn fromType(cart_type: CartType) !CartHardware {
         return switch (cart_type) {
@@ -181,6 +183,12 @@ const CartHardware = struct {
             .mbc3 => .{ .mbc = .Mbc3 },
             .mbc3_ram => .{ .mbc = .Mbc3, .ram = true },
             .mbc3_ram_battery => .{ .mbc = .Mbc3, .ram = true, .battery = true },
+            .mbc5 => .{ .mbc = .Mbc5 },
+            .mbc5_ram => .{ .mbc = .Mbc5, .ram = true },
+            .mbc5_ram_battery => .{ .mbc = .Mbc5, .ram = true, .battery = true },
+            .mbc5_rumble => .{ .mbc = .Mbc5, .rumble = true },
+            .mbc5_rumble_ram => .{ .mbc = .Mbc5, .rumble = true, .ram = true },
+            .mbc5_rumble_ram_battery => .{ .mbc = .Mbc5, .rumble = true, .ram = true, .battery = true },
             else => {
                 const name = std.enums.tagName(CartType, cart_type) orelse "unknown";
                 std.log.info("unsupported cartridge type: 0x{X:0>2} {s}", .{ @backingInt(cart_type), name });
