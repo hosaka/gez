@@ -222,25 +222,6 @@ pub fn tick(self: *Cart) void {
     self.mbc.tick();
 }
 
-pub fn dump(self: *const Cart) void {
-    std.debug.print(
-        \\  entry_point: {X}
-        \\  title: {s}
-        \\  cgb_flag: {X}
-        \\  new_licensee_code: {X}
-        \\  sgb_flag: {X}
-        \\  cart_type: {X}
-        \\
-    , .{
-        self.header.entry_point,
-        self.header.title,
-        self.header.cgb_flag,
-        self.header.new_licensee_code,
-        self.header.sgb_flag,
-        @backingInt(self.header.cart_type),
-    });
-}
-
 /// What's on the cart's board, it can be anything, so it's non-exhaustive
 /// https://gbdev.io/pandocs/The_Cartridge_Header.html#0147--cartridge-type
 pub const CartType = enum(u8) {
