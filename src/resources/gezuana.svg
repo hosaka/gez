@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 170 170" width="170" height="170">
+  <rect width="170" height="170" rx="28" fill="#1e2327"/>
+  <g shape-rendering="crispEdges">
+    <g fill="#F7A41D"><rect x="77" y="57" width="8" height="8"/><rect x="93" y="57" width="8" height="8"/><rect x="109" y="57" width="8" height="8"/><rect x="69" y="65" width="56" height="8"/></g>
+    <g fill="#5fa83a"><rect x="125" y="65" width="24" height="8"/><rect x="61" y="73" width="64" height="8"/><rect x="125" y="73" width="32" height="8"/><rect x="21" y="73" width="8" height="8"/><rect x="13" y="81" width="8" height="16"/><rect x="37" y="81" width="88" height="8"/><rect x="125" y="81" width="8" height="8"/><rect x="29" y="89" width="40" height="8"/><rect x="117" y="89" width="8" height="8"/><rect x="125" y="89" width="24" height="8"/><rect x="29" y="97" width="8" height="8"/><rect x="69" y="97" width="8" height="8"/><rect x="101" y="97" width="8" height="8"/></g>
+    <g fill="#2d5a1f"><rect x="133" y="81" width="24" height="8"/><rect x="45" y="81" width="8" height="16"/><rect x="21" y="97" width="8" height="8"/><rect x="61" y="105" width="16" height="8"/><rect x="101" y="105" width="16" height="8"/></g>
+    <g fill="#a6d46a"><rect x="69" y="89" width="48" height="8"/><rect x="125" y="97" width="16" height="8"/><rect x="125" y="105" width="8" height="8"/></g>
+    <rect x="133" y="73" width="8" height="8" fill="#f4ecd8"/><rect x="137" y="75" width="4" height="4" fill="#1e2327"/>
+  </g>
+</svg>
