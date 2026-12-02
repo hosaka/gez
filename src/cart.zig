@@ -186,6 +186,8 @@ const CartHardware = struct {
             .mbc1_ram_battery => .{ .mbc = .Mbc1, .ram = true, .battery = true },
             .mbc2 => .{ .mbc = .Mbc2, .ram = true },
             .mbc2_battery => .{ .mbc = .Mbc2, .ram = true, .battery = true },
+            .rom_ram => .{ .mbc = .None, .ram = true },
+            .rom_ram_battery => .{ .mbc = .None, .ram = true, .battery = true },
             .mbc3_timer_battery => .{ .mbc = .Mbc3, .timer = true, .battery = true },
             .mbc3_timer_ram_battery => .{ .mbc = .Mbc3, .timer = true, .ram = true, .battery = true },
             .mbc3 => .{ .mbc = .Mbc3 },

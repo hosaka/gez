@@ -25,3 +25,4 @@ And gez's own, in [gez-test-roms](gez-test-roms), for what the others don't cove
 - `mbc3/rtc_rollover`: carrying into minutes, hours and the 9-bit day count, and the sticky day carry
 - `mbc3/rtc_invalid`: out-of-range values count on to the top of their bits and wrap without carrying, from [rtc3test](https://github.com/aaaaaa123456789/rtc3test)
 - `mbc5/ram`: 16 RAM banks, and only exactly 0x0A switches them on
+- `no_mbc/ram`: RAM with no mapper is always on, and there's nothing to switch banks

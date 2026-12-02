@@ -26,7 +26,7 @@ pub const Mbc = union(enum) {
 
     pub fn init(kind: Kind, rom: []const u8, ram: []u8, extras: Extras) Mbc {
         return switch (kind) {
-            .None => Mbc{ .None = MbcNone.init(rom) },
+            .None => Mbc{ .None = MbcNone.init(rom, ram) },
             .Mbc1 => Mbc{ .Mbc1 = Mbc1.init(rom, ram) },
             .Mbc2 => Mbc{ .Mbc2 = Mbc2.init(rom, ram) },
             .Mbc3 => Mbc{ .Mbc3 = Mbc3.init(rom, ram, extras.timer) },
@@ -74,12 +74,15 @@ fn ramOffset(ram: []const u8, bank: usize, addr: u16) usize {
     return (bank * RamBankSize + addr % RamBankSize) % ram.len;
 }
 
-/// ROM only, 32 KiB, no external RAM
+/// No mapper, 32 KiB of ROM and maybe 8 KiB of RAM wired straight to the bus. With nothing to
+/// switch it on and off the RAM's always there. No licensed game had RAM like this.
+/// https://gbdev.io/pandocs/nombc.html
 pub const MbcNone = struct {
     rom: []const u8,
+    ram: []u8, // empty if the cart has no RAM
 
-    pub fn init(rom: []const u8) MbcNone {
-        return MbcNone{ .rom = rom };
+    pub fn init(rom: []const u8, ram: []u8) MbcNone {
+        return MbcNone{ .rom = rom, .ram = ram };
     }
 
     pub fn reset(mbc: *MbcNone) void {
@@ -88,20 +91,20 @@ pub const MbcNone = struct {
 
     pub fn read(mbc: *MbcNone, addr: u16) u8 {
         return switch (Region.of(addr)) {
-            // 32Kb ROM
             .rom0, .rom1 => mbc.rom[addr],
-            // no external RAM on this cart, open bus reads as 0xFF
-            .cart_ram => 0xFF,
+            // without RAM nothing drives the bus, it reads as 0xFF
+            .cart_ram => if (mbc.ram.len == 0) 0xFF else mbc.ram[ramOffset(mbc.ram, 0, addr)],
             else => unreachable,
         };
     }
 
     pub fn write(mbc: *MbcNone, addr: u16, value: u8) void {
-        _ = mbc;
-        _ = value;
         switch (Region.of(addr)) {
-            // ROM is read-only, and there is no RAM to write to
-            .rom0, .rom1, .cart_ram => {},
+            // ROM is read-only
+            .rom0, .rom1 => {},
+            .cart_ram => if (mbc.ram.len != 0) {
+                mbc.ram[ramOffset(mbc.ram, 0, addr)] = value;
+            },
             else => unreachable,
         }
     }
@@ -900,6 +903,26 @@ test "MBC5's rumble motor is on bit 3 of the RAM bank, so a rumble cart only has
     mbc.write(0x4000, 0x03);
     try testing.expect(!mbc.rumbling);
     try testing.expectEqual(0x42, mbc.read(0xA000));
+}
+
+test "without a mapper a cart's RAM is always on, and there's nothing to switch banks" {
+    const rom = try bankedRom(2);
+    defer testing.allocator.free(rom);
+    var ram: [RamBankSize]u8 = @splat(0);
+    var mbc = MbcNone.init(rom, &ram);
+    mbc.write(0xA000, 0x42);
+    mbc.write(0xBFFF, 0x24);
+    try testing.expectEqual(0x42, ram[0]);
+    try testing.expectEqual(0x24, mbc.read(0xBFFF));
+    mbc.write(0x0000, 0x00);
+    mbc.write(0x2000, 0x00);
+    mbc.write(0x4000, 0x01);
+    try testing.expectEqual(0x42, mbc.read(0xA000));
+    try testing.expectEqual(1, mbc.read(0x4000));
+
+    var no_ram = MbcNone.init(rom, &.{});
+    no_ram.write(0xA000, 0x42);
+    try testing.expectEqual(0xFF, no_ram.read(0xA000));
 }
 
 test "MBC2's registers share 0000-3FFF, address bit 8 says which, and it has 16 ROM banks" {
