@@ -15,3 +15,12 @@ The DMG test ROMs from [c-sp/game-boy-test-roms](https://github.com/c-sp/game-bo
 And from elsewhere:
 
 - [windesync-validate](https://github.com/LIJI32/SameBoy/issues/278#issuecomment-1192067421) by [nitro2k01](https://github.com/nitro2k01), from SameBoy issue #278, with its reference screen captured from an SGB, which a DMG matches
+
+And gez's own, in [gez-test-roms](gez-test-roms), for what the others don't cover. They pass like Mooneye's, and when they fail B, C and L are 0x42, D is the check that failed (numbered from 1, in the order they run), E what it read and H what it expected:
+
+- `mbc3/rom_bank`: 7-bit ROM bank, 0 is 1 but 0x20, 0x40 and 0x60 aren't
+- `mbc3/ram`: 4 RAM banks, switched on with 0x0A, the clock's registers kept apart from RAM
+- `mbc3/rtc_bits`: each clock register only keeps the bits it uses, the rest read as 0
+- `mbc3/rtc_tick`: a tick a second (within 5 ms), latching, halting, writing the seconds starts the second over
+- `mbc3/rtc_rollover`: carrying into minutes, hours and the 9-bit day count, and the sticky day carry
+- `mbc3/rtc_invalid`: out-of-range values count on to the top of their bits and wrap without carrying, from [rtc3test](https://github.com/aaaaaa123456789/rtc3test)

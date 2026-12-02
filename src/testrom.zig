@@ -26,6 +26,9 @@ pub const Check = enum {
     age,
     /// GBMicrotest: 0xFF82 is 0x01 when passed and 0xFF when failed
     gbmicrotest,
+    /// gez's own: Mooneye's when passed, and B, C, L are 0x42 when failed, with D the check
+    /// that failed, E what it read and H what it expected
+    gez,
     /// the screen matches the `.png` next to the ROM
     screenshot,
 };
@@ -67,6 +70,7 @@ pub const suites = [_]Suite{
     // has the LCD off for a bit before that, so by our count it's done after 42.
     .{ .dir = "mbc3-tester", .check = .screenshot, .stop = .time, .frames = 60 },
     .{ .dir = "windesync", .check = .screenshot, .stop = .time, .frames = 30 },
+    .{ .dir = "gez-test-roms", .check = .gez, .stop = .breakpoint, .frames = 30 * FramesPerSecond },
 };
 
 /// The suite a ROM belongs to, from the directories in its path,
@@ -180,6 +184,7 @@ pub fn run(allocator: Allocator, io: Io, rom_path: []const u8, options: Options)
         .fibonacci => fibonacci(allocator, gameboy),
         .age => age(allocator, gameboy),
         .gbmicrotest => gbmicrotest(allocator, gameboy),
+        .gez => gez(allocator, gameboy),
         .screenshot => compareScreen(allocator, io, gameboy, expected.?, name, options.actual_dir),
     };
     result.frames = frame;
@@ -204,7 +209,7 @@ fn resultReady(check: Check, gameboy: *Gameboy, cart: *const Cart, serial: []con
             0x01, 0xFF => true,
             else => false,
         },
-        .fibonacci, .age, .screenshot => unreachable, // these stop at a breakpoint or after a time
+        .fibonacci, .age, .gez, .screenshot => unreachable, // these stop at a breakpoint or after a time
     };
 }
 
@@ -278,6 +283,17 @@ fn age(allocator: Allocator, gameboy: *Gameboy) !Result {
 
 fn ageChar(tile: u8) u8 {
     return (tile & 0x3F) + 32;
+}
+
+/// The ROMs in gez-test-roms number their checks from 1, in the order they run
+fn gez(allocator: Allocator, gameboy: *Gameboy) !Result {
+    const reg = &gameboy.cpu.reg;
+    if (reg.read(.B) != 0x42 or reg.read(.C) != 0x42 or reg.read(.L) != 0x42) return fibonacci(allocator, gameboy);
+    return .{ .verdict = .failed, .frames = 0, .message = try std.fmt.allocPrint(
+        allocator,
+        "check {} read 0x{X:0>2}, expected 0x{X:0>2}",
+        .{ reg.read(.D), reg.read(.E), reg.read(.H) },
+    ) };
 }
 
 fn gbmicrotest(allocator: Allocator, gameboy: *Gameboy) !Result {
