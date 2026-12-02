@@ -253,7 +253,7 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
             .picture = &gameboy.ppu,
             .screen_width = gb.getScreenWidth(),
             .screen_height = gb.getScreenHeight(),
-            .cart_title = if (gameboy.insertedCart()) |cart| cart.title() else null,
+            .cart = gameboy.insertedCart(),
             .powered = gameboy.isPoweredOn(),
             .paused = paused,
             // TODO: raylib (GLFW) only says when a file's dropped, not while it's dragged over

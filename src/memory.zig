@@ -414,6 +414,12 @@ pub const Region = enum {
         unreachable;
     }
 
+    /// How many bytes it is
+    pub fn size(self: Region) usize {
+        const first, const last = self.range();
+        return @as(usize, last) - first + 1;
+    }
+
     /// The region's bytes in `mem`, the whole 64 KiB the CPU can see
     pub fn slice(self: Region, mem: []u8) []u8 {
         const first, const last = self.range();

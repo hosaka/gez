@@ -8,28 +8,136 @@ const std = @import("std");
 
 const Mbc = @import("./mbc.zig").Mbc;
 const Mbc2 = @import("./mbc.zig").Mbc2;
+const RomBankSize = @import("./mbc.zig").RomBankSize;
+const RamBankSize = @import("./mbc.zig").RamBankSize;
 
 pub const Cart = @This();
 
-const CartHeaderSize = 0x50;
-const CartHeaderOffset = 0x0100;
-const RomBankSize = 0x4000; // 16 KiB
-
+/// Laid out the way it is in the ROM, `Field` says where each part is
 pub const CartHeader = extern struct {
-    entry_point: [4]u8, // 0x0100 - 0x0103
-    logo: [48]u8, // 0x0104 - 0x0133
-    title: [15]u8, // 0x0134 - 0x0143
-    cgb_flag: u8, // 0x0143
-    new_licensee_code: [2]u8, // 0x0144 - 0x0145
-    sgb_flag: u8, // 0x0146
-    cart_type: CartType, // 0x0147
-    rom_size: u8, // 0x0148
-    ram_size: u8, // 0x0149
-    destination_code: u8, // 0x014A
-    old_licensee_code: u8, // 0x014B
-    mask_rom_version: u8, // 0x014C
-    header_checksum: u8, // 0x014D
-    global_checksum: [2]u8, // 0x014E - 0x014F
+    entry_point: [4]u8,
+    logo: [48]u8,
+    title: [15]u8,
+    cgb_flag: u8,
+    new_licensee_code: [2]u8,
+    sgb_flag: u8,
+    cart_type: CartType,
+    rom_size: u8,
+    ram_size: u8,
+    destination_code: u8,
+    old_licensee_code: u8,
+    mask_rom_version: u8,
+    header_checksum: u8,
+    global_checksum: [2]u8,
+
+    /// The header's parts, each named like its field
+    pub const Field = enum {
+        entry_point,
+        logo,
+        title,
+        cgb_flag,
+        new_licensee_code,
+        sgb_flag,
+        cart_type,
+        rom_size,
+        ram_size,
+        destination_code,
+        old_licensee_code,
+        mask_rom_version,
+        header_checksum,
+        global_checksum,
+
+        /// First and last address in the ROM
+        /// https://gbdev.io/pandocs/The_Cartridge_Header.html
+        pub fn range(self: Field) struct { u16, u16 } {
+            return switch (self) {
+                .entry_point => .{ 0x0100, 0x0103 },
+                .logo => .{ 0x0104, 0x0133 },
+                // newer carts have a manufacturer code in its last 4 bytes
+                .title => .{ 0x0134, 0x0142 },
+                .cgb_flag => .{ 0x0143, 0x0143 },
+                .new_licensee_code => .{ 0x0144, 0x0145 },
+                .sgb_flag => .{ 0x0146, 0x0146 },
+                .cart_type => .{ 0x0147, 0x0147 },
+                .rom_size => .{ 0x0148, 0x0148 },
+                .ram_size => .{ 0x0149, 0x0149 },
+                .destination_code => .{ 0x014A, 0x014A },
+                .old_licensee_code => .{ 0x014B, 0x014B },
+                .mask_rom_version => .{ 0x014C, 0x014C },
+                .header_checksum => .{ 0x014D, 0x014D },
+                .global_checksum => .{ 0x014E, 0x014F },
+            };
+        }
+    };
+
+    /// Where it starts in the ROM
+    pub const start = Field.entry_point.range()[0];
+
+    // each field is where its range says, they follow on from each other
+    comptime {
+        for (std.enums.values(Field)) |field| {
+            const first, const last = field.range();
+            const name = @tagName(field);
+            std.debug.assert(start + @offsetOf(CartHeader, name) == first);
+            std.debug.assert(@sizeOf(@FieldType(CartHeader, name)) == last - first + 1);
+        }
+        std.debug.assert(start + @sizeOf(CartHeader) == Field.global_checksum.range()[1] + 1);
+    }
+
+    pub const ColorSupport = enum {
+        /// a DMG game, older carts have the title's last letter here
+        none,
+        /// it's in colour on a Game Boy Color, and still plays on a DMG
+        enhanced,
+        /// it only plays on a Game Boy Color
+        only,
+
+        /// https://gbdev.io/pandocs/The_Cartridge_Header.html#0143--cgb-flag
+        pub fn of(cgb_flag: u8) ColorSupport {
+            return switch (cgb_flag & 0xC0) {
+                0xC0 => .only,
+                0x80 => .enhanced,
+                else => .none,
+            };
+        }
+    };
+
+    /// https://gbdev.io/pandocs/The_Cartridge_Header.html#0146--sgb-flag
+    pub fn supportsSgb(self: *const CartHeader) bool {
+        return self.sgb_flag == 0x03;
+    }
+
+    /// Who published it, a two-character code since the SGB, a byte before that
+    pub const Licensee = union(enum) {
+        new: *const [2]u8,
+        old: u8,
+
+        /// The old code is 0x33 when the new one's in use
+        /// https://gbdev.io/pandocs/The_Cartridge_Header.html#014b--old-licensee-code
+        pub fn of(header: *const CartHeader) Licensee {
+            return if (header.old_licensee_code == 0x33) .{ .new = &header.new_licensee_code } else .{ .old = header.old_licensee_code };
+        }
+    };
+
+    /// How much ROM the header says there is, null for a size it doesn't know
+    /// https://gbdev.io/pandocs/The_Cartridge_Header.html#0148--rom-size
+    pub fn romBytes(self: *const CartHeader) ?usize {
+        return if (self.rom_size <= 0x08) @as(usize, 32 * 1024) << @intCast(self.rom_size) else null;
+    }
+
+    /// How much RAM the header says there is, null for a size it doesn't know. 0x01's unused,
+    /// though some docs say it's 2 KiB.
+    /// https://gbdev.io/pandocs/The_Cartridge_Header.html#0149--ram-size
+    pub fn ramBytes(self: *const CartHeader) ?usize {
+        return switch (self.ram_size) {
+            0x00 => 0,
+            0x02 => 8 * 1024,
+            0x03 => 32 * 1024,
+            0x04 => 128 * 1024,
+            0x05 => 64 * 1024,
+            else => null,
+        };
+    }
 };
 
 allocator: std.mem.Allocator,
@@ -45,7 +153,7 @@ mbc: Mbc,
 // Make a cart out of a ROM image. The cart keeps its own copy, so `rom_data` can be freed.
 pub fn init(allocator: std.mem.Allocator, rom_data: []const u8) !Cart {
     std.log.debug("cart size {} bytes", .{rom_data.len});
-    if (rom_data.len < CartHeaderOffset + CartHeaderSize) {
+    if (rom_data.len < CartHeader.start + @sizeOf(CartHeader)) {
         return error.RomTooSmall;
     }
 
@@ -56,13 +164,13 @@ pub fn init(allocator: std.mem.Allocator, rom_data: []const u8) !Cart {
     @memcpy(rom[0..rom_data.len], rom_data);
     @memset(rom[rom_data.len..], 0xFF);
 
-    const header: *const CartHeader = @ptrCast(&rom[CartHeaderOffset]);
+    const header: *const CartHeader = @ptrCast(&rom[CartHeader.start]);
     const hardware = try CartHardware.fromType(header.cart_type);
 
     // MBC2's RAM is in the mapper, the header says there's none
     const ram_size: usize = if (!hardware.ram) 0 else switch (hardware.mbc) {
         .Mbc2 => Mbc2.RamSize,
-        else => ramSize(header.ram_size),
+        else => ramSize(header),
     };
     const ram = try allocator.alloc(u8, ram_size);
     errdefer allocator.free(ram);
@@ -165,6 +273,41 @@ pub const CartType = enum(u8) {
     huc3 = 0xFE,
     huc1_ram_battery = 0xFF,
     _,
+
+    /// What Pan Docs calls it, null for a type it doesn't know
+    pub fn name(self: CartType) ?[]const u8 {
+        return switch (self) {
+            .rom_only => "ROM ONLY",
+            .mbc1 => "MBC1",
+            .mbc1_ram => "MBC1+RAM",
+            .mbc1_ram_battery => "MBC1+RAM+BATTERY",
+            .mbc2 => "MBC2",
+            .mbc2_battery => "MBC2+BATTERY",
+            .rom_ram => "ROM+RAM",
+            .rom_ram_battery => "ROM+RAM+BATTERY",
+            .mmm01 => "MMM01",
+            .mmm01_ram => "MMM01+RAM",
+            .mmm01_ram_battery => "MMM01+RAM+BATTERY",
+            .mbc3_timer_battery => "MBC3+TIMER+BATTERY",
+            .mbc3_timer_ram_battery => "MBC3+TIMER+RAM+BATTERY",
+            .mbc3 => "MBC3",
+            .mbc3_ram => "MBC3+RAM",
+            .mbc3_ram_battery => "MBC3+RAM+BATTERY",
+            .mbc5 => "MBC5",
+            .mbc5_ram => "MBC5+RAM",
+            .mbc5_ram_battery => "MBC5+RAM+BATTERY",
+            .mbc5_rumble => "MBC5+RUMBLE",
+            .mbc5_rumble_ram => "MBC5+RUMBLE+RAM",
+            .mbc5_rumble_ram_battery => "MBC5+RUMBLE+RAM+BATTERY",
+            .mbc6 => "MBC6",
+            .mbc7_sensor_rumble_ram_battery => "MBC7+SENSOR+RUMBLE+RAM+BATTERY",
+            .pocket_camera => "POCKET CAMERA",
+            .bandai_tama5 => "BANDAI TAMA5",
+            .huc3 => "HuC3",
+            .huc1_ram_battery => "HuC1+RAM+BATTERY",
+            _ => null,
+        };
+    }
 };
 
 /// What's actually on the board, according to the cart type in the header
@@ -208,14 +351,38 @@ const CartHardware = struct {
     }
 };
 
-/// https://gbdev.io/pandocs/The_Cartridge_Header.html#0149--ram-size
-fn ramSize(code: u8) usize {
-    return switch (code) {
-        0x02 => 8 * 1024,
-        0x03 => 32 * 1024,
-        0x04 => 128 * 1024,
-        0x05 => 64 * 1024,
-        // 0x00, or 0x01 (unused), some carts say they have RAM in the cart type but 0 here
-        else => 8 * 1024,
-    };
+/// The RAM on a cart whose type says it has some. Some say none in the header anyway, or a size
+/// it doesn't know, they get a bank.
+fn ramSize(header: *const CartHeader) usize {
+    const bytes = header.ramBytes() orelse 0;
+    return if (bytes == 0) RamBankSize else bytes;
+}
+
+test "what the header says about the cart" {
+    var header = std.mem.zeroes(CartHeader);
+    try std.testing.expectEqual(.none, CartHeader.ColorSupport.of(header.cgb_flag));
+    try std.testing.expect(!header.supportsSgb());
+    try std.testing.expectEqual(32 * 1024, header.romBytes());
+    try std.testing.expectEqual(0, header.ramBytes());
+    try std.testing.expectEqual(CartHeader.Licensee{ .old = 0 }, CartHeader.Licensee.of(&header));
+
+    header.cgb_flag = 0x80;
+    header.sgb_flag = 0x03;
+    header.rom_size = 0x06;
+    header.ram_size = 0x03;
+    header.old_licensee_code = 0x33;
+    header.new_licensee_code = "01".*;
+    try std.testing.expectEqual(.enhanced, CartHeader.ColorSupport.of(header.cgb_flag));
+    try std.testing.expect(header.supportsSgb());
+    try std.testing.expectEqual(2 * 1024 * 1024, header.romBytes());
+    try std.testing.expectEqual(32 * 1024, header.ramBytes());
+    try std.testing.expectEqualStrings("01", CartHeader.Licensee.of(&header).new);
+
+    header.cgb_flag = 0xC0;
+    header.rom_size = 0x52; // 1.1 MiB in unofficial docs, no cart's known to say it
+    header.ram_size = 0x01;
+    try std.testing.expectEqual(.only, CartHeader.ColorSupport.of(header.cgb_flag));
+    try std.testing.expectEqual(null, header.romBytes());
+    try std.testing.expectEqual(null, header.ramBytes());
+    try std.testing.expectEqual(8 * 1024, ramSize(&header));
 }

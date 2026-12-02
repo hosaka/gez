@@ -59,7 +59,7 @@ pub const Settings = struct {
         if (list_open.* and ctx.pointer.state.pressed and
             !cl.pointerOver(fontListId()) and !cl.pointerOver(fontButtonId())) list_open.* = false;
 
-        dropdown.open(ctx, popoverId(), "Settings", width)({
+        dropdown.open(ctx, popoverId(), "Settings", width, .right)({
             group()({
                 labelRow(ctx, "Scaling", scale_labels[self.scale - min_scale]);
                 slider(ctx, .ID("ScalingSlider"), &self.scale, min_scale, max_scale, .{ .z_index = dropdown.z_index + 1, .ticks = true });

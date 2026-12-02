@@ -1,5 +1,6 @@
-//! A drop-down hanging below the rail button that opens it, right edges lined up, with Cancel and
-//! Save at its foot. What it edits is a draft, that Save keeps and Cancel throws away.
+//! A drop-down hanging below the rail button that opens it, lined up with it on one side. One
+//! that edits something has Cancel and Save at its foot, it edits a draft that Save keeps and
+//! Cancel throws away.
 
 const cl = @import("zclay");
 
@@ -12,10 +13,13 @@ pub const Choice = enum { none, cancel, save };
 /// above the rail it hangs from
 pub const z_index = 100;
 
+/// The button's edge that it lines up with, the right for the buttons on the right of the rail
+pub const Side = enum { left, right };
+
 /// Declares the drop-down with its title, what's in it goes in the block after:
-/// `dropdown.open(ctx, id, "Title", min_width)({ ... })`. It's wider when what's in it needs it,
-/// with a bigger font.
-pub inline fn open(ctx: Context, id: cl.ElementId, title: []const u8, min_width: f32) fn (void) void {
+/// `dropdown.open(ctx, id, "Title", min_width, .right)({ ... })`. It's wider when what's in it
+/// needs it, with a bigger font.
+pub inline fn open(ctx: Context, id: cl.ElementId, title: []const u8, min_width: f32, side: Side) fn (void) void {
     const close = cl.UI()(.{
         .id = id,
         .layout = .{
@@ -29,7 +33,10 @@ pub inline fn open(ctx: Context, id: cl.ElementId, title: []const u8, min_width:
         .border = .{ .color = ctx.theme.edge, .width = .outside(1) },
         .floating = .{
             .attach_to = .to_parent,
-            .attach_points = .{ .element = .right_top, .parent = .right_bottom },
+            .attach_points = switch (side) {
+                .left => .{ .element = .left_top, .parent = .left_bottom },
+                .right => .{ .element = .right_top, .parent = .right_bottom },
+            },
             .offset = .{ .x = 0, .y = 10 },
             .z_index = z_index,
         },

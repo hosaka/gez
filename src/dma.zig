@@ -50,7 +50,8 @@ fn busOf(addr: u16) Bus {
 
 /// The bus DMA copies from. Past DFFF that's WRAM's again on a DMG, see `Mmu.dmaRead`.
 fn sourceBus(source: u16) Bus {
-    return if (source >= 0xE000) .external else busOf(source);
+    const echo_start, _ = Region.echo.range();
+    return if (source >= echo_start) .external else busOf(source);
 }
 
 pub fn tick(self: *Dma, mmu: *Mmu) void {

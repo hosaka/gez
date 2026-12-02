@@ -78,7 +78,7 @@ pub const Controls = struct {
     /// gez's own commands on the right.
     pub fn popover(self: *Controls, ctx: Context, key_name: KeyName) dropdown.Choice {
         var choice: dropdown.Choice = .none;
-        dropdown.open(ctx, popoverId(), "Controls", width)({
+        dropdown.open(ctx, popoverId(), "Controls", width, .right)({
             cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 24 } })({
                 column()({
                     for (buttons, 0..) |entry, i| {

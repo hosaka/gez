@@ -14,6 +14,8 @@ const isRomName = @import("ui/listing.zig").isRomName;
 const screen = @import("ui/screen.zig").screen;
 const Settings = @import("ui/settings.zig").Settings;
 const Controls = @import("ui/controls.zig").Controls;
+const CartDetails = @import("ui/cart.zig").CartDetails;
+const Cart = @import("cart.zig");
 const Bindings = @import("input/bindings.zig").Bindings;
 const Key = @import("input/bindings.zig").Key;
 const KeyName = @import("input/bindings.zig").KeyName;
@@ -29,6 +31,7 @@ test {
     _ = @import("ui/theme.zig");
     _ = @import("ui/listing.zig");
     _ = @import("ui/controls.zig");
+    _ = @import("ui/licensees.zig");
 }
 
 const rail_height = 44;
@@ -53,8 +56,8 @@ pub const Frame = struct {
     picture: *anyopaque,
     screen_width: u16,
     screen_height: u16,
-    /// the inserted cart's, null for an empty slot
-    cart_title: ?[]const u8,
+    /// null for an empty slot
+    cart: ?*const Cart,
     powered: bool,
     /// the emulator's stopped on the frame it's showing
     paused: bool,
@@ -90,6 +93,8 @@ bindings: Bindings,
 shortcuts: Shortcuts,
 /// the controls being edited in their drop-down, null while it's closed
 controls: ?Controls = null,
+/// the cart's header in the drop-down from its title, null while it's closed
+cart_details: ?CartDetails = null,
 picker: ?Picker = null,
 /// where the picker was when it was closed, it opens there again
 picker_directory: ?[]u8 = null,
@@ -171,6 +176,7 @@ pub fn openPicker(self: *Ui, gpa: std.mem.Allocator, io: std.Io, directory: []co
     if (self.picker != null) return;
     self.draft = null;
     self.controls = null;
+    self.cart_details = null;
     self.picker = try .open(gpa, io, self.picker_directory orelse directory);
 }
 
@@ -199,8 +205,10 @@ pub fn drop(self: *Ui, now: f64, path: []const u8) void {
     self.closePicker();
 }
 
-/// Shows a message in place of the cart's title for a few seconds
+/// Shows a message in place of the cart's title for a few seconds, closing the drop-down that
+/// hangs from the title
 pub fn notify(self: *Ui, now: f64, comptime format: []const u8, args: anytype) void {
+    self.cart_details = null;
     const message = std.fmt.bufPrint(&self.notice, format, args) catch blk: {
         const cut = "…";
         @memcpy(self.notice[self.notice.len - cut.len ..], cut);
@@ -230,7 +238,12 @@ pub fn layout(self: *Ui, frame: Frame) Output {
         },
     };
 
-    // the drop-downs close like Cancel with Esc or a click anywhere else
+    // the drop-downs close like Cancel with Esc or a click anywhere else, the cart's when it's
+    // ejected too
+    if (self.cart_details != null) {
+        const outside = clickedOutside(frame, CartDetails.popoverId(), cartButtonId());
+        if (frame.keys.escape or outside or frame.cart == null) self.cart_details = null;
+    }
     if (self.draft != null) {
         // the list of fonts hangs out of it
         const outside = clickedOutside(frame, Settings.popoverId(), settingsButtonId()) and
@@ -274,7 +287,7 @@ pub fn layout(self: *Ui, frame: Frame) Output {
             .width = frame.screen_width,
             .height = frame.screen_height,
             .scale = current.scale,
-            .has_cart = frame.cart_title != null,
+            .has_cart = frame.cart != null,
             .powered = frame.powered,
             .dropping = frame.dropping,
         })) action = .open_picker;
@@ -298,19 +311,31 @@ fn rail(self: *Ui, ctx: Context, frame: Frame) ?Action {
         .id = .ID("Rail"),
         .layout = .{
             .sizing = .{ .w = .fixed(frame.width), .h = .fixed(rail_height) },
-            .padding = .{ .left = 16, .right = 8 },
+            .padding = .{ .left = 8, .right = 8 },
             .child_gap = 2,
             .child_alignment = .{ .y = .center },
         },
         .background_color = ctx.theme.background,
         .floating = .{ .attach_to = .to_parent, .z_index = 10 },
     })({
-        cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 12 }, .clip = .{ .horizontal = true } })({
-            const title = if (frame.now < self.notice_until)
-                self.notice[0..self.notice_len]
-            else
-                frame.cart_title orelse "No ROM";
-            cl.text(title, ctx.text(.small, ctx.theme.text));
+        cl.UI()(.{
+            .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 12, .child_alignment = .{ .y = .center } },
+            .clip = .{ .horizontal = true },
+        })({
+            if (frame.now < self.notice_until) {
+                railText(ctx, self.notice[0..self.notice_len]);
+            } else if (frame.cart) |cart| {
+                // the cart's drop-down hangs off its title, homebrew sometimes leaves it empty
+                const title = cart.title();
+                cl.UI()(.{ .id = .ID("CartAnchor") })({
+                    if (button(ctx, cartButtonId(), if (title.len == 0) "Untitled" else title, .{ .looks = ctx.theme.ghost, .size = .small, .selected = self.cart_details != null })) {
+                        self.cart_details = if (self.cart_details == null) .{} else null;
+                    }
+                    if (self.cart_details) |*details| details.popover(ctx, cart);
+                });
+            } else {
+                railText(ctx, "No ROM");
+            }
             if (frame.paused) cl.text("Paused", ctx.text(.small, ctx.theme.text));
         });
 
@@ -352,6 +377,17 @@ fn rail(self: *Ui, ctx: Context, frame: Frame) ?Action {
         if (button(ctx, .ID("Quit"), "Quit", .{ .looks = ctx.theme.ghost })) action = .quit;
     });
     return action;
+}
+
+/// Text on the rail where a button might be, lined up with the button's label
+fn railText(ctx: Context, text: []const u8) void {
+    cl.UI()(.{ .layout = .{ .padding = .{ .left = 12 } } })({
+        cl.text(text, ctx.text(.small, ctx.theme.text));
+    });
+}
+
+fn cartButtonId() cl.ElementId {
+    return .ID("CartButton");
 }
 
 fn settingsButtonId() cl.ElementId {
