@@ -16,6 +16,8 @@ var gameboy: gb.Gameboy = undefined;
 var renderer: Renderer = .{};
 var interface: ui.Ui = .{ .bindings = input.default_bindings, .shortcuts = input.default_shortcuts };
 
+const log = std.log.scoped(.gez);
+
 test {
     // zig only runs tests in files that are referenced from a test, see gameboy.zig
     _ = gb;
@@ -60,17 +62,17 @@ pub fn main(init: std.process.Init) anyerror!u8 {
 fn load(allocator: std.mem.Allocator, io: std.Io, args: cli.Args, options: cli.Load) !u8 {
     // the cart outlives the console it's in
     var slot: Slot = .{ .options = .{ .skip_bootrom = options.skip_bootrom, .fixed = args.fixed } };
-    defer slot.deinit();
+    defer slot.deinit(allocator, io);
     try gameboy.init(allocator);
     defer gameboy.deinit();
     if (options.rom) |path| slot.load(allocator, io, path) catch |err| {
-        std.log.err("can't load {s}: {s}", .{ path, whyNot(err) });
+        log.err("can't load {s}: {s}", .{ path, whyNot(err) });
         return 1;
     };
 
     // it carries on without sound if there's no device to play it on
     const sound = if (audio.init(allocator)) true else |err| no_sound: {
-        std.log.warn("no sound: {t}", .{err});
+        log.warn("no sound: {t}", .{err});
         break :no_sound false;
     };
     defer if (sound) audio.deinit();
@@ -81,14 +83,50 @@ fn load(allocator: std.mem.Allocator, io: std.Io, args: cli.Args, options: cli.L
     return 0;
 }
 
-/// The cart in the console's slot. Loading a ROM swaps it for a new one.
+/// The cart in the console's slot. Loading a ROM swaps it for a new one. What a cart's battery
+/// keeps is saved next to its ROM, read when it goes in and kept up to date with the cart while
+/// it's played, like the battery would, and written once more when it comes out or gez quits.
 const Slot = struct {
     cart: ?gb.Cart = null,
+    /// where the cart's saved, null for one without a battery
+    save_path: ?[]u8 = null,
     /// what the console's switched on with
     options: gb.Gameboy.Options,
 
-    fn deinit(self: *Slot) void {
+    /// Saves the cart before it's gone for good
+    fn deinit(self: *Slot, allocator: std.mem.Allocator, io: std.Io) void {
+        self.save(io) catch {}; // it's logged, and there's nothing more to be done about it now
+        self.empty(allocator);
+    }
+
+    fn empty(self: *Slot, allocator: std.mem.Allocator) void {
         if (self.cart) |*cart| cart.deinit();
+        if (self.save_path) |path| allocator.free(path);
+        self.cart = null;
+        self.save_path = null;
+    }
+
+    /// Saves the cart as it comes out, if it has a battery
+    fn save(self: *Slot, io: std.Io) error{SaveFailed}!void {
+        try self.flush(io);
+        if (self.save_path) |path| log.debug("saved {s}", .{path});
+    }
+
+    /// Keeps the save up to date with the cart's RAM while it's played, without a word, as the game
+    /// writing to it doesn't mean it's saved. One that can't be written tries again once the game's
+    /// written some more.
+    fn autosave(self: *Slot, io: std.Io) error{SaveFailed}!void {
+        const cart = if (self.cart) |*cart| cart else return;
+        if (cart.needsSaving()) try self.flush(io);
+    }
+
+    /// Writes what the cart's battery keeps to its save, if it has one
+    fn flush(self: *Slot, io: std.Io) error{SaveFailed}!void {
+        const path = self.save_path orelse return;
+        writeSave(io, &self.cart.?, path) catch |err| {
+            log.err("can't save {s}: {t}", .{ path, err });
+            return error.SaveFailed;
+        };
     }
 
     /// Switches the console off and on again with the same cart in it, like the power switch.
@@ -100,22 +138,165 @@ const Slot = struct {
     }
 
     /// Switches the console off, swaps the cart for one with the ROM at `path`, and switches it
-    /// back on. A ROM that can't be loaded leaves the console as it was.
+    /// back on. The cart in the slot is saved first, and if it can't be, it stays in. A ROM that
+    /// can't be loaded leaves the console as it was.
     fn load(self: *Slot, allocator: std.mem.Allocator, io: std.Io, path: []const u8) !void {
-        const rom = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .unlimited);
-        defer allocator.free(rom);
-        std.log.debug("loaded {} bytes from {s}", .{ rom.len, path });
-        // the cart keeps its own copy of the ROM
-        const cart = try gb.Cart.init(allocator, rom);
+        // before the new cart's save is read, it could be the same game going back in
+        try self.save(io);
+        const cart, const save_path = try openCart(allocator, io, path);
 
         gameboy.powerOff();
         _ = gameboy.ejectCart() catch unreachable; // it's switched off
-        if (self.cart) |*old| old.deinit();
+        self.empty(allocator);
         self.cart = cart;
+        self.save_path = save_path;
         gameboy.insertCart(&self.cart.?) catch unreachable; // switched off, and the slot's empty
         try gameboy.powerOn(self.options);
     }
 };
+
+/// A cart with the ROM at `path`, and with what its battery kept put back from its save, if it has
+/// one. Where the save is comes with it.
+fn openCart(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !struct { gb.Cart, ?[]u8 } {
+    const rom = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .unlimited);
+    defer allocator.free(rom);
+    log.debug("loaded {} bytes from {s}", .{ rom.len, path });
+    // the cart keeps its own copy of the ROM
+    var cart = try gb.Cart.init(allocator, rom);
+    errdefer cart.deinit();
+    if (!cart.battery) return .{ cart, null };
+
+    const save_path = try savePath(allocator, path);
+    errdefer allocator.free(save_path);
+    const save = std.Io.Dir.cwd().readFileAlloc(io, save_path, allocator, .unlimited) catch |err| switch (err) {
+        error.FileNotFound => {
+            log.debug("no save at {s} yet", .{save_path});
+            return .{ cart, save_path };
+        },
+        // playing without it would write over it with a fresh cart's when it came out
+        else => {
+            log.err("can't read {s}: {t}", .{ save_path, err });
+            return error.SaveUnreadable;
+        },
+    };
+    defer allocator.free(save);
+    cart.restore(save, unixTime(io));
+    log.debug("loaded {} bytes from {s}", .{ save.len, save_path });
+    return .{ cart, save_path };
+}
+
+/// A ROM's save is next to it with the same name, roms/tetris.gb's is roms/tetris.sav
+fn savePath(allocator: std.mem.Allocator, rom_path: []const u8) ![]u8 {
+    const name = rom_path[0 .. rom_path.len - std.fs.path.extension(rom_path).len];
+    return std.mem.concat(allocator, u8, &.{ name, ".sav" });
+}
+
+/// Writes what the cart's battery keeps to `path`. It goes to a file of its own that then takes
+/// the save's place, so a crash halfway through doesn't lose the one that was there.
+fn writeSave(io: std.Io, cart: *gb.Cart, path: []const u8) !void {
+    var file = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
+    defer file.deinit(io);
+    var buffer: [4096]u8 = undefined;
+    var writer = file.file.writer(io, &buffer);
+    cart.save(&writer.interface, unixTime(io)) catch return writer.err orelse error.WriteFailed;
+    writer.interface.flush() catch return writer.err orelse error.WriteFailed;
+    try file.replace(io);
+}
+
+/// Seconds since 1970, for MBC3's clock to catch up on the time between being saved and loaded
+fn unixTime(io: std.Io) i64 {
+    return std.Io.Clock.real.now(io).toSeconds();
+}
+
+test "a ROM's save is next to it with the same name" {
+    const cases = [_]struct { []const u8, []const u8 }{
+        .{ "roms/tetris.gb", "roms/tetris.sav" },
+        .{ "Pokemon - Crystal Version (USA).gbc", "Pokemon - Crystal Version (USA).sav" },
+        .{ "roms.old/homebrew", "roms.old/homebrew.sav" },
+    };
+    for (cases) |case| {
+        const rom, const expected = case;
+        const path = try savePath(std.testing.allocator, rom);
+        defer std.testing.allocator.free(path);
+        try std.testing.expectEqualStrings(expected, path);
+    }
+}
+
+test "a cart with a battery is saved next to its ROM, and put back from there when it goes in again" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    var rom: [0x8000]u8 = @splat(0);
+    rom[0x0147] = @backingInt(gb.Cart.CartType.mbc1_ram_battery);
+    rom[0x0149] = 0x02; // 8 KiB of RAM
+    try tmp.dir.writeFile(io, .{ .sub_path = "game.gb", .data = &rom });
+    const rom_path = try std.fs.path.join(allocator, &.{ ".zig-cache", "tmp", &tmp.sub_path, "game.gb" });
+    defer allocator.free(rom_path);
+
+    // it's never been saved
+    var cart, const save_path = try openCart(allocator, io, rom_path);
+    defer cart.deinit();
+    defer allocator.free(save_path.?);
+    try std.testing.expect(std.mem.endsWith(u8, save_path.?, "game.sav"));
+    try std.testing.expect(std.mem.allEqual(u8, cart.ram, 0));
+
+    cart.ram[0x1234] = 0x42;
+    try writeSave(io, &cart, save_path.?);
+    cart.ram[0x1234] = 0x43;
+    try writeSave(io, &cart, save_path.?); // in place of the one before
+
+    var again, const again_path = try openCart(allocator, io, rom_path);
+    defer again.deinit();
+    defer allocator.free(again_path.?);
+    try std.testing.expectEqual(0x43, again.ram[0x1234]);
+
+    // only the save's left beside the ROM
+    var names: std.ArrayList([]const u8) = .empty;
+    defer {
+        for (names.items) |name| allocator.free(name);
+        names.deinit(allocator);
+    }
+    var dir = try tmp.dir.openDir(io, ".", .{ .iterate = true });
+    defer dir.close(io);
+    var entries = dir.iterate();
+    while (try entries.next(io)) |entry| try names.append(allocator, try allocator.dupe(u8, entry.name));
+    std.mem.sort([]const u8, names.items, {}, struct {
+        fn lessThan(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.lessThan(u8, a, b);
+        }
+    }.lessThan);
+    try std.testing.expectEqual(2, names.items.len);
+    try std.testing.expectEqualStrings("game.gb", names.items[0]);
+    try std.testing.expectEqualStrings("game.sav", names.items[1]);
+
+    // once the game's done writing the slot writes it out, without waiting for gez to quit
+    {
+        try tmp.dir.deleteFile(io, "game.sav");
+        const slot_cart, const slot_path = try openCart(allocator, io, rom_path);
+        var slot: Slot = .{ .cart = slot_cart, .save_path = slot_path, .options = .{} };
+        defer slot.deinit(allocator, io);
+        const in_slot = &slot.cart.?;
+        in_slot.write(0x0000, 0x0A); // RAM on
+        in_slot.write(0xA000, 0x42);
+        try slot.autosave(io);
+        try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "game.sav", .{}));
+
+        for (0..gb.Cart.QuietCycles) |_| in_slot.tick();
+        try slot.autosave(io);
+        const saved = try tmp.dir.readFileAlloc(io, "game.sav", allocator, .unlimited);
+        defer allocator.free(saved);
+        try std.testing.expectEqual(0x42, saved[0]);
+    }
+
+    // a cart without a battery has no save
+    rom[0x0147] = @backingInt(gb.Cart.CartType.mbc1_ram);
+    try tmp.dir.writeFile(io, .{ .sub_path = "game.gb", .data = &rom });
+    var plain, const no_path = try openCart(allocator, io, rom_path);
+    defer plain.deinit();
+    try std.testing.expectEqual(null, no_path);
+}
 
 /// Why a ROM couldn't be loaded, in words
 fn whyNot(err: anyerror) []const u8 {
@@ -125,6 +306,8 @@ fn whyNot(err: anyerror) []const u8 {
         error.AccessDenied, error.PermissionDenied => "it can't be read",
         error.RomTooSmall => "it's too small to be a ROM",
         error.UnsupportedCartridge => "its cartridge type isn't supported yet",
+        error.SaveUnreadable => "its save can't be read",
+        error.SaveFailed => "the cart in the slot can't be saved",
         else => @errorName(err),
     };
 }
@@ -132,7 +315,7 @@ fn whyNot(err: anyerror) []const u8 {
 /// Loads the ROM in place of the running one, and says why not when it can't
 fn openRom(allocator: std.mem.Allocator, io: std.Io, slot: *Slot, path: []const u8) bool {
     slot.load(allocator, io, path) catch |err| {
-        std.log.err("can't load {s}: {s}", .{ path, whyNot(err) });
+        log.err("can't load {s}: {s}", .{ path, whyNot(err) });
         interface.notify(rl.getTime(), "Can't load {s}, {s}", .{ std.fs.path.basename(path), whyNot(err) });
         return false;
     };
@@ -168,7 +351,7 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
     var resources: Resources = try .find(allocator, start_directory);
     defer resources.deinit(allocator);
     const fonts = resources.fonts(allocator, io) catch |err| fonts: {
-        std.log.warn("can't list the fonts in {s}: {t}", .{ resources.dir, err });
+        log.warn("can't list the fonts in {s}: {t}", .{ resources.dir, err });
         break :fonts &.{};
     };
     defer Resources.freeFonts(allocator, fonts);
@@ -236,6 +419,7 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
             // the keyboard's the UI's while the picker's open
             gameboy.setButtons(if (interface.capturesKeys()) .empty else input.held(presses, interface.bindings));
             gameboy.tick(delta_sec);
+            slot.autosave(io) catch interface.notify(rl.getTime(), "Can't save {s}", .{std.fs.path.basename(slot.save_path.?)});
 
             logSerial(&gameboy);
 
@@ -349,7 +533,7 @@ const LoadedFont = struct {
             if (self.data) |data| allocator.free(data);
             self.data = null;
             if (wanted.file) |file| self.data = resources.readFont(allocator, io, file) catch |err| data: {
-                std.log.err("can't read the font {s}: {t}", .{ file, err });
+                log.err("can't read the font {s}: {t}", .{ file, err });
                 interface.notify(rl.getTime(), "Can't read the font {s}, {t}", .{ file, err });
                 break :data null;
             };
@@ -360,10 +544,10 @@ const LoadedFont = struct {
         for (std.enums.values(ui.Text)) |text| {
             const size = text.size(wanted.size);
             if (self.data) |data| if (loadFont(data, extension, @backingInt(text), size)) continue else |err| {
-                std.log.err("can't load the font {s}: {t}", .{ wanted.file.?, err });
+                log.err("can't load the font {s}: {t}", .{ wanted.file.?, err });
                 interface.notify(rl.getTime(), "Can't load the font {s}, using Roboto Mono for now", .{std.fs.path.stem(wanted.file.?)});
             };
-            loadFont(builtin_font, ".ttf", @backingInt(text), size) catch |err| std.log.err("can't load the built-in font: {t}", .{err});
+            loadFont(builtin_font, ".ttf", @backingInt(text), size) catch |err| log.err("can't load the built-in font: {t}", .{err});
         }
         // the sizes clay measured are for the fonts before
         cl.resetMeasureTextCache();

@@ -8,6 +8,8 @@ const std = @import("std");
 
 const Mbc = @import("./mbc.zig").Mbc;
 const Mbc2 = @import("./mbc.zig").Mbc2;
+const Rtc = @import("./mbc.zig").Rtc;
+const Region = @import("./memory.zig").Region;
 const RomBankSize = @import("./mbc.zig").RomBankSize;
 const RamBankSize = @import("./mbc.zig").RamBankSize;
 
@@ -149,10 +151,22 @@ ram: []u8,
 battery: bool,
 header: *const CartHeader,
 mbc: Mbc,
+/// what the battery keeps has been written since it was last saved, null when it hasn't
+unsaved: ?Unsaved = null,
+
+/// How long it's been since what the battery keeps was written to, in M-cycles
+const Unsaved = struct {
+    since_first: u32 = 0,
+    since_last: u32 = 0,
+};
+
+/// Once the game's written nothing for this many M-cycles (a second) it's done writing for now
+pub const QuietCycles = Rtc.CyclesPerSecond;
+/// A game that never stops writing still needs saving after this many (10 seconds)
+pub const MaxUnsavedCycles = 10 * Rtc.CyclesPerSecond;
 
 // Make a cart out of a ROM image. The cart keeps its own copy, so `rom_data` can be freed.
 pub fn init(allocator: std.mem.Allocator, rom_data: []const u8) !Cart {
-    std.log.debug("cart size {} bytes", .{rom_data.len});
     if (rom_data.len < CartHeader.start + @sizeOf(CartHeader)) {
         return error.RomTooSmall;
     }
@@ -215,11 +229,58 @@ pub fn read(self: *Cart, addr: u16) u8 {
 
 pub fn write(self: *Cart, addr: u16, value: u8) void {
     self.mbc.write(addr, value);
+    // the RAM's at A000-BFFF, and so's MBC3's clock
+    if (self.battery and Region.of(addr) == .cart_ram) {
+        if (self.unsaved) |*unsaved| unsaved.since_last = 0 else self.unsaved = .{};
+    }
 }
 
-/// An M-cycle's gone by. Only MBC3's clock needs to know.
+/// An M-cycle's gone by, for MBC3's clock, and to tell when the game's done writing
 pub fn tick(self: *Cart) void {
     self.mbc.tick();
+    if (self.unsaved) |*unsaved| {
+        unsaved.since_first +|= 1;
+        unsaved.since_last +|= 1;
+    }
+}
+
+/// The game's written to what the battery keeps, and it's done: it's written nothing more for a
+/// second. That's not only when it saves, games use the RAM for more than that (Pokémon Gold uses
+/// some as scratch space whenever a menu opens). One that keeps on writing needs saving every 10
+/// seconds anyway.
+pub fn needsSaving(self: *const Cart) bool {
+    const unsaved = self.unsaved orelse return false;
+    return unsaved.since_last >= QuietCycles or unsaved.since_first >= MaxUnsavedCycles;
+}
+
+/// Writes what the battery keeps alive, in the .sav other emulators use: the RAM as it is, then
+/// MBC3's clock. `now` is the Unix time, for the clock to catch up from when it's put back.
+/// It counts as saved from then on, written out or not.
+pub fn save(self: *Cart, w: *std.Io.Writer, now: i64) std.Io.Writer.Error!void {
+    std.debug.assert(self.battery);
+    self.unsaved = null;
+    try w.writeAll(self.ram);
+    if (self.mbc.rtc()) |rtc| try rtc.save(w, now);
+}
+
+/// Puts back what `save` wrote, or another emulator did. The clock catches up on the time since.
+/// A save for a different amount of RAM has as much of it put back as fits, and a clock that's
+/// missing from it starts at 0.
+pub fn restore(self: *Cart, bytes: []const u8, now: i64) void {
+    std.debug.assert(self.battery);
+    var ram = bytes;
+    if (self.mbc.rtc()) |rtc| {
+        // the clock's after the RAM, which comes in whole banks
+        const clock = bytes.len % RamBankSize;
+        if (clock == Rtc.SaveSize or clock == Rtc.OldSaveSize) {
+            ram = bytes[0 .. bytes.len - clock];
+            rtc.restore(bytes[ram.len..], now);
+        } else std.log.warn("the save has no clock in it", .{});
+    }
+    if (ram.len != self.ram.len) std.log.warn("the save has {} bytes of RAM, the cart has {}", .{ ram.len, self.ram.len });
+    const n = @min(ram.len, self.ram.len);
+    @memcpy(self.ram[0..n], ram[0..n]);
+    @memset(self.ram[n..], 0);
 }
 
 /// What's on the cart's board, it can be anything, so it's non-exhaustive
@@ -366,4 +427,112 @@ test "what the header says about the cart" {
     try std.testing.expectEqual(null, header.romBytes());
     try std.testing.expectEqual(null, header.ramBytes());
     try std.testing.expectEqual(8 * 1024, ramSize(&header));
+}
+
+/// A 32 KiB ROM image with nothing in it but the cart's type and RAM size
+fn testRom(cart_type: CartType, ram_size: u8) [2 * RomBankSize]u8 {
+    var rom: [2 * RomBankSize]u8 = @splat(0);
+    rom[CartHeader.Field.cart_type.range()[0]] = @backingInt(cart_type);
+    rom[CartHeader.Field.ram_size.range()[0]] = ram_size;
+    return rom;
+}
+
+test "a save is the RAM as it is, then the clock, and it's put back from that" {
+    var rom = testRom(.mbc3_timer_ram_battery, 0x03); // 32 KiB of RAM
+    var cart = try Cart.init(std.testing.allocator, &rom);
+    defer cart.deinit();
+    for (cart.ram, 0..) |*byte, i| byte.* = @truncate(i * 7);
+    cart.mbc.rtc().?.write(.hours, 5);
+
+    var bytes: [32 * 1024 + Rtc.SaveSize]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&bytes);
+    try cart.save(&w, 1000);
+    try std.testing.expectEqual(bytes.len, w.end);
+    try std.testing.expectEqualSlices(u8, cart.ram, bytes[0..cart.ram.len]);
+
+    var other = try Cart.init(std.testing.allocator, &rom);
+    defer other.deinit();
+    other.restore(&bytes, 1000 + 60);
+    try std.testing.expectEqualSlices(u8, cart.ram, other.ram);
+    try std.testing.expectEqual(Rtc.Counters{ .hours = 5, .minutes = 1 }, other.mbc.rtc().?.live);
+
+    // old VBA's clock is 4 bytes shorter
+    var old = try Cart.init(std.testing.allocator, &rom);
+    defer old.deinit();
+    old.restore(bytes[0 .. bytes.len - 4], 1000);
+    try std.testing.expectEqualSlices(u8, cart.ram, old.ram);
+    try std.testing.expectEqual(5, old.mbc.rtc().?.live.hours);
+}
+
+test "a save without a clock is just the RAM, and a clock without RAM is just the clock" {
+    var rom = testRom(.mbc1_ram_battery, 0x02);
+    var cart = try Cart.init(std.testing.allocator, &rom);
+    defer cart.deinit();
+    cart.ram[0x1FFF] = 0x42;
+    var bytes: [8 * 1024]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&bytes);
+    try cart.save(&w, 0);
+    try std.testing.expectEqual(bytes.len, w.end);
+    try std.testing.expectEqual(0x42, bytes[0x1FFF]);
+
+    var clock_rom = testRom(.mbc3_timer_battery, 0x00);
+    var clock = try Cart.init(std.testing.allocator, &clock_rom);
+    defer clock.deinit();
+    var clock_bytes: [Rtc.SaveSize]u8 = undefined;
+    w = .fixed(&clock_bytes);
+    try clock.save(&w, 0);
+    try std.testing.expectEqual(clock_bytes.len, w.end);
+}
+
+test "a save for a different amount of RAM has as much put back as fits" {
+    var rom = testRom(.mbc5_ram_battery, 0x02); // 8 KiB
+    var cart = try Cart.init(std.testing.allocator, &rom);
+    defer cart.deinit();
+    std.testing.log_level = .err; // it warns about it
+
+    cart.restore(&@as([16 * 1024]u8, @splat(0xAB)), 0);
+    try std.testing.expect(std.mem.allEqual(u8, cart.ram, 0xAB));
+
+    cart.restore(&@as([100]u8, @splat(0xCD)), 0);
+    try std.testing.expect(std.mem.allEqual(u8, cart.ram[0..100], 0xCD));
+    try std.testing.expect(std.mem.allEqual(u8, cart.ram[100..], 0));
+}
+
+test "a cart needs saving once the game's done writing to its RAM, or every so often if it never is" {
+    const second = QuietCycles;
+    var rom = testRom(.mbc1_ram_battery, 0x02);
+    var cart = try Cart.init(std.testing.allocator, &rom);
+    defer cart.deinit();
+
+    cart.write(0x0000, 0x0A); // switching the RAM on isn't saving anything
+    for (0..2 * second) |_| cart.tick();
+    try std.testing.expect(!cart.needsSaving());
+
+    cart.write(0xA000, 0x42);
+    for (0..second - 1) |_| cart.tick();
+    try std.testing.expect(!cart.needsSaving());
+    cart.tick();
+    try std.testing.expect(cart.needsSaving());
+
+    var bytes: [8 * 1024]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&bytes);
+    try cart.save(&w, 0);
+    try std.testing.expect(!cart.needsSaving());
+
+    // a game that writes all the time
+    for (0..MaxUnsavedCycles) |i| {
+        if (i % 1000 == 0) cart.write(0xA000, @truncate(i));
+        try std.testing.expect(!cart.needsSaving());
+        cart.tick();
+    }
+    try std.testing.expect(cart.needsSaving());
+
+    // a cart without a battery has nothing to save
+    var plain_rom = testRom(.mbc1_ram, 0x02);
+    var plain = try Cart.init(std.testing.allocator, &plain_rom);
+    defer plain.deinit();
+    plain.write(0x0000, 0x0A);
+    plain.write(0xA000, 0x42);
+    for (0..2 * second) |_| plain.tick();
+    try std.testing.expect(!plain.needsSaving());
 }

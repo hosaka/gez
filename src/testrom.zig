@@ -119,6 +119,7 @@ pub fn run(allocator: Allocator, io: Io, rom_path: []const u8, options: Options)
 
     const rom = try Io.Dir.cwd().readFileAlloc(io, rom_path, allocator, .unlimited);
     defer allocator.free(rom);
+    std.log.debug("loaded {} bytes from {s}", .{ rom.len, rom_path });
     var cart = try Cart.init(allocator, rom);
     defer cart.deinit();
 

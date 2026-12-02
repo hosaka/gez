@@ -66,6 +66,7 @@ pub fn main(init: std.process.Init) anyerror!u8 {
 fn runPlain(allocator: std.mem.Allocator, io: std.Io, path: []const u8, skip_bootrom: bool, frames: u32) !void {
     const rom_buffer = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .unlimited);
     defer allocator.free(rom_buffer);
+    std.log.debug("loaded {} bytes from {s}", .{ rom_buffer.len, path });
 
     // the cart keeps its own copy of the ROM
     var cart = try gb.Cart.init(allocator, rom_buffer);

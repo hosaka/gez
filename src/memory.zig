@@ -61,7 +61,6 @@ hram: []u8,
 
 pub fn init(allocator: std.mem.Allocator) !Mmu {
     const block = try allocator.alloc(u8, AddressSpaceSize);
-    std.log.debug("allocated {} bytes to MMU", .{block.len});
     errdefer allocator.free(block);
 
     var mmu = Mmu{

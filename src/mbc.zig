@@ -50,6 +50,14 @@ pub const Mbc = union(enum) {
         }
     }
 
+    /// MBC3's real-time clock, null on a cart without one
+    pub fn rtc(self: *Mbc) ?*Rtc {
+        return switch (self.*) {
+            .Mbc3 => |*m| if (m.rtc) |*clock| clock else null,
+            else => null,
+        };
+    }
+
     pub fn read(self: *Mbc, addr: u16) u8 {
         return switch (self.*) {
             inline else => |*m| return m.read(addr),
@@ -527,7 +535,67 @@ pub const Rtc = struct {
             counter.* +%= 1;
             return false;
         }
+
+        /// `seconds` on, as if `nextSecond` went that many times. A second at a time while a
+        /// counter's been set past where it carries, then all at once.
+        fn advance(self: *Counters, seconds: u64) void {
+            var left = seconds;
+            while (self.seconds > 59 or self.minutes > 59 or self.hours > 23) : (left -= 1) {
+                if (left == 0) return;
+                self.nextSecond();
+            }
+            // the day counter goes round every 512 days, the carry says it did
+            const round = (std.math.maxInt(u9) + 1) * std.time.s_per_day;
+            if (left >= round) self.carry = true;
+            left %= round;
+
+            const total = left + self.seconds + @as(u64, self.minutes) * std.time.s_per_min +
+                @as(u64, self.hours) * std.time.s_per_hour + @as(u64, self.days) * std.time.s_per_day;
+            const days = total / std.time.s_per_day;
+            if (days > std.math.maxInt(u9)) self.carry = true;
+            self.days = @truncate(days);
+            self.hours = @intCast(total % std.time.s_per_day / std.time.s_per_hour);
+            self.minutes = @intCast(total % std.time.s_per_hour / std.time.s_per_min);
+            self.seconds = @intCast(total % std.time.s_per_min);
+        }
+
+        /// What a register reads as
+        fn get(self: Counters, register: Register) u8 {
+            return switch (register) {
+                .seconds => self.seconds,
+                .minutes => self.minutes,
+                .hours => self.hours,
+                .days_low => @truncate(self.days),
+                .days_high => @bitCast(DaysHigh{ .day8 = @truncate(self.days >> 8), .halted = self.halted, .carry = self.carry }),
+            };
+        }
+
+        /// Sets a register, the bits it doesn't have are dropped
+        fn set(self: *Counters, register: Register, value: u8) void {
+            switch (register) {
+                .seconds => self.seconds = @truncate(value),
+                .minutes => self.minutes = @truncate(value),
+                .hours => self.hours = @truncate(value),
+                .days_low => self.days = (self.days & 0x100) | value,
+                .days_high => {
+                    const high: DaysHigh = @bitCast(value);
+                    self.days = (self.days & 0xFF) | @as(u9, high.day8) << 8;
+                    self.halted = high.halted;
+                    self.carry = high.carry;
+                },
+            }
+        }
     };
+
+    /// How BGB and VBA-M save the clock after the cart's RAM, and other emulators read it: each
+    /// register in the bottom byte of a little-endian u32, the counters then what was latched, in
+    /// `Register`'s order, then the Unix time it was saved at as an i64.
+    /// https://bgb.bircd.org/rtcsave.html
+    pub const SaveSize = 2 * register_count * 4 + 8;
+    /// Old VBA's, with the time as a u32
+    pub const OldSaveSize = SaveSize - 4;
+
+    const register_count = std.enums.values(Register).len;
 
     pub fn tick(self: *Rtc) void {
         if (self.live.halted) return;
@@ -544,35 +612,51 @@ pub const Rtc = struct {
     }
 
     pub fn read(self: *const Rtc, register: Register) u8 {
-        const c = self.latched;
-        return switch (register) {
-            .seconds => c.seconds,
-            .minutes => c.minutes,
-            .hours => c.hours,
-            .days_low => @truncate(c.days),
-            .days_high => @bitCast(DaysHigh{ .day8 = @truncate(c.days >> 8), .halted = c.halted, .carry = c.carry }),
-        };
+        return self.latched.get(register);
     }
 
     /// Writes go to the counters themselves, what's read only changes when they're latched again
     pub fn write(self: *Rtc, register: Register, value: u8) void {
-        const c = &self.live;
-        switch (register) {
-            .seconds => {
-                c.seconds = @truncate(value);
-                // and the second starts over
-                self.subsecond = 0;
-            },
-            .minutes => c.minutes = @truncate(value),
-            .hours => c.hours = @truncate(value),
-            .days_low => c.days = (c.days & 0x100) | value,
-            .days_high => {
-                const high: DaysHigh = @bitCast(value);
-                c.days = (c.days & 0xFF) | @as(u9, high.day8) << 8;
-                c.halted = high.halted;
-                c.carry = high.carry;
-            },
+        self.live.set(register, value);
+        // writing the seconds starts the second over
+        if (register == .seconds) self.subsecond = 0;
+    }
+
+    /// Writes the clock the way BGB saves it, `now` is the Unix time. How far into the second it
+    /// was isn't saved.
+    pub fn save(self: *const Rtc, w: *std.Io.Writer, now: i64) std.Io.Writer.Error!void {
+        for ([_]Counters{ self.live, self.latched }) |counters| {
+            for (std.enums.values(Register)) |register| {
+                try w.writeInt(u32, counters.get(register), .little);
+            }
         }
+        try w.writeInt(i64, now, .little);
+    }
+
+    /// Puts the clock back the way `save` (or old VBA) wrote it. The battery kept it going while the
+    /// cart was out, so it moves on by the time since then. A time that hasn't come yet (it's saved as
+    /// one where there's no clock to go by) leaves it where it was.
+    pub fn restore(self: *Rtc, bytes: []const u8, now: i64) void {
+        std.debug.assert(bytes.len == SaveSize or bytes.len == OldSaveSize);
+        for ([_]*Counters{ &self.live, &self.latched }, 0..) |counters, half| {
+            for (std.enums.values(Register), 0..) |register, i| {
+                const value = std.mem.readInt(u32, bytes[(half * register_count + i) * 4 ..][0..4], .little);
+                counters.set(register, @truncate(value));
+            }
+        }
+        const time = bytes[2 * register_count * 4 ..];
+        const saved_at: i64 = if (bytes.len == SaveSize)
+            std.mem.readInt(i64, time[0..8], .little)
+        else
+            std.mem.readInt(u32, time[0..4], .little);
+        self.subsecond = 0;
+        if (now > saved_at) self.advance(@intCast(@as(i128, now) - saved_at));
+    }
+
+    /// Moves the clock on by `seconds`, unless it's halted
+    pub fn advance(self: *Rtc, seconds: u64) void {
+        if (self.live.halted) return;
+        self.live.advance(seconds);
     }
 };
 
@@ -908,6 +992,79 @@ test "MBC3's registers power on again, its clock keeps going on the battery" {
     set(&mbc, .ram_enable, 0x0A);
     latchClock(&mbc);
     try testing.expectEqual(12, readClock(&mbc, .hours));
+}
+
+test "moving the clock's counters on all at once is the same as a second at a time" {
+    const starts = [_]Rtc.Counters{
+        .{},
+        .{ .days = 510, .hours = 23, .minutes = 59, .seconds = 30 },
+        .{ .days = 3, .hours = 12, .minutes = 34, .seconds = 56, .carry = true },
+        // set past where they carry, they count to the top of their bits first
+        .{ .hours = 28, .minutes = 63, .seconds = 60 },
+        .{ .days = 511, .hours = 31, .minutes = 59, .seconds = 59 },
+    };
+    const seconds = [_]u64{ 0, 1, 59, 3599, 3600, 86399, 86400 + 3661, 3 * 86400 + 5 };
+    for (starts) |from| for (seconds) |n| {
+        var stepped = from;
+        for (0..n) |_| stepped.nextSecond();
+        var advanced = from;
+        advanced.advance(n);
+        try testing.expectEqual(stepped, advanced);
+    };
+
+    // a lot longer than the day counter goes round in
+    var counters: Rtc.Counters = .{ .days = 2, .hours = 1 };
+    counters.advance(1000 * std.time.s_per_day + 5);
+    try testing.expectEqual(Rtc.Counters{ .days = (2 + 1000) % 512, .hours = 1, .seconds = 5, .carry = true }, counters);
+}
+
+test "MBC3's clock is saved the way BGB does it, and catches up on the time it was saved for" {
+    var rtc: Rtc = .{};
+    rtc.write(.days_high, 0x01); // day 256
+    rtc.write(.hours, 23);
+    rtc.write(.minutes, 59);
+    rtc.write(.seconds, 58);
+    rtc.latch();
+    rtc.write(.minutes, 7);
+
+    var bytes: [Rtc.SaveSize]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&bytes);
+    try rtc.save(&w, 1_000_000);
+    try testing.expectEqualSlices(u8, &.{
+        58, 0, 0, 0, 7, 0, 0, 0, 23, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, // counters
+        58, 0, 0, 0, 59, 0, 0, 0, 23, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, // latched
+        0x40, 0x42, 0x0F, 0, 0, 0, 0, 0, // 1,000,000
+    }, &bytes);
+
+    // a day, an hour, a minute and 3 seconds later
+    var restored: Rtc = .{};
+    restored.restore(&bytes, 1_000_000 + 90063);
+    try testing.expectEqual(Rtc.Counters{ .days = 258, .minutes = 9, .seconds = 1 }, restored.live);
+    try testing.expectEqual(rtc.latched, restored.latched);
+
+    // old VBA's has a 32-bit time
+    var old: Rtc = .{};
+    old.restore(bytes[0..Rtc.OldSaveSize], 1_000_000 + 2);
+    try testing.expectEqual(Rtc.Counters{ .days = 256, .hours = 23, .minutes = 8, .seconds = 0 }, old.live);
+}
+
+test "MBC3's clock stays where it was saved while it's halted, or when the time it was saved at hasn't come yet" {
+    var rtc: Rtc = .{};
+    rtc.write(.seconds, 10);
+    var bytes: [Rtc.SaveSize]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&bytes);
+
+    // saved where there's no clock to go by
+    try rtc.save(&w, 0x7FFFFFFF_7FFFFFFF);
+    var restored: Rtc = .{};
+    restored.restore(&bytes, 1_000_000);
+    try testing.expectEqual(10, restored.live.seconds);
+
+    rtc.write(.days_high, 0x40);
+    w = .fixed(&bytes);
+    try rtc.save(&w, 0);
+    restored.restore(&bytes, 1_000_000);
+    try testing.expectEqual(Rtc.Counters{ .seconds = 10, .halted = true }, restored.live);
 }
 
 test "MBC5 picks any of 512 ROM banks with 9 bits, bank 0 too" {
