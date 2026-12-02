@@ -10,6 +10,7 @@ const RamBankSize = 0x2000; // 8 KiB
 pub const Mbc = union(enum) {
     None: MbcNone,
     Mbc1: Mbc1,
+    Mbc2: Mbc2,
     Mbc3: Mbc3,
     Mbc5: Mbc5,
 
@@ -27,6 +28,7 @@ pub const Mbc = union(enum) {
         return switch (kind) {
             .None => Mbc{ .None = MbcNone.init(rom) },
             .Mbc1 => Mbc{ .Mbc1 = Mbc1.init(rom, ram) },
+            .Mbc2 => Mbc{ .Mbc2 = Mbc2.init(rom, ram) },
             .Mbc3 => Mbc{ .Mbc3 = Mbc3.init(rom, ram, extras.timer) },
             .Mbc5 => Mbc{ .Mbc5 = Mbc5.init(rom, ram, extras.rumble) },
         };
@@ -213,6 +215,85 @@ pub const Mbc1 = struct {
             .cart_ram => {
                 if (!self.ram_enabled or self.ram.len == 0) return;
                 self.ram[ramOffset(self.ram, self.ramBank(), addr)] = value;
+            },
+            else => unreachable,
+        }
+    }
+};
+
+/// https://gbdev.io/pandocs/MBC2.html, and Gekkio's GB-CTR for the details
+pub const Mbc2 = struct {
+    rom: []const u8,
+    /// the mapper's own 512 half-bytes, only the bottom 4 bits of each are there
+    ram: []u8,
+    ram_enabled: bool,
+    rom_bank: u4,
+
+    /// Its RAM's built in, the header says the cart has none
+    pub const RamSize = 512;
+
+    /// The registers share 0000-3FFF, address bit 8 says which one's written
+    /// https://gbdev.io/pandocs/MBC2.html#registers
+    const Register = enum {
+        ram_enable,
+        rom_bank,
+        none,
+
+        fn of(addr: u16) Register {
+            return switch (addr) {
+                0x0000...0x3FFF => if (addr & 0x0100 == 0) .ram_enable else .rom_bank,
+                0x4000...0x7FFF => .none,
+                else => unreachable,
+            };
+        }
+    };
+
+    pub fn init(rom: []const u8, ram: []u8) Mbc2 {
+        std.debug.assert(ram.len == RamSize);
+        var mbc = Mbc2{
+            .rom = rom,
+            .ram = ram,
+            .ram_enabled = undefined,
+            .rom_bank = undefined,
+        };
+        mbc.reset();
+        return mbc;
+    }
+
+    pub fn reset(self: *Mbc2) void {
+        self.ram_enabled = false;
+        self.rom_bank = 1;
+    }
+
+    pub fn read(self: *Mbc2, addr: u16) u8 {
+        switch (Region.of(addr)) {
+            .rom0 => return self.rom[addr],
+            .rom1 => return self.rom[romOffset(self.rom, self.rom_bank, addr)],
+            // only address bits 0-8 are wired up, so it repeats all through A000-BFFF, and
+            // nothing drives the top 4 data bits, they read as 1s
+            .cart_ram => {
+                if (!self.ram_enabled) return 0xFF;
+                return 0xF0 | self.ram[addr % RamSize];
+            },
+            else => unreachable,
+        }
+    }
+
+    pub fn write(self: *Mbc2, addr: u16, value: u8) void {
+        switch (Region.of(addr)) {
+            // writes to "ROM" are how the game talks to the mapper
+            .rom0, .rom1 => switch (Register.of(addr)) {
+                .ram_enable => self.ram_enabled = (value & 0x0F) == 0x0A,
+                .rom_bank => {
+                    // bank 0 can't be selected here, 0 is treated as 1
+                    const bank: u4 = @truncate(value);
+                    self.rom_bank = if (bank == 0) 1 else bank;
+                },
+                .none => {},
+            },
+            .cart_ram => {
+                if (!self.ram_enabled) return;
+                self.ram[addr % RamSize] = value & 0x0F;
             },
             else => unreachable,
         }
@@ -819,4 +900,50 @@ test "MBC5's rumble motor is on bit 3 of the RAM bank, so a rumble cart only has
     mbc.write(0x4000, 0x03);
     try testing.expect(!mbc.rumbling);
     try testing.expectEqual(0x42, mbc.read(0xA000));
+}
+
+test "MBC2's registers share 0000-3FFF, address bit 8 says which, and it has 16 ROM banks" {
+    const rom = try bankedRom(16);
+    defer testing.allocator.free(rom);
+    var ram: [Mbc2.RamSize]u8 = @splat(0);
+    var mbc = Mbc2.init(rom, &ram);
+    try testing.expectEqual(1, mbc.read(0x4000));
+    mbc.write(0x2100, 0x05);
+    try testing.expectEqual(5, mbc.read(0x4000));
+    mbc.write(0x0100, 0x07); // bit 8 set, wherever it is
+    try testing.expectEqual(7, mbc.read(0x4000));
+    mbc.write(0x3EFF, 0x03); // bit 8 clear, that's the RAM switch
+    try testing.expectEqual(7, mbc.read(0x4000));
+    mbc.write(0x2100, 0x1C); // only 4 bits
+    try testing.expectEqual(0x0C, mbc.read(0x4000));
+    mbc.write(0x2100, 0x10); // which makes this 0, and so 1
+    try testing.expectEqual(1, mbc.read(0x4000));
+    mbc.write(0x4100, 0x02); // nothing past 3FFF
+    try testing.expectEqual(1, mbc.read(0x4000));
+    try testing.expectEqual(0, mbc.read(0x0000));
+}
+
+test "MBC2's RAM is 512 half-bytes repeating all through A000-BFFF, the top 4 bits read as 1s" {
+    const rom = try bankedRom(2);
+    defer testing.allocator.free(rom);
+    var ram: [Mbc2.RamSize]u8 = @splat(0);
+    var mbc = Mbc2.init(rom, &ram);
+    try testing.expectEqual(0xFF, mbc.read(0xA000));
+
+    mbc.write(0x0000, 0x1A); // only the bottom 4 bits count
+    mbc.write(0xA000, 0x35);
+    mbc.write(0xA1FF, 0xAC);
+    try testing.expectEqual(0x05, ram[0]);
+    try testing.expectEqual(0x0C, ram[511]);
+    try testing.expectEqual(0xF5, mbc.read(0xA000));
+    try testing.expectEqual(0xF5, mbc.read(0xB600));
+    try testing.expectEqual(0xFC, mbc.read(0xBFFF));
+
+    mbc.write(0x0100, 0x0B); // bit 8 set, that's the ROM bank
+    try testing.expectEqual(0xF5, mbc.read(0xA000));
+    mbc.write(0x0000, 0x0B);
+    try testing.expectEqual(0xFF, mbc.read(0xA000));
+    mbc.write(0xA000, 0x01);
+    mbc.write(0x0000, 0x0A);
+    try testing.expectEqual(0xF5, mbc.read(0xA000));
 }

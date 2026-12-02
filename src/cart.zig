@@ -7,6 +7,7 @@
 const std = @import("std");
 
 const Mbc = @import("./mbc.zig").Mbc;
+const Mbc2 = @import("./mbc.zig").Mbc2;
 
 pub const Cart = @This();
 
@@ -58,7 +59,12 @@ pub fn init(allocator: std.mem.Allocator, rom_data: []const u8) !Cart {
     const header: *const CartHeader = @ptrCast(&rom[CartHeaderOffset]);
     const hardware = try CartHardware.fromType(header.cart_type);
 
-    const ram = try allocator.alloc(u8, if (hardware.ram) ramSize(header.ram_size) else 0);
+    // MBC2's RAM is in the mapper, the header says there's none
+    const ram_size: usize = if (!hardware.ram) 0 else switch (hardware.mbc) {
+        .Mbc2 => Mbc2.RamSize,
+        else => ramSize(header.ram_size),
+    };
+    const ram = try allocator.alloc(u8, ram_size);
     errdefer allocator.free(ram);
     @memset(ram, 0);
 
@@ -178,6 +184,8 @@ const CartHardware = struct {
             .mbc1 => .{ .mbc = .Mbc1 },
             .mbc1_ram => .{ .mbc = .Mbc1, .ram = true },
             .mbc1_ram_battery => .{ .mbc = .Mbc1, .ram = true, .battery = true },
+            .mbc2 => .{ .mbc = .Mbc2, .ram = true },
+            .mbc2_battery => .{ .mbc = .Mbc2, .ram = true, .battery = true },
             .mbc3_timer_battery => .{ .mbc = .Mbc3, .timer = true, .battery = true },
             .mbc3_timer_ram_battery => .{ .mbc = .Mbc3, .timer = true, .ram = true, .battery = true },
             .mbc3 => .{ .mbc = .Mbc3 },
