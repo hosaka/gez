@@ -3,6 +3,7 @@ const std = @import("std");
 const Mmu = @import("./memory.zig").Mmu;
 const IO = @import("./memory.zig").IO;
 const IRQ = @import("./memory.zig").IRQ;
+const Region = @import("./memory.zig").Region;
 
 const TicksPerOAM = 80;
 const TicksPerScanline = 456;
@@ -38,13 +39,41 @@ const MODE = struct {
     const VBLANK: u8 = 0x01; // 4560 dots (10 scanlines)
 };
 
-/// VRAM Offsets
-const VRAM = struct {
-    const TILE_BLOCK_0: u16 = 0x8000; // aka unsigned addressing
-    const TILE_BLOCK_1: u16 = 0x8800; // aka signed addressing
-    const TILE_BLOCK_2: u16 = 0x9000;
-    const TILE_MAP_0: u16 = 0x9800;
-    const TILE_MAP_1: u16 = 0x9C00;
+/// What's in VRAM, in address order: 384 tiles in 3 blocks of 128, then 2 maps of 32 x 32 tiles
+/// https://gbdev.io/pandocs/Tile_Data.html
+/// https://gbdev.io/pandocs/Tile_Maps.html
+const Vram = enum {
+    /// objects' tiles, and the BG's and window's numbered from 8000 (aka unsigned addressing)
+    tile_block_0,
+    /// shared by both ways of numbering the BG's and window's
+    tile_block_1,
+    /// the BG's and window's numbered from 9000 (aka signed addressing)
+    tile_block_2,
+    tile_map_0,
+    tile_map_1,
+
+    /// First and last address
+    fn range(self: Vram) struct { u16, u16 } {
+        return switch (self) {
+            .tile_block_0 => .{ 0x8000, 0x87FF },
+            .tile_block_1 => .{ 0x8800, 0x8FFF },
+            .tile_block_2 => .{ 0x9000, 0x97FF },
+            .tile_map_0 => .{ 0x9800, 0x9BFF },
+            .tile_map_1 => .{ 0x9C00, 0x9FFF },
+        };
+    }
+
+    // they follow on from each other and fill VRAM
+    comptime {
+        const vram_start, const vram_end = Region.vram.range();
+        var next: usize = vram_start;
+        for (std.enums.values(Vram)) |part| {
+            const first, const last = part.range();
+            std.debug.assert(first == next and last >= first);
+            next = @as(usize, last) + 1;
+        }
+        std.debug.assert(next == @as(usize, vram_end) + 1);
+    }
 };
 
 /// An object in OAM
@@ -689,16 +718,18 @@ fn pushRow(self: *const Ppu, d: *Drawing) void {
 fn tileMapAddress(self: *const Ppu, d: *const Drawing) u16 {
     const lcdc = self.regs.lcdc;
     if (d.fetcher.window) {
-        const map = if (lcdc & LCDC.WINDOW_TILEMAP != 0) VRAM.TILE_MAP_1 else VRAM.TILE_MAP_0;
-        return map + @as(u16, d.window_row / 8) * 32 + (d.fetcher.x & 31);
+        const map: Vram = if (lcdc & LCDC.WINDOW_TILEMAP != 0) .tile_map_1 else .tile_map_0;
+        const map_start, _ = map.range();
+        return map_start + @as(u16, d.window_row / 8) * 32 + (d.fetcher.x & 31);
     }
-    const map = if (lcdc & LCDC.BG_TILE_MAP != 0) VRAM.TILE_MAP_1 else VRAM.TILE_MAP_0;
+    const map: Vram = if (lcdc & LCDC.BG_TILE_MAP != 0) .tile_map_1 else .tile_map_0;
+    const map_start, _ = map.range();
     const y = self.line +% self.regs.scy;
     // SCX / 8 tiles along. It's worked out from SCX as it is now less the fine scroll the line
     // started with, plus the pixel the fetcher's into its tile, so a change to SCX's low bits
     // mid-line can move it a tile.
     const scroll = self.regs.scx +% 1 -% d.fine_scroll;
-    return map + @as(u16, y / 8) * 32 + ((scroll / 8 +% d.fetcher.x) & 31);
+    return map_start + @as(u16, y / 8) * 32 + ((scroll / 8 +% d.fetcher.x) & 31);
 }
 
 /// Where the fetcher's row of tile data is, 2 bytes: the colour indices' low bits then their high
@@ -708,10 +739,10 @@ fn tileRowAddress(self: *const Ppu, d: *const Drawing) u16 {
     const y = if (d.fetcher.window) d.window_row else self.line +% self.regs.scy;
     const tile_id = d.fetcher.tile_id;
     const tile = if (self.regs.lcdc & LCDC.BG_WINDOW_TILES != 0)
-        VRAM.TILE_BLOCK_0 + @as(u16, tile_id) * 16
+        Vram.tile_block_0.range()[0] + @as(u16, tile_id) * 16
     else
         // tile IDs are signed from 9000: 0-127 are at 9000-97FF and 128-255 at 8800-8FFF
-        VRAM.TILE_BLOCK_1 + @as(u16, tile_id ^ 0x80) * 16;
+        Vram.tile_block_1.range()[0] + @as(u16, tile_id ^ 0x80) * 16;
     return tile + @as(u16, y % 8) * 2;
 }
 
@@ -833,7 +864,7 @@ fn spriteRowAddress(self: *const Ppu, sprite: Sprite) u16 {
     const row = @as(u4, @truncate(self.line +% 16 -% sprite.y)) & last_row;
     const y = if (sprite.flags.y_flip) last_row - row else row;
     const tile = if (last_row == 15) (sprite.tile_id & 0xFE) | (y >> 3) else sprite.tile_id;
-    return VRAM.TILE_BLOCK_0 + @as(u16, tile) * 16 + @as(u16, y & 7) * 2;
+    return Vram.tile_block_0.range()[0] + @as(u16, tile) * 16 + @as(u16, y & 7) * 2;
 }
 
 /// Puts the object's pixels in the object FIFO where there isn't one already. So the first object
@@ -994,7 +1025,8 @@ fn testPpu(mmu: *Mmu) !Ppu {
 /// Every row of `tile` is `lo`/`hi`
 fn writeTile(mmu: *Mmu, tile: u8, lo: u8, hi: u8) void {
     for (0..8) |row| {
-        mmu.mem[0x8000 + @as(usize, tile) * 16 + row * 2 ..][0..2].* = .{ lo, hi };
+        const tiles, _ = Vram.tile_block_0.range();
+        mmu.mem[tiles + @as(usize, tile) * 16 + row * 2 ..][0..2].* = .{ lo, hi };
     }
 }
 
@@ -1086,8 +1118,9 @@ test "objects make drawing take longer, more so at the start of a BG tile" {
 fn testWindow(mmu: *Mmu, wx: u8, wy: u8) void {
     writeTile(mmu, LightTile, 0xFF, 0x00);
     writeTile(mmu, SolidTile, 0xFF, 0xFF);
-    @memset(mmu.mem[VRAM.TILE_MAP_1..][0..32], LightTile);
-    @memset(mmu.mem[VRAM.TILE_MAP_1 + 32 ..][0..32], SolidTile);
+    const map, _ = Vram.tile_map_1.range();
+    @memset(mmu.mem[map..][0..32], LightTile);
+    @memset(mmu.mem[map + 32 ..][0..32], SolidTile);
     mmu.mem[IO.LCDC] |= LCDC.WINDOW_ENABLE | LCDC.WINDOW_TILEMAP;
     mmu.mem[IO.WX] = wx;
     mmu.mem[IO.WY] = wy;
@@ -1220,7 +1253,7 @@ test "the fetcher reads SCX as it gets to each tile" {
     defer mmu.deinit();
     var ppu = try testPpu(&mmu);
     writeTile(&mmu, SolidTile, 0xFF, 0xFF);
-    mmu.mem[VRAM.TILE_MAP_0 + 32 + 10] = SolidTile; // the 11th tile along
+    mmu.mem[Vram.tile_map_0.range()[0] + 32 + 10] = SolidTile; // the 11th tile along
 
     ppu.line = 8;
     ppu.dot = TicksPerOAM;
@@ -1332,7 +1365,8 @@ test "on a DMG a switched off window's left edge puts in a colour 0 pixel, once 
     defer mmu.deinit();
     var ppu = try testPpu(&mmu);
     writeTile(&mmu, SolidTile, 0xFF, 0xFF);
-    @memset(mmu.mem[VRAM.TILE_MAP_0..][0 .. 32 * 32], SolidTile); // the BG's all black
+    const map, const map_end = Vram.tile_map_0.range();
+    @memset(mmu.mem[map .. map_end + 1], SolidTile); // the BG's all black
     mmu.mem[IO.WX] = 39; // its left edge on x 32, where a BG tile starts
     mmu.mem[IO.WY] = 0;
 

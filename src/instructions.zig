@@ -5,6 +5,10 @@ const alu = @import("./alu.zig");
 const Flags = alu.Flags;
 const Cpu = @import("./cpu.zig").Cpu;
 const Reg = @import("./cpu.zig").Reg;
+const Region = @import("./memory.zig").Region;
+
+/// The page LDH reaches, IO and HRAM
+const HighPage = Region.io.range()[0];
 
 pub const Instruction = *const fn (cpu: *Cpu) void;
 
@@ -573,13 +577,13 @@ fn ret(cpu: *Cpu) void {
 // https://rgbds.gbdev.io/docs/v0.9.2/gbz80.7#LDH__n16_,A
 fn ldh8a(cpu: *Cpu) void {
     const offset = cpu.fetch8();
-    cpu.write8(0xFF00 + @as(u16, offset), cpu.reg.read(.A));
+    cpu.write8(HighPage + @as(u16, offset), cpu.reg.read(.A));
     assert(cpu.ticks == 12);
 }
 
 // https://rgbds.gbdev.io/docs/v0.9.2/gbz80.7#LDH__C_,A
 fn ldhca(cpu: *Cpu) void {
-    cpu.write8(0xFF00 + @as(u16, cpu.reg.read(.C)), cpu.reg.read(.A));
+    cpu.write8(HighPage + @as(u16, cpu.reg.read(.C)), cpu.reg.read(.A));
     assert(cpu.ticks == 8);
 }
 
@@ -593,13 +597,13 @@ fn ld16a(cpu: *Cpu) void {
 // https://rgbds.gbdev.io/docs/v0.9.2/gbz80.7#LDH_A,_n16_
 fn ldha8(cpu: *Cpu) void {
     const offset = cpu.fetch8();
-    cpu.reg.write(.A, cpu.read8(0xFF00 + @as(u16, offset)));
+    cpu.reg.write(.A, cpu.read8(HighPage + @as(u16, offset)));
     assert(cpu.ticks == 12);
 }
 
 // https://rgbds.gbdev.io/docs/v0.9.2/gbz80.7#LDH_A,_C_
 fn ldhac(cpu: *Cpu) void {
-    cpu.reg.write(.A, cpu.read8(0xFF00 + @as(u16, cpu.reg.read(.C))));
+    cpu.reg.write(.A, cpu.read8(HighPage + @as(u16, cpu.reg.read(.C))));
     assert(cpu.ticks == 8);
 }
 

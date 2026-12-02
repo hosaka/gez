@@ -8,7 +8,8 @@ const Region = @import("./memory.zig").Region;
 
 pub const Dma = @This();
 
-pub const Length = 0xA0;
+/// It copies all of OAM
+pub const Length = Region.oam.size();
 
 copying: ?Transfer = null,
 starting: ?Starting = null,
@@ -80,25 +81,27 @@ const IO = @import("./memory.zig").IO;
 test "OAM is free for a cycle after the write, then the DMA's for 160 while it copies" {
     var mmu = try Mmu.init(testing.allocator);
     defer mmu.deinit();
+    const oam_start, const oam_end = Region.oam.range();
     for (0..Length) |i| mmu.mem[0xC000 + i] = @intCast(i + 1);
 
     mmu.write(IO.DMA, 0xC0); // M-cycle 0
     mmu.dma.tick(&mmu); // 1
-    try testing.expectEqual(0x00, mmu.read(0xFE00)); // not started yet
+    try testing.expectEqual(0x00, mmu.read(oam_start)); // not started yet
 
     for (2..162) |_| {
         mmu.dma.tick(&mmu);
-        try testing.expectEqual(0xFF, mmu.read(0xFE00));
+        try testing.expectEqual(0xFF, mmu.read(oam_start));
     }
 
     mmu.dma.tick(&mmu); // 162
-    try testing.expectEqual(0x01, mmu.read(0xFE00));
-    try testing.expectEqual(0xA0, mmu.read(0xFE9F));
+    try testing.expectEqual(0x01, mmu.read(oam_start));
+    try testing.expectEqual(0xA0, mmu.read(oam_end));
 }
 
 test "a DMA started during another one takes over 2 M-cycles later" {
     var mmu = try Mmu.init(testing.allocator);
     defer mmu.deinit();
+    const oam_start, const oam_end = Region.oam.range();
     @memset(mmu.mem[0xC000..][0..Length], 0x11);
     @memset(mmu.mem[0xD000..][0..Length], 0x22);
 
@@ -107,8 +110,8 @@ test "a DMA started during another one takes over 2 M-cycles later" {
     mmu.write(IO.DMA, 0xD0);
     for (0..2 + Length) |_| mmu.dma.tick(&mmu);
 
-    try testing.expectEqual(0x22, mmu.mem[0xFE00]);
-    try testing.expectEqual(0x22, mmu.mem[0xFE9F]);
+    try testing.expectEqual(0x22, mmu.mem[oam_start]);
+    try testing.expectEqual(0x22, mmu.mem[oam_end]);
     try testing.expect(!mmu.dma.isCopying());
 }
 
@@ -132,6 +135,7 @@ test "copying from WRAM, the CPU gets DMA's byte from that bus and can't write i
 test "copying from FE00-FFFF it's WRAM DMA's on, so HRAM's still the CPU's" {
     var mmu = try Mmu.init(testing.allocator);
     defer mmu.deinit();
+    _, const oam_end = Region.oam.range();
     for (0..Length) |i| mmu.mem[0xDE00 + i] = @intCast(i + 1);
     mmu.mem[0xFF80] = 0x66;
 
@@ -140,5 +144,5 @@ test "copying from FE00-FFFF it's WRAM DMA's on, so HRAM's still the CPU's" {
     try testing.expectEqual(0x66, mmu.read(0xFF80));
     try testing.expectEqual(0x03, mmu.read(0xC000));
     for (0..Length - 3) |_| mmu.dma.tick(&mmu);
-    try testing.expectEqual(0xA0, mmu.mem[0xFE9F]);
+    try testing.expectEqual(0xA0, mmu.mem[oam_end]);
 }

@@ -22,15 +22,60 @@ const MCyclesPerSecond = 1 << 20;
 /// The 4 duty cycles, 12.5%, 25%, 50% and 75%, a bit for each step from the left
 const Duties = [4]u8{ 0b00000001, 0b10000001, 0b10000111, 0b01111110 };
 
+/// The APU's part of IO, in address order
+/// https://gbdev.io/pandocs/Audio_Registers.html
+pub const Area = enum {
+    /// NR10-NR51, the channels' and the mixer's
+    registers,
+    /// NR52, the power switch and which channels are on
+    control,
+    /// nothing, it reads as 0xFF
+    unused,
+    /// CH3's 32 samples, 2 to a byte
+    wave_ram,
+
+    pub fn range(self: Area) struct { u16, u16 } {
+        return switch (self) {
+            .registers => .{ IO.NR10, IO.NR51 },
+            .control => .{ IO.NR52, IO.NR52 },
+            .unused => .{ 0xFF27, 0xFF2F },
+            .wave_ram => .{ IO.WAVE_RAM, IO.WAVE_RAM_END },
+        };
+    }
+
+    pub fn of(addr: u16) Area {
+        inline for (comptime std.enums.values(Area)) |area| {
+            const last = comptime area.range()[1];
+            if (addr <= last) return area;
+        }
+        unreachable;
+    }
+
+    pub fn size(self: Area) usize {
+        const first, const last = self.range();
+        return @as(usize, last) - first + 1;
+    }
+
+    // they follow on from each other with no gaps
+    comptime {
+        var next: usize = Area.registers.range()[0];
+        for (std.enums.values(Area)) |area| {
+            const first, const last = area.range();
+            std.debug.assert(first == next and last >= first);
+            next = @as(usize, last) + 1;
+        }
+    }
+};
+
 /// What a DMG's wave RAM powers on with, it's different on each console
-const PowerOnWave = [16]u8{ 0x84, 0x40, 0x43, 0xAA, 0x2D, 0x78, 0x92, 0x3C, 0x60, 0x59, 0x59, 0xB0, 0x34, 0xB8, 0x2E, 0xDA };
+const PowerOnWave = [Area.wave_ram.size()]u8{ 0x84, 0x40, 0x43, 0xAA, 0x2D, 0x78, 0x92, 0x3C, 0x60, 0x59, 0x59, 0xB0, 0x34, 0xB8, 0x2E, 0xDA };
 
 /// How many 2 MHz clocks after a trigger CH3's timer starts counting
 const WaveTriggerDelay = 3;
 
-regs: [0x16]u8 = @splat(0), // NR10-NR51 as last written
+regs: [Area.registers.size()]u8 = @splat(0), // NR10-NR51 as last written
 powered: bool = false, // NR52 bit 7
-wave_ram: [16]u8 = PowerOnWave,
+wave_ram: [Area.wave_ram.size()]u8 = PowerOnWave,
 frame_step: u3 = 0, // the next step of DIV-APU's 8
 div_bit: bool = false, // DIV's bit 4, as of the last M-cycle
 
@@ -353,26 +398,31 @@ fn period(self: *const Apu, nrx3: u16) u16 {
 
 /// NR10-NR52 and wave RAM. The bits that read as 1 are left to the MMU.
 pub fn read(self: *const Apu, addr: u16) u8 {
-    if (addr >= IO.WAVE_RAM) return self.wave_ram[self.waveIndex(addr) orelse return 0xFF];
-    if (addr == IO.NR52) {
-        var status: u8 = if (self.powered) 0x80 else 0;
-        if (self.ch1.on) status |= 0x01;
-        if (self.ch2.on) status |= 0x02;
-        if (self.ch3.on) status |= 0x04;
-        if (self.ch4.on) status |= 0x08;
-        return status;
-    }
-    if (addr > IO.NR52) return 0xFF;
-    return self.reg(addr);
+    return switch (Area.of(addr)) {
+        .registers => self.reg(addr),
+        .control => {
+            var status: u8 = if (self.powered) 0x80 else 0;
+            if (self.ch1.on) status |= 0x01;
+            if (self.ch2.on) status |= 0x02;
+            if (self.ch3.on) status |= 0x04;
+            if (self.ch4.on) status |= 0x08;
+            return status;
+        },
+        .unused => 0xFF,
+        .wave_ram => self.wave_ram[self.waveIndex(addr) orelse return 0xFF],
+    };
 }
 
 pub fn write(self: *Apu, addr: u16, value: u8) void {
-    if (addr >= IO.WAVE_RAM) {
-        self.wave_ram[self.waveIndex(addr) orelse return] = value;
-        return;
+    switch (Area.of(addr)) {
+        .registers => {},
+        .control => return self.switchPower(value & 0x80 != 0),
+        .unused => return,
+        .wave_ram => {
+            self.wave_ram[self.waveIndex(addr) orelse return] = value;
+            return;
+        },
     }
-    if (addr == IO.NR52) return self.switchPower(value & 0x80 != 0);
-    if (addr > IO.NR52) return;
 
     // Switched off, NR10-NR51 can't be written, apart from a DMG's length timers
     switch (addr) {
@@ -588,7 +638,7 @@ test "while CH3's playing, the CPU only gets at wave RAM as CH3 reads it" {
     apu.tick(0); // still on the delay after the trigger
     try testing.expectEqual(0xFF, apu.read(IO.WAVE_RAM));
     while (apu.ch3.read_clock != 1) apu.tick(0);
-    try testing.expectEqual(0x12, apu.read(IO.WAVE_RAM + 15)); // the byte it's reading, whatever the address
+    try testing.expectEqual(0x12, apu.read(IO.WAVE_RAM_END)); // the byte it's reading, whatever the address
 }
 
 test "frames come out at the sample rate, and the capacitor takes out a constant level" {

@@ -15,6 +15,9 @@ pub const Mmu = @This();
 // 65,536 bytes can be accessed by the 8 bit cpu with a 16 bit bus
 const AddressSpaceSize = 0x10000;
 
+/// How far echo RAM is from the WRAM it mirrors
+const EchoOffset = Region.echo.range()[0] - Region.wram0.range()[0];
+
 /// The cartridge slot, the cart sits on the bus at 0000-7FFF and A000-BFFF.
 /// Use `Gameboy.insertCart()/ejectCart()` rather than setting this directly.
 cart: ?*Cart,
@@ -143,7 +146,7 @@ pub fn read(self: *Mmu, addr: u16) u8 {
         },
         // Echo RAM, mirror of C000-DDFF
         .echo => {
-            return self.mem[addr - 0x2000];
+            return self.mem[addr - EchoOffset];
         },
         .io => {
             return self.readIo(addr);
@@ -170,7 +173,7 @@ pub fn write(self: *Mmu, addr: u16, value: u8) void {
         },
         // Echo RAM, mirror of C000-DDFF
         .echo => {
-            self.mem[addr - 0x2000] = value;
+            self.mem[addr - EchoOffset] = value;
         },
         .io => {
             self.writeIo(addr, value);
@@ -214,7 +217,7 @@ pub fn dmaRead(self: *Mmu, addr: u16) u8 {
     return switch (Region.of(addr)) {
         .rom0, .rom1, .cart_ram => self.readCart(addr),
         .vram, .wram0, .wram1 => self.mem[addr],
-        .echo, .oam, .unusable, .io, .hram, .ie => self.mem[addr - 0x2000],
+        .echo, .oam, .unusable, .io, .hram, .ie => self.mem[addr - EchoOffset],
     };
 }
 
@@ -223,10 +226,11 @@ fn readIo(self: *Mmu, addr: u16) u8 {
         IO.P1 => self.joypad.read(),
         IO.SB, IO.SC => self.serial.read(addr),
         IO.DIV, IO.TIMA, IO.TMA, IO.TAC => self.timer.read(addr),
-        IO.NR10...IO.WAVE_RAM + 15 => self.apu.read(addr),
+        IO.NR10...IO.WAVE_RAM_END => self.apu.read(addr),
         else => self.mem[addr],
     };
-    return value | IoReadOnes[addr - IO.P1];
+    const io_start, _ = Region.io.range();
+    return value | IoReadOnes[addr - io_start];
 }
 
 fn writeIo(self: *Mmu, addr: u16, value: u8) void {
@@ -259,7 +263,7 @@ fn writeIo(self: *Mmu, addr: u16, value: u8) void {
         },
         // LY is the line the PPU is on, it's read-only
         IO.LY => {},
-        IO.NR10...IO.WAVE_RAM + 15 => {
+        IO.NR10...IO.WAVE_RAM_END => {
             self.apu.write(addr, value);
         },
         IO.SB, IO.SC => {
@@ -317,8 +321,9 @@ fn readCart(self: *Mmu, addr: u16) u8 {
 /// Bits that don't exist, write-only bits, and whole registers that aren't there on a DMG.
 /// https://gbdev.io/pandocs/Hardware_Reg_List.html
 /// https://gbdev.io/pandocs/Audio_Registers.html
-const IoReadOnes: [0x80]u8 = ones: {
-    var ones: [0x80]u8 = @splat(0xFF); // nothing there
+const IoReadOnes: [Region.io.size()]u8 = ones: {
+    const io_start, _ = Region.io.range();
+    var ones: [Region.io.size()]u8 = @splat(0xFF); // nothing there
     const registers = [_]struct { u16, u8 }{
         .{ IO.P1, 0xC0 },
         .{ IO.SB, 0x00 },
@@ -365,9 +370,9 @@ const IoReadOnes: [0x80]u8 = ones: {
     };
     for (registers) |register| {
         const addr, const mask = register;
-        ones[addr - IO.P1] = mask;
+        ones[addr - io_start] = mask;
     }
-    @memset(ones[IO.WAVE_RAM - IO.P1 ..][0..16], 0x00);
+    @memset(ones[IO.WAVE_RAM - io_start .. IO.WAVE_RAM_END - io_start + 1], 0x00);
     break :ones ones;
 };
 
@@ -414,7 +419,6 @@ pub const Region = enum {
         unreachable;
     }
 
-    /// How many bytes it is
     pub fn size(self: Region) usize {
         const first, const last = self.range();
         return @as(usize, last) - first + 1;
@@ -435,7 +439,7 @@ comptime {
         assert(first == next and last >= first);
         next = @as(usize, last) + 1;
     }
-    assert(next == 0x10000);
+    assert(next == AddressSpaceSize);
 }
 
 /// How the CPU gets at OAM, for the OAM bug
@@ -501,6 +505,7 @@ pub const IO = struct {
     pub const NR51 = 0xFF25;
     pub const NR52 = 0xFF26;
     pub const WAVE_RAM = 0xFF30;
+    pub const WAVE_RAM_END = 0xFF3F;
     pub const LCDC = 0xFF40;
     /// LCD status register
     pub const STAT = 0xFF41;
