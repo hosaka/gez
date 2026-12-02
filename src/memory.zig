@@ -198,18 +198,18 @@ pub fn tick(self: *Mmu) void {
     self.if_lookahead = 0;
     if (self.timer.tick()) {
         // like the PPU's, a halted CPU only sees it next M-cycle
-        self.mem[IO.IF] |= IRQ.TIMER;
-        self.if_lookahead |= IRQ.TIMER;
+        self.mem[IO.IF] |= Interrupt.timer.bit();
+        self.if_lookahead |= Interrupt.timer.bit();
     }
     self.apu.tick(self.timer.counter);
     self.dma.tick(self);
-    if (self.serial.tick(self.timer.counter)) self.mem[IO.IF] |= IRQ.SERIAL;
+    if (self.serial.tick(self.timer.counter)) self.mem[IO.IF] |= Interrupt.serial.bit();
     if (self.cart) |cart| cart.tick();
 }
 
 /// What the frontend says is held down. Pressing a button in a selected row requests the interrupt.
 pub fn setButtons(self: *Mmu, held: std.EnumSet(Joypad.Button)) void {
-    if (self.joypad.setHeld(held)) self.mem[IO.IF] |= IRQ.JOYPAD;
+    if (self.joypad.setHeld(held)) self.mem[IO.IF] |= Interrupt.joypad.bit();
 }
 
 /// What OAM DMA reads from `addr`.
@@ -238,7 +238,7 @@ fn writeIo(self: *Mmu, addr: u16, value: u8) void {
         // only the two select bits can be written, and selecting a row with a button held in it
         // requests the interrupt
         IO.P1 => if (self.joypad.write(value)) {
-            self.mem[IO.IF] |= IRQ.JOYPAD;
+            self.mem[IO.IF] |= Interrupt.joypad.bit();
         },
         IO.DIV, IO.TIMA, IO.TMA, IO.TAC => {
             self.timer.write(addr, value);
@@ -246,7 +246,7 @@ fn writeIo(self: *Mmu, addr: u16, value: u8) void {
             self.apu.clockDiv(self.timer.counter);
         },
         IO.IF => {
-            self.mem[IO.IF] = value & 0x1F;
+            self.mem[IO.IF] = value & Interrupt.all;
         },
         // copies XX00-XX9F into OAM, and reads back as what was written
         IO.DMA => {
@@ -454,12 +454,45 @@ pub const PpuLocks = struct {
     vram_write: bool = false,
 };
 
-pub const IRQ = struct {
-    pub const JOYPAD = 1 << 4;
-    pub const SERIAL = 1 << 3;
-    pub const TIMER = 1 << 2;
-    pub const LCD = 1 << 1;
-    pub const VBLANK = 1 << 0;
+/// The 5 interrupts, by their bit in IE and IF. The lower the bit the sooner it's handled.
+/// https://gbdev.io/pandocs/Interrupts.html
+pub const Interrupt = enum(u3) {
+    vblank,
+    lcd,
+    timer,
+    serial,
+    joypad,
+
+    /// All 5 bits, IF's top 3 aren't there
+    pub const all: u8 = bits: {
+        var bits: u8 = 0;
+        for (std.enums.values(Interrupt)) |interrupt| bits |= interrupt.bit();
+        break :bits bits;
+    };
+
+    /// Its bit in IE and IF
+    pub fn bit(self: Interrupt) u8 {
+        return @as(u8, 1) << @backingInt(self);
+    }
+
+    /// Where the CPU calls its handler
+    pub fn vector(self: Interrupt) u16 {
+        return switch (self) {
+            .vblank => 0x0040,
+            .lcd => 0x0048,
+            .timer => 0x0050,
+            .serial => 0x0058,
+            .joypad => 0x0060,
+        };
+    }
+
+    /// The one handled first of those `pending` (IE & IF), null for none
+    pub fn of(pending: u8) ?Interrupt {
+        const bits = pending & all;
+        if (bits == 0) return null;
+        const first: Interrupt = @fromBackingInt(@as(u3, @intCast(@ctz(bits))));
+        return first;
+    }
 };
 
 pub const IO = struct {
@@ -655,7 +688,7 @@ test "a serial transfer takes 8 ticks of the 8192 Hz clock, which runs off DIV's
     try testing.expect(mmu.read(IO.SC) & 0x80 != 0); // still going
     mmu.tick();
     try testing.expectEqual(0x7F, mmu.read(IO.SC)); // done, with the unused bits reading 1
-    try testing.expect(mmu.mem[IO.IF] & IRQ.SERIAL != 0);
+    try testing.expect(mmu.mem[IO.IF] & Interrupt.serial.bit() != 0);
     try testing.expectEqual(0xFF, mmu.read(IO.SB)); // nothing on the other end
     try testing.expectEqualSlices(u8, &.{0x42}, mmu.serial.out.items);
 }
@@ -688,5 +721,13 @@ test "a button pressed in a selected row shows in P1 and requests the joypad int
 
     mmu.setButtons(.initOne(.start));
     try testing.expectEqual(0xD7, mmu.read(IO.P1)); // start is bit 3
-    try testing.expectEqual(IRQ.JOYPAD, mmu.read(IO.IF) & IRQ.JOYPAD);
+    try testing.expectEqual(Interrupt.joypad.bit(), mmu.read(IO.IF) & Interrupt.joypad.bit());
+}
+
+test "of the pending interrupts the lowest bit's handled first, IF's top 3 bits aren't any" {
+    try testing.expectEqual(0x1F, Interrupt.all);
+    try testing.expectEqual(null, Interrupt.of(0x00));
+    try testing.expectEqual(null, Interrupt.of(0xE0));
+    try testing.expectEqual(.timer, Interrupt.of(Interrupt.joypad.bit() | Interrupt.timer.bit()));
+    try testing.expectEqual(0x0060, Interrupt.joypad.vector());
 }

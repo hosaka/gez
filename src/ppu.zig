@@ -2,7 +2,7 @@ const std = @import("std");
 
 const Mmu = @import("./memory.zig").Mmu;
 const IO = @import("./memory.zig").IO;
-const IRQ = @import("./memory.zig").IRQ;
+const Interrupt = @import("./memory.zig").Interrupt;
 const Region = @import("./memory.zig").Region;
 
 const TicksPerOAM = 80;
@@ -351,7 +351,9 @@ pub fn tick(self: *Ppu, cpu_ticks: usize) void {
     const status = self.mmu.mem[IO.STAT];
     const old_mode = status & STAT.PPU_MODE;
     const mode = self.modeAt(self.dot);
-    if (mode != old_mode and mode == MODE.VBLANK) self.mmu.mem[IO.IF] |= IRQ.VBLANK;
+    if (mode != old_mode and mode == MODE.VBLANK) {
+        self.mmu.mem[IO.IF] |= Interrupt.vblank.bit();
+    }
 
     self.mmu.mem[IO.LY] = self.currentLy();
     const lyc_equal = self.lycEqualAt(self.dot);
@@ -416,8 +418,8 @@ fn drawingEnd(self: *const Ppu) u16 {
 fn raiseStatInterrupt(self: *Ppu, picked: u8) void {
     const stat_irq = self.statLine(self.dot + 2, picked);
     if (stat_irq and !self.stat_irq) {
-        self.mmu.mem[IO.IF] |= IRQ.LCD;
-        if (!self.statLine(self.dot, picked)) self.mmu.if_lookahead |= IRQ.LCD;
+        self.mmu.mem[IO.IF] |= Interrupt.lcd.bit();
+        if (!self.statLine(self.dot, picked)) self.mmu.if_lookahead |= Interrupt.lcd.bit();
     }
     self.stat_irq = stat_irq;
 }
@@ -978,11 +980,11 @@ test "switching on doesn't set off the HBlank interrupt, though the first line s
 
     ppu.tick(4);
     try testing.expectEqual(MODE.HBLANK, modeOf(&mmu));
-    try testing.expect(mmu.mem[IO.IF] & IRQ.LCD == 0);
+    try testing.expect(mmu.mem[IO.IF] & Interrupt.lcd.bit() == 0);
     while (modeOf(&mmu) != MODE.DRAW) ppu.tick(4);
     while (modeOf(&mmu) == MODE.DRAW) ppu.tick(4);
     while (ppu.dot < ppu.drawingEnd()) ppu.tick(4);
-    try testing.expect(mmu.mem[IO.IF] & IRQ.LCD != 0); // once drawing's done
+    try testing.expect(mmu.mem[IO.IF] & Interrupt.lcd.bit() != 0); // once drawing's done
 }
 
 test "LY reads 153 for one M-cycle, then 0 for all of line 153, but LYC=153 matches a bit later" {
@@ -1296,8 +1298,8 @@ test "an interrupt in the first 2 dots of the next M-cycle is in IF already, but
     while (!(ppu.line == 1 and ppu.dot >= TicksPerOAM)) ppu.tick(4);
     mmu.mem[IO.IF] = 0;
     while (ppu.dot + 4 < ppu.drawingEnd()) ppu.tick(4);
-    try testing.expect(mmu.mem[IO.IF] & IRQ.LCD != 0);
-    try testing.expect(mmu.if_lookahead & IRQ.LCD != 0);
+    try testing.expect(mmu.mem[IO.IF] & Interrupt.lcd.bit() != 0);
+    try testing.expect(mmu.if_lookahead & Interrupt.lcd.bit() != 0);
     mmu.tick(); // the next M-cycle
     ppu.tick(4);
     try testing.expectEqual(0, mmu.if_lookahead);
@@ -1317,7 +1319,7 @@ test "writing STAT sets off its interrupt in HBlank, but not in the OAM scan, wh
     while (ppu.dot < ppu.drawingEnd() + 4) ppu.tick(4);
     mmu.write(IO.STAT, 0); // in HBlank, even with nothing picked
     ppu.tick(4);
-    try testing.expectEqual(IRQ.LCD, mmu.mem[IO.IF]);
+    try testing.expectEqual(Interrupt.lcd.bit(), mmu.mem[IO.IF]);
 }
 
 test "switched off the screen goes blank, and the first frame back on isn't shown" {

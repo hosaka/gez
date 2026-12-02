@@ -6,7 +6,7 @@ const Cart = @import("./cart.zig").Cart;
 const Mmu = @import("./memory.zig").Mmu;
 const Ppu = @import("./ppu.zig").Ppu;
 const IO = @import("./memory.zig").IO;
-const IRQ = @import("./memory.zig").IRQ;
+const Interrupt = @import("./memory.zig").Interrupt;
 const OamAccess = @import("./memory.zig").OamAccess;
 const Region = @import("./memory.zig").Region;
 const Instruction = @import("./instructions.zig").Instruction;
@@ -170,7 +170,7 @@ test "HALT waits for an interrupt, even with IME off" {
     var cpu = try Cpu.init(&mmu);
     cpu.setup();
     cpu.reg.write(.A, 0);
-    mmu.write(IO.IE, IRQ.TIMER);
+    mmu.write(IO.IE, Interrupt.timer.bit());
     mmu.write(IO.IF, 0);
 
     _ = cpu.tick(); // halt
@@ -178,7 +178,7 @@ test "HALT waits for an interrupt, even with IME off" {
     try testing.expectEqual(4, cpu.tick()); // still halted
     try testing.expectEqual(0x0101, cpu.reg.pc);
 
-    mmu.write(IO.IF, IRQ.TIMER);
+    mmu.write(IO.IF, Interrupt.timer.bit());
     _ = cpu.tick(); // wakes up, IME is off so no handler, it just runs the next instruction
     try testing.expect(!cpu.halt);
     try testing.expectEqual(1, cpu.reg.read(.A));
@@ -200,8 +200,8 @@ test "an illegal opcode locks the CPU up, and an interrupt doesn't get it going 
     _ = cpu.tick(); // illegal
     try testing.expect(cpu.locked);
     cpu.ime = true;
-    mmu.write(IO.IE, IRQ.VBLANK);
-    mmu.write(IO.IF, IRQ.VBLANK);
+    mmu.write(IO.IE, Interrupt.vblank.bit());
+    mmu.write(IO.IF, Interrupt.vblank.bit());
     for (0..10) |_| try testing.expectEqual(4, cpu.tick()); // time goes on
     try testing.expectEqual(0x0101, cpu.reg.pc);
     try testing.expectEqual(0, cpu.reg.read(.A));
@@ -218,8 +218,8 @@ test "HALT bug: byte after HALT is read twice" {
     cpu.setup();
     cpu.reg.write(.A, 0);
     // interrupt already pending, with IME off
-    mmu.write(IO.IE, IRQ.VBLANK);
-    mmu.write(IO.IF, IRQ.VBLANK);
+    mmu.write(IO.IE, Interrupt.vblank.bit());
+    mmu.write(IO.IF, Interrupt.vblank.bit());
 
     _ = cpu.tick(); // halt
     _ = cpu.tick(); // its second M-cycle sees the interrupt, so it's inc a, and PC doesn't move
@@ -241,8 +241,8 @@ test "with the HALT bug fixed, the byte after HALT is read once" {
     cpu.setup();
     cpu.fixed.insert(.halt);
     cpu.reg.write(.A, 0);
-    mmu.write(IO.IE, IRQ.VBLANK);
-    mmu.write(IO.IF, IRQ.VBLANK);
+    mmu.write(IO.IE, Interrupt.vblank.bit());
+    mmu.write(IO.IF, Interrupt.vblank.bit());
 
     _ = cpu.tick(); // halt
     _ = cpu.tick(); // inc a
@@ -275,15 +275,15 @@ test "HALT bug: EI right before HALT returns to the HALT" {
     mmu.cart = &cart;
     var cpu = try Cpu.init(&mmu);
     cpu.setup();
-    mmu.write(IO.IE, IRQ.VBLANK);
-    mmu.write(IO.IF, IRQ.VBLANK);
+    mmu.write(IO.IE, Interrupt.vblank.bit());
+    mmu.write(IO.IF, Interrupt.vblank.bit());
 
     _ = cpu.tick(); // ei
     try testing.expect(!cpu.ime); // not yet...
     _ = cpu.tick(); // halt
     try testing.expect(cpu.ime); // ...but now
     try testing.expectEqual(20, cpu.tick()); // vblank interrupt
-    try testing.expectEqual(0x0040, cpu.reg.pc);
+    try testing.expectEqual(Interrupt.vblank.vector(), cpu.reg.pc);
     const return_address = @as(u16, mmu.read(cpu.reg.sp)) | @as(u16, mmu.read(cpu.reg.sp + 1)) << 8;
     try testing.expectEqual(0x0101, return_address); // the HALT, not the byte after it
 }
@@ -399,7 +399,7 @@ fn step(self: *Cpu) void {
 
 /// https://gbdev.io/pandocs/Interrupts.html
 pub fn pendingInterrupts(self: *Cpu) u8 {
-    return self.mmu.read(IO.IF) & self.mmu.read(IO.IE) & 0x1F;
+    return self.mmu.read(IO.IF) & self.mmu.read(IO.IE) & Interrupt.all;
 }
 
 /// https://gbdev.io/pandocs/Interrupts.html#interrupt-handling
@@ -419,13 +419,11 @@ fn serviceInterrupt(self: *Cpu) void {
     const pending = self.pendingInterrupts();
     self.reg.sp -%= 1;
     self.write8(self.reg.sp, @truncate(self.reg.pc));
-    if (pending == 0) {
-        self.reg.pc = 0x0000;
+    if (Interrupt.of(pending)) |interrupt| {
+        self.mmu.write(IO.IF, self.mmu.read(IO.IF) & ~interrupt.bit());
+        self.reg.pc = interrupt.vector();
     } else {
-        // lowest bit has the highest priority: VBlank, LCD, Timer, Serial, Joypad
-        const bit: u3 = @intCast(@ctz(pending));
-        self.mmu.write(IO.IF, self.mmu.read(IO.IF) & ~(@as(u8, 1) << bit));
-        self.reg.pc = 0x0040 + @as(u16, bit) * 8;
+        self.reg.pc = 0x0000;
     }
     self.cycle();
     assert(self.ticks == 20);
