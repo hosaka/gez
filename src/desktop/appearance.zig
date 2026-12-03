@@ -1,9 +1,7 @@
 //! Whether the desktop prefers dark, for the System theme to follow.
 //!
 //! On Linux and the BSDs the preferences are fetched over D-Bus.
-//! TODO: Windows has it in the registry (AppsUseLightTheme).
 //! TODO: macOS in NSApp's effectiveAppearance
-//! TODO: Android in its configuration's night mode.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -14,6 +12,7 @@ const log = std.log.scoped(.desktop);
 
 pub const Appearance = switch (builtin.os.tag) {
     .linux, .freebsd, .netbsd, .openbsd, .dragonfly => Portal,
+    .windows => Registry,
     else => Unasked,
 };
 
@@ -28,6 +27,46 @@ const Unasked = struct {
 
     pub fn prefersDark(_: *Unasked) bool {
         return false;
+    }
+};
+
+/// Windows tells its own windows when the setting changes, but GLFW's window keeps the message to
+/// itself, so it's read again every so often
+const Registry = struct {
+    dark: bool = false,
+    /// frames until it's read again
+    countdown: u8 = 0,
+
+    const windows = std.os.windows;
+    const personalize = std.unicode.utf8ToUtf16LeStringLiteral("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+    const apps_use_light_theme = std.unicode.utf8ToUtf16LeStringLiteral("AppsUseLightTheme");
+    const rrf_rt_reg_dword = 0x10;
+
+    extern "advapi32" fn RegGetValueW(key: windows.HKEY, sub_key: [*:0]const u16, value: [*:0]const u16, flags: u32, value_type: ?*u32, data: ?*anyopaque, data_size: ?*u32) callconv(.winapi) i32;
+
+    pub fn open(_: std.Io, _: *const std.process.Environ.Map) Registry {
+        return .{};
+    }
+
+    pub fn close(_: *Registry) void {}
+
+    pub fn prefersDark(self: *Registry) bool {
+        if (self.countdown == 0) {
+            const dark = appsUseDarkTheme();
+            if (dark != self.dark) log.debug("Windows now prefers {s}", .{if (dark) "dark" else "light"});
+            self.dark = dark;
+            self.countdown = 60;
+        }
+        self.countdown -= 1;
+        return self.dark;
+    }
+
+    /// Light without the setting, as Windows was before it had one
+    fn appsUseDarkTheme() bool {
+        var light: u32 = 1;
+        var size: u32 = @sizeOf(u32);
+        if (RegGetValueW(windows.HKEY_CURRENT_USER, personalize, apps_use_light_theme, rrf_rt_reg_dword, null, &light, &size) != 0) return false;
+        return light == 0;
     }
 };
 
@@ -188,6 +227,7 @@ test "someone else's answer, or another setting's change, is let be" {
 }
 
 test "without a session bus there's no preference" {
+    if (Appearance != Portal) return error.SkipZigTest;
     var environ: std.process.Environ.Map = .init(std.testing.allocator);
     defer environ.deinit();
     var appearance: Appearance = .open(std.testing.io, &environ);
