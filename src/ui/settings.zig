@@ -46,6 +46,11 @@ pub const Settings = struct {
         return .ID("SettingsPopover");
     }
 
+    /// What the drop-down hangs from, round the rail's Settings button
+    pub fn anchorId() cl.ElementId {
+        return .ID("SettingsAnchor");
+    }
+
     /// The list of fonts, hanging over the drop-down below its button
     pub fn fontListId() cl.ElementId {
         return .ID("SettingsFontList");
@@ -64,7 +69,7 @@ pub const Settings = struct {
         if (list_open.* and ctx.pointer.state.pressed and
             !cl.pointerOver(fontListId()) and !cl.pointerOver(fontButtonId())) list_open.* = false;
 
-        dropdown.open(ctx, popoverId(), "Settings", width, .right)({
+        dropdown.open(ctx, popoverId(), anchorId(), "Settings", width, .right)({
             group()({
                 labelRow(ctx, "Scaling", scale_labels[self.scale - min_scale]);
                 slider(ctx, .ID("ScalingSlider"), &self.scale, min_scale, fit, .{ .z_index = dropdown.z_index + 1, .ticks = true });

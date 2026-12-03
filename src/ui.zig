@@ -33,6 +33,7 @@ test {
     _ = @import("ui/controls.zig");
     _ = @import("ui/licensees.zig");
     _ = @import("ui/screen.zig");
+    _ = @import("ui/dropdown.zig");
 }
 
 const rail_height = 44;
@@ -328,6 +329,7 @@ pub fn layout(self: *Ui, frame: Frame) Output {
     else
         current.scale;
     const ctx: Context = .{
+        .window = .{ .w = frame.width, .h = frame.height },
         .theme = current.scheme.theme(),
         .lcd = current.palette.shades(),
         .font_size = current.font_size,
@@ -386,7 +388,7 @@ fn rail(self: *Ui, ctx: Context, frame: Frame) ?Action {
             } else if (frame.cart) |cart| {
                 // the cart's drop-down hangs off its title, homebrew sometimes leaves it empty
                 const title = cart.title();
-                cl.UI()(.{ .id = .ID("CartAnchor") })({
+                cl.UI()(.{ .id = CartDetails.anchorId() })({
                     if (button(ctx, cartButtonId(), if (title.len == 0) "Untitled" else title, .{ .looks = ctx.theme.ghost, .size = .small, .selected = self.cart_details != null })) {
                         self.cart_details = if (self.cart_details == null) .{} else null;
                     }
@@ -403,7 +405,7 @@ fn rail(self: *Ui, ctx: Context, frame: Frame) ?Action {
         }
 
         // the drop-downs hang off these
-        cl.UI()(.{ .id = .ID("ControlsAnchor") })({
+        cl.UI()(.{ .id = Controls.anchorId() })({
             if (button(ctx, controlsButtonId(), "Controls", .{ .looks = ctx.theme.ghost, .selected = self.controls != null })) {
                 self.controls = if (self.controls == null) .{ .bindings = self.bindings, .shortcuts = self.shortcuts } else null;
             }
@@ -418,7 +420,7 @@ fn rail(self: *Ui, ctx: Context, frame: Frame) ?Action {
             };
         });
 
-        cl.UI()(.{ .id = .ID("SettingsAnchor") })({
+        cl.UI()(.{ .id = Settings.anchorId() })({
             if (button(ctx, settingsButtonId(), "Settings", .{ .looks = ctx.theme.ghost, .selected = self.draft != null })) {
                 self.draft = if (self.draft == null) self.settings else null;
                 self.font_list_open = false;
@@ -460,4 +462,54 @@ fn controlsButtonId() cl.ElementId {
 /// A click that isn't in the drop-down or on the button that opened it
 fn clickedOutside(frame: Frame, popover_id: cl.ElementId, button_id: cl.ElementId) bool {
     return frame.pointer.pressed and !cl.pointerOver(popover_id) and !cl.pointerOver(button_id);
+}
+
+test "the drop-downs hang as far below the rail, whichever size their button is" {
+    const allocator = std.testing.allocator;
+    // clay keeps its state in it, so it's no use once the test's over
+    const memory = try allocator.alloc(u8, cl.minMemorySize());
+    defer allocator.free(memory);
+    _ = cl.initialize(.init(memory), .{ .w = 800, .h = 450 }, .{});
+    cl.setMeasureTextFunction(void, {}, testMeasureText);
+
+    const rom: [0x8000]u8 = @splat(0);
+    var cart = try Cart.init(allocator, &rom);
+    defer cart.deinit();
+
+    // the cart's title is a small button, Controls a regular one
+    var ui: Ui = .{ .bindings = .initFill(0), .shortcuts = .initFill(0) };
+    ui.cart_details = .{};
+    ui.controls = .{ .bindings = ui.bindings, .shortcuts = ui.shortcuts };
+    var picture: u8 = 0;
+    _ = ui.layout(.{
+        .width = 800,
+        .height = 450,
+        .now = 0,
+        .picture = &picture,
+        .screen_width = 160,
+        .screen_height = 144,
+        .cart = &cart,
+        .powered = true,
+        .paused = false,
+        .dropping = false,
+        .pointer = .{ .x = 0, .y = 0, .down = false, .pressed = false, .released = false },
+        .keys = .{},
+        .key_pressed = null,
+        .shortcut_key = null,
+        .key_name = testKeyName,
+        .measure_text = testMeasureText,
+    });
+
+    const cart_top = cl.getElementData(CartDetails.popoverId()).bounding_box.y;
+    const controls_top = cl.getElementData(Controls.popoverId()).bounding_box.y;
+    try std.testing.expect(cart_top > rail_height);
+    try std.testing.expectEqual(controls_top, cart_top);
+}
+
+fn testMeasureText(text: []const u8, config: *cl.TextElementConfig, _: void) cl.Dimensions {
+    return .{ .w = @floatFromInt(text.len * config.font_size / 2), .h = @floatFromInt(config.font_size + 4) };
+}
+
+fn testKeyName(_: Key) []const u8 {
+    return "Key";
 }

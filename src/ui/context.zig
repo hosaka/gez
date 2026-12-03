@@ -12,6 +12,8 @@ const Theme = @import("theme.zig").Theme;
 pub const MeasureText = *const fn (text: []const u8, config: *cl.TextElementConfig, _: void) cl.Dimensions;
 
 pub const Context = struct {
+    /// the window's size, that drop-downs stay inside
+    window: cl.Dimensions,
     theme: *const Theme,
     /// the Game Boy's shades in the palette's colours, lightest first, for what's drawn on its
     /// screen

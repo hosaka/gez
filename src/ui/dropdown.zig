@@ -1,11 +1,13 @@
-//! A drop-down hanging below the rail button that opens it, lined up with it on one side. One
-//! that edits something has Cancel and Save at its foot, it edits a draft that Save keeps and
+//! A drop-down hanging below the rail button that opens it. A dropdown that edits
+//! something has Cancel and Save at its foot, it edits a draft that Save keeps and
 //! Cancel throws away.
 
+const std = @import("std");
 const cl = @import("zclay");
 
 const Context = @import("context.zig").Context;
 const button = @import("button.zig").button;
+const ButtonSize = @import("button.zig").Size;
 const Text = @import("theme.zig").Text;
 
 pub const Choice = enum { none, cancel, save };
@@ -16,10 +18,15 @@ pub const z_index = 100;
 /// The button's edge that it lines up with, the right for the buttons on the right of the rail
 pub const Side = enum { left, right };
 
-/// Declares the drop-down with its title, what's in it goes in the block after:
-/// `dropdown.open(ctx, id, "Title", min_width, .right)({ ... })`. It's wider when what's in it
-/// needs it, with a bigger font.
-pub inline fn open(ctx: Context, id: cl.ElementId, title: []const u8, min_width: f32, side: Side) fn (void) void {
+/// how close it comes to the edges of the window
+const window_margin = 8;
+/// between a regular button and the top of what hangs from it
+const gap = 10;
+
+/// Declares the drop-down with its title, hanging from `anchor`, what's in it goes in the block
+/// after: `dropdown.open(ctx, id, anchor, "Title", min_width, .right)({ ... })`. It's wider when
+/// what's in it needs it, with a bigger font.
+pub inline fn open(ctx: Context, id: cl.ElementId, anchor: cl.ElementId, title: []const u8, min_width: f32, side: Side) fn (void) void {
     const close = cl.UI()(.{
         .id = id,
         .layout = .{
@@ -33,16 +40,62 @@ pub inline fn open(ctx: Context, id: cl.ElementId, title: []const u8, min_width:
         .border = .{ .color = ctx.theme.edge, .width = .outside(1) },
         .floating = .{
             .attach_to = .to_parent,
+            // from the middle of the button, the rail's buttons are all lined up on theirs, so
+            // it hangs as low from a small one as from a regular one
             .attach_points = switch (side) {
-                .left => .{ .element = .left_top, .parent = .left_bottom },
-                .right => .{ .element = .right_top, .parent = .right_bottom },
+                .left => .{ .element = .left_top, .parent = .left_center },
+                .right => .{ .element = .right_top, .parent = .right_center },
             },
-            .offset = .{ .x = 0, .y = 10 },
+            .offset = .{
+                .x = inside(ctx, id, anchor, min_width, side),
+                .y = @as(f32, @floatFromInt(ButtonSize.regular.height())) / 2 + gap,
+            },
             .z_index = z_index,
         },
     });
     cl.text(title, ctx.text(.title, ctx.theme.text));
     return close;
+}
+
+/// How far across it goes to stay inside the window, from where it'd be lined up with `anchor`.
+/// Floating elements are placed after the layout, so it's from the last frame's: the anchor's
+/// box, and its own width (`min_width` before it's been laid out).
+fn inside(ctx: Context, id: cl.ElementId, anchor: cl.ElementId, min_width: f32, side: Side) f32 {
+    const anchor_data = cl.getElementData(anchor);
+    if (!anchor_data.found) return 0;
+    const own = cl.getElementData(id);
+    const width = if (own.found) own.bounding_box.width else min_width;
+    return across(anchor_data.bounding_box, width, side, ctx.window.w);
+}
+
+/// In a window too narrow for it, it's the left edge that stays inside, where its title is
+fn across(anchor: cl.BoundingBox, width: f32, side: Side, window_width: f32) f32 {
+    const x = switch (side) {
+        .left => anchor.x,
+        .right => anchor.x + anchor.width - width,
+    };
+    const placed = @max(window_margin, @min(x, window_width - window_margin - width));
+    return placed - x;
+}
+
+test "a drop-down lined up with its button stays where it is when it's inside the window" {
+    const anchor: cl.BoundingBox = .{ .x = 400, .y = 0, .width = 80, .height = 28 };
+    try std.testing.expectEqual(0, across(anchor, 300, .right, 800));
+    try std.testing.expectEqual(0, across(anchor, 300, .left, 800));
+}
+
+test "a drop-down that'd go past the edge of the window comes back inside it" {
+    const anchor: cl.BoundingBox = .{ .x = 400, .y = 0, .width = 80, .height = 28 };
+    // lined up on the right it'd start at -32, it moves right to the margin
+    try std.testing.expectEqual(40, across(anchor, 512, .right, 640));
+    // lined up on the left it'd end at 912, it moves left to the margin
+    try std.testing.expectEqual(-280, across(anchor, 512, .left, 640));
+}
+
+test "a drop-down wider than the window keeps its left edge inside" {
+    const anchor: cl.BoundingBox = .{ .x = 300, .y = 0, .width = 80, .height = 28 };
+    try std.testing.expectEqual(window_margin - (380 - 512), across(anchor, 512, .right, 400));
+    try std.testing.expectEqual(window_margin - 300, across(anchor, 512, .left, 400));
 }
 
 /// Cancel and Save, at the drop-down's foot, with a hint about its keys next to them

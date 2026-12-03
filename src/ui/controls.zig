@@ -58,6 +58,11 @@ pub const Controls = struct {
         return .ID("ControlsPopover");
     }
 
+    /// What the drop-down hangs from, round the rail's Controls button
+    pub fn anchorId() cl.ElementId {
+        return .ID("ControlsAnchor");
+    }
+
     /// What's waiting gets the key. A key that something else in its column has already swaps
     /// with it, so no key plays two buttons or does two commands.
     pub fn bind(self: *Controls, key: Key) void {
@@ -80,7 +85,7 @@ pub const Controls = struct {
     /// gez's own commands on the right.
     pub fn popover(self: *Controls, ctx: Context, key_name: KeyName) dropdown.Choice {
         var choice: dropdown.Choice = .none;
-        dropdown.open(ctx, popoverId(), "Controls", width, .right)({
+        dropdown.open(ctx, popoverId(), anchorId(), "Controls", width, .right)({
             cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 24 } })({
                 column()({
                     for (buttons, 0..) |entry, i| {
