@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=gez
+GenericName=Game Boy Emulator
+Comment=Play Game Boy games
+Exec=gez %f
+Icon=gez
+Terminal=false
+Categories=Game;Emulator;
+MimeType=application/x-gameboy-rom;application/x-gameboy-color-rom;
