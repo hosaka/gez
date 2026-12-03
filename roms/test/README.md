@@ -12,11 +12,11 @@ The DMG test ROMs from [c-sp/game-boy-test-roms](https://github.com/c-sp/game-bo
 - [Mooneye Test Suite](https://github.com/Gekkio/mooneye-test-suite) by [Joonas Javanainen](https://github.com/Gekkio), MIT licensed, Copyright (C) 2014-2022 Joonas Javanainen
 - [TurtleTests](https://github.com/Powerlated/TurtleTests) by [Brian Jia](https://github.com/Powerlated)
 
-And from elsewhere:
+From elsewhere:
 
 - [windesync-validate](https://github.com/LIJI32/SameBoy/issues/278#issuecomment-1192067421) by [nitro2k01](https://github.com/nitro2k01), from SameBoy issue #278, with its reference screen captured from an SGB, which a DMG matches
 
-And gez's own, in [gez-test-roms](gez-test-roms), for what the others don't cover. They pass like Mooneye's, and when they fail B, C and L are 0x42, D is the check that failed (numbered from 1, in the order they run), E what it read and H what it expected:
+And gez's own, in [gez-test-roms](gez-test-roms), for what the others don't cover. They follow Mooneye's register setup to output the results:
 
 - `mbc3/rom_bank`: 7-bit ROM bank, 0 is 1 but 0x20, 0x40 and 0x60 aren't
 - `mbc3/ram`: 4 RAM banks, switched on with 0x0A, the clock's registers kept apart from RAM
