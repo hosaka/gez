@@ -11,7 +11,7 @@ const Picker = @import("ui/picker.zig");
 const Pointer = @import("ui/pointer.zig");
 const button = @import("ui/button.zig").button;
 const isRomName = @import("ui/listing.zig").isRomName;
-const screen = @import("ui/screen.zig").screen;
+const screen = @import("ui/screen.zig");
 const Settings = @import("ui/settings.zig").Settings;
 const Controls = @import("ui/controls.zig").Controls;
 const CartDetails = @import("ui/cart.zig").CartDetails;
@@ -32,6 +32,7 @@ test {
     _ = @import("ui/listing.zig");
     _ = @import("ui/controls.zig");
     _ = @import("ui/licensees.zig");
+    _ = @import("ui/screen.zig");
 }
 
 const rail_height = 44;
@@ -106,6 +107,9 @@ notice: [160]u8 = undefined,
 notice_len: usize = 0,
 notice_until: f64 = 0,
 pointer: Pointer = .{},
+/// what the screen was drawn at in the last frame, where a screen that fits the window rescales
+/// from
+screen_scale: u16 = Settings.min_scale,
 
 pub fn deinit(self: *Ui, gpa: std.mem.Allocator) void {
     self.closePicker();
@@ -130,13 +134,64 @@ pub fn volume(self: *const Ui) f32 {
     return percent / Settings.max_volume;
 }
 
-/// Makes the screen a scale bigger or smaller, the settings' or while they're open their draft's
+/// Makes the screen a scale bigger or smaller.
 pub fn rescale(self: *Ui, direction: enum { up, down }) void {
     const settings = if (self.draft) |*draft| draft else &self.settings;
-    settings.scale = switch (direction) {
-        .up => @min(settings.scale + 1, Settings.max_scale),
-        .down => @max(settings.scale - 1, Settings.min_scale),
-    };
+    switch (direction) {
+        .up => if (settings.scale < Settings.fit) {
+            settings.scale += 1;
+        },
+        .down => {
+            // in a big window it's past the biggest scale there is
+            const from = if (settings.fitsWindow()) @min(self.screen_scale, Settings.fit) else settings.scale;
+            if (from > Settings.min_scale) settings.scale = @intCast(from - 1);
+        },
+    }
+}
+
+test "rescaling steps the scale, and past the biggest it fits the window" {
+    var ui: Ui = .{ .bindings = .initFill(0), .shortcuts = .initFill(0) };
+    ui.settings.scale = Settings.max_scale - 1;
+    ui.rescale(.up);
+    try std.testing.expectEqual(Settings.max_scale, ui.settings.scale);
+    ui.rescale(.up);
+    try std.testing.expect(ui.settings.fitsWindow());
+    ui.rescale(.up);
+    try std.testing.expect(ui.settings.fitsWindow());
+
+    ui.settings.scale = Settings.min_scale + 1;
+    ui.rescale(.down);
+    try std.testing.expectEqual(Settings.min_scale, ui.settings.scale);
+    ui.rescale(.down);
+    try std.testing.expectEqual(Settings.min_scale, ui.settings.scale);
+}
+
+test "rescaling down from fitting the window picks the next scale smaller than the one it's at" {
+    var ui: Ui = .{ .bindings = .initFill(0), .shortcuts = .initFill(0) };
+    ui.screen_scale = 3;
+    ui.rescale(.down);
+    try std.testing.expectEqual(2, ui.settings.scale);
+
+    // a big window fits more than the biggest scale there is
+    ui.settings.scale = Settings.fit;
+    ui.screen_scale = Settings.max_scale + 3;
+    ui.rescale(.down);
+    try std.testing.expectEqual(Settings.max_scale, ui.settings.scale);
+
+    // there's none smaller, it stays fitting the window
+    ui.settings.scale = Settings.fit;
+    ui.screen_scale = Settings.min_scale;
+    ui.rescale(.down);
+    try std.testing.expect(ui.settings.fitsWindow());
+}
+
+test "rescaling while the settings are open changes the draft" {
+    var ui: Ui = .{ .bindings = .initFill(0), .shortcuts = .initFill(0) };
+    ui.draft = ui.settings;
+    ui.screen_scale = 3;
+    ui.rescale(.down);
+    try std.testing.expect(ui.settings.fitsWindow());
+    try std.testing.expectEqual(2, ui.draft.?.scale);
 }
 
 /// The Game Boy's shades in the palette's colours, lightest first, for the renderer. While the
@@ -268,6 +323,10 @@ pub fn layout(self: *Ui, frame: Frame) Output {
     }
 
     const current = self.shown();
+    self.screen_scale = if (current.fitsWindow())
+        screen.fit(.{ .w = frame.width, .h = frame.height - rail_height }, frame.screen_width, frame.screen_height)
+    else
+        current.scale;
     const ctx: Context = .{
         .theme = current.scheme.theme(),
         .lcd = current.palette.shades(),
@@ -282,11 +341,11 @@ pub fn layout(self: *Ui, frame: Frame) Output {
         .layout = .{ .sizing = .grow, .padding = .{ .top = rail_height }, .child_alignment = .center },
         .background_color = ctx.theme.background,
     })({
-        if (screen(ctx, .{
+        if (screen.screen(ctx, .{
             .picture = frame.picture,
             .width = frame.screen_width,
             .height = frame.screen_height,
-            .scale = current.scale,
+            .scale = self.screen_scale,
             .has_cart = frame.cart != null,
             .powered = frame.powered,
             .dropping = frame.dropping,

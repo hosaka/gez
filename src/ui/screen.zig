@@ -1,6 +1,7 @@
 //! The Game Boy's screen in a bezel like the DMG's: small corners and one big one at the bottom
 //! right, with the power LED to the left of the screen.
 
+const std = @import("std");
 const cl = @import("zclay");
 
 const Context = @import("context.zig").Context;
@@ -12,7 +13,8 @@ pub const Screen = struct {
     picture: *anyopaque,
     width: u16,
     height: u16,
-    scale: u8,
+    /// screen pixels for each Game Boy pixel
+    scale: u16,
     has_cart: bool,
     powered: bool,
     /// a file's being dragged over the window
@@ -24,6 +26,17 @@ const padding_bottom = 28;
 /// the left one has the LED in it
 const padding_side = 28;
 const led_size = 8;
+/// between the bezel and the edges of the window, for a screen that fits it
+const margin = 16;
+
+/// The biggest whole scale for the Game Boy's `width` × `height` screen, in its bezel, that fits
+/// in an `area` of the window. A whole scale keeps every Game Boy pixel square and the same size,
+/// so there's room left around the bezel. It's never under 1, the picture would lose pixels.
+pub fn fit(area: cl.Dimensions, width: u16, height: u16) u16 {
+    const across = (area.w - 2 * margin - 2 * padding_side) / @as(f32, @floatFromInt(width));
+    const down = (area.h - 2 * margin - padding_top - padding_bottom) / @as(f32, @floatFromInt(height));
+    return @intFromFloat(@max(1, @floor(@min(across, down))));
+}
 
 /// Returns true when the empty screen's Load ROM is clicked
 pub fn screen(ctx: Context, s: Screen) bool {
@@ -110,4 +123,27 @@ fn dropOverlay(ctx: Context) void {
             cl.text("Drop to play", ctx.text(.body, ctx.lcd[3]));
         });
     });
+}
+
+test "a screen that fits the window is the biggest whole scale there's room for" {
+    // just room for 3×, the bezel and the margins round it
+    const w = 3 * 160 + 2 * padding_side + 2 * margin;
+    const h = 3 * 144 + padding_top + padding_bottom + 2 * margin;
+    try std.testing.expectEqual(3, fit(.{ .w = w, .h = h }, 160, 144));
+    try std.testing.expectEqual(3, fit(.{ .w = w + 159, .h = h + 143 }, 160, 144));
+    // a pixel short either way and it's 2×
+    try std.testing.expectEqual(2, fit(.{ .w = w - 1, .h = h }, 160, 144));
+    try std.testing.expectEqual(2, fit(.{ .w = w, .h = h - 1 }, 160, 144));
+
+    // the default window, below the rail
+    try std.testing.expectEqual(2, fit(.{ .w = 800, .h = 450 - 44 }, 160, 144));
+    // a tall, narrow tile: it's the width that runs out
+    try std.testing.expectEqual(1, fit(.{ .w = 400, .h = 1000 }, 160, 144));
+    // fullscreen on a 1440p monitor goes past the scales there are to pick
+    try std.testing.expectEqual(9, fit(.{ .w = 2560, .h = 1440 - 44 }, 160, 144));
+}
+
+test "a screen that fits the window is never under 1×" {
+    try std.testing.expectEqual(1, fit(.{ .w = 100, .h = 80 }, 160, 144));
+    try std.testing.expectEqual(1, fit(.{ .w = 0, .h = 0 }, 160, 144));
 }

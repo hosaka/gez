@@ -1,5 +1,4 @@
-//! The settings, and the drop-down that edits them. A new scale, volume, theme, palette or font
-//! shows (or plays) while it's picked, before it's saved.
+//! The settings, and the drop-down that edits them.
 
 const std = @import("std");
 const cl = @import("zclay");
@@ -15,8 +14,8 @@ const Text = @import("theme.zig").Text;
 const default_font_size = @import("theme.zig").default_font_size;
 
 pub const Settings = struct {
-    /// screen pixels for each Game Boy pixel
-    scale: u8 = 2,
+    /// screen pixels for each Game Boy pixel, or `fit`
+    scale: u8 = fit,
     /// percent, of the sound's full swing
     volume: u8 = 50,
     scheme: Scheme = .light,
@@ -27,10 +26,16 @@ pub const Settings = struct {
     font_size: u8 = default_font_size,
 
     pub const min_scale = 1;
-    pub const max_scale = 6;
+    pub const max_scale = 5;
+    /// the biggest one that fits in the window, following it as it's resized
+    pub const fit = max_scale + 1;
     pub const max_volume = 100;
     pub const min_font_size = 10;
     pub const max_font_size = 24;
+
+    pub fn fitsWindow(self: Settings) bool {
+        return self.scale == fit;
+    }
 
     const width = 280;
     /// the list of fonts is above the drop-down, and the sliders' ticks (one above it) and
@@ -62,7 +67,7 @@ pub const Settings = struct {
         dropdown.open(ctx, popoverId(), "Settings", width, .right)({
             group()({
                 labelRow(ctx, "Scaling", scale_labels[self.scale - min_scale]);
-                slider(ctx, .ID("ScalingSlider"), &self.scale, min_scale, max_scale, .{ .z_index = dropdown.z_index + 1, .ticks = true });
+                slider(ctx, .ID("ScalingSlider"), &self.scale, min_scale, fit, .{ .z_index = dropdown.z_index + 1, .ticks = true });
             });
 
             group()({
@@ -148,7 +153,7 @@ fn fontName(font: ?[]const u8) []const u8 {
     return if (font) |file| std.fs.path.stem(file) else "Roboto Mono";
 }
 
-const scale_labels = [_][]const u8{ "1×", "2×", "3×", "4×", "5×", "6×" };
+const scale_labels = [_][]const u8{ "1×", "2×", "3×", "4×", "5×", "Fit" };
 
 /// "10" to "24"
 const font_size_labels = blk: {
@@ -180,5 +185,5 @@ fn labelRow(ctx: Context, name: []const u8, value: []const u8) void {
 }
 
 comptime {
-    if (scale_labels.len != Settings.max_scale - Settings.min_scale + 1) @compileError("a label for every scale");
+    if (scale_labels.len != Settings.fit - Settings.min_scale + 1) @compileError("a label for every scale, and fit");
 }
