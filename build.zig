@@ -91,6 +91,9 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = desktop })).step);
 
     const exe = b.addExecutable(.{ .name = "gez", .root_module = desktop });
+    // a console window would open next to it when it's started from the Start menu, but a debug
+    // build keeps it for the logs
+    if (target.result.os.tag == .windows and optimize != .debug) exe.subsystem = .windows;
     b.installArtifact(exe);
 
     // gez finds its resources next to itself, the way they're laid out installed:
