@@ -96,7 +96,15 @@ fn load(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.En
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
-    var files: Files = try .open(allocator, arena, io, environ);
+    var files = Files.open(allocator, arena, io, environ, args.config) catch |err| switch (err) {
+        error.NoConfig => {
+            log.err("there's no config at {s}", .{args.config.?});
+            return 1;
+        },
+        // it's said what's wrong with it
+        error.BadConfig => return 1,
+        else => |e| return e,
+    };
     defer files.deinit();
     const config = files.config;
     log_level = args.log_level orelse config.log_level;
@@ -169,26 +177,39 @@ const Files = struct {
     state_path: ?[]const u8,
     state: State,
 
-    /// The paths go in `arena`, and so do the config's strings
-    fn open(gpa: std.mem.Allocator, arena: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !Files {
-        const config_path = try dirs.file(arena, environ, .config, "config.zon");
+    /// The paths go in `arena`, and so do the config's strings. A config that's `given` has to be
+    /// there and be right, gez's own is left out when it isn't.
+    fn open(gpa: std.mem.Allocator, arena: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, given: ?[]const u8) !Files {
+        const config_path = given orelse try dirs.file(arena, environ, .config, "config.zon");
         const state_path = try dirs.file(arena, environ, .state, "state.zon");
         if (config_path == null) log.warn("there's no home directory for the config and state, gez goes with its defaults", .{});
 
-        var files: Files = .{
+        var config: Config = .{};
+        var config_unreadable = false;
+        if (config_path) |path| read: {
+            const read = Config.read(gpa, arena, io, path) catch |err| switch (err) {
+                error.OutOfMemory => |e| return e,
+                error.Unreadable => {
+                    if (given != null) return error.BadConfig;
+                    config_unreadable = true;
+                    break :read;
+                },
+            };
+            config = read orelse {
+                if (given != null) return error.NoConfig;
+                log.info("there's no config at {s}, gez goes with its defaults", .{path});
+                break :read;
+            };
+        }
+
+        return .{
             .gpa = gpa,
             .config_path = config_path,
+            .config = config,
+            .config_unreadable = config_unreadable,
             .state_path = state_path,
             .state = if (state_path) |path| try .read(gpa, io, path) else .init(gpa),
         };
-        if (config_path) |path| files.config = Config.read(gpa, arena, io, path) catch |err| switch (err) {
-            error.OutOfMemory => |e| return e,
-            error.Unreadable => unreadable: {
-                files.config_unreadable = true;
-                break :unreadable .{};
-            },
-        };
-        return files;
     }
 
     fn deinit(self: *Files) void {
@@ -233,6 +254,29 @@ const Files = struct {
         self.state.write(io, path) catch |err| log.warn("can't write {s}: {t}", .{ path, err });
     }
 };
+
+test "a config on the command line is read in place of gez's own, and has to be there" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    // no home, so neither of gez's own
+    var environ: std.process.Environ.Map = .init(allocator);
+    defer environ.deinit();
+    const dir = try std.fs.path.join(arena.allocator(), &.{ ".zig-cache", "tmp", &tmp.sub_path });
+
+    const missing = try std.fs.path.join(arena.allocator(), &.{ dir, "missing.zon" });
+    try std.testing.expectError(error.NoConfig, Files.open(allocator, arena.allocator(), io, &environ, missing));
+
+    try tmp.dir.writeFile(io, .{ .sub_path = "mine.zon", .data = ".{ .log_level = .debug }" });
+    const mine = try std.fs.path.join(arena.allocator(), &.{ dir, "mine.zon" });
+    var files = try Files.open(allocator, arena.allocator(), io, &environ, mine);
+    defer files.deinit();
+    try std.testing.expectEqualStrings(mine, files.config_path.?);
+    try std.testing.expectEqual(.debug, files.config.log_level);
+}
 
 /// The cart in the console's slot. Loading a ROM swaps it for a new one. What a cart's battery
 /// keeps is saved next to its ROM, read when it goes in and kept up to date with the cart while

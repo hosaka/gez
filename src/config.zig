@@ -141,14 +141,11 @@ pub fn setInputMap(self: *Config, map: InputMap) void {
     rename(Command, keys.NamedKey, &self.shortcuts, map.shortcuts);
 }
 
-/// Over the defaults
-pub fn read(gpa: std.mem.Allocator, arena: std.mem.Allocator, io: std.Io, path: []const u8) zog.ReadError!Config {
+/// Over the defaults, null when there's no file
+pub fn read(gpa: std.mem.Allocator, arena: std.mem.Allocator, io: std.Io, path: []const u8) zog.ReadError!?Config {
     var config: Config = .{};
-    if (try zog.read(Config, &config, gpa, arena, io, path, log)) {
-        config.check(path);
-    } else {
-        log.info("there's no config at {s}, gez goes with its defaults", .{path});
-    }
+    if (!try zog.read(Config, &config, gpa, arena, io, path, log)) return null;
+    config.check(path);
     return config;
 }
 
@@ -293,7 +290,7 @@ test "what's written is read back the same" {
     config.bindings.select = .right_shift;
     try config.write(io, path);
 
-    const back = try read(allocator, arena.allocator(), io, path);
+    const back = (try read(allocator, arena.allocator(), io, path)).?;
     try testing.expectEqualDeep(config, back);
 
     const written = try tmp.dir.readFileAlloc(io, "gez/config.zon", allocator, .unlimited);

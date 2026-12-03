@@ -12,6 +12,7 @@ pub const Command = enum { load, version };
 
 /// What the command line asks for. What it leaves out is the config's.
 pub const Args = struct {
+    config: ?[]const u8 = null,
     renderer: ?Backend = null,
     fixed: std.EnumSet(Bug) = .empty,
     log_level: ?std.log.Level = null,
@@ -37,6 +38,7 @@ pub const Load = struct {
 const main_params = clap.parseParamsComptime(
     \\-h, --help                 Show this help, or command help with gez COMMAND --help.
     \\    --version              Print gez version.
+    \\    --config <file>        Use this config file instead of the one in config directory.
     \\    --renderer <renderer>  What draws the screen, raylib by default. This gez has
 ++ " " ++ renderer_names ++ ".\n" ++
     \\    --fix <bug>...         Leave out one of the DMG bugs, see below. Multiple flags can be passed.
@@ -116,7 +118,7 @@ pub fn parse(gpa: std.mem.Allocator, args: []const []const u8, err: *std.Io.Writ
             .version => try parseVersion(gpa, &iter, err),
         };
     };
-    return .{ .renderer = renderer, .fixed = fixed, .log_level = log_level, .action = action };
+    return .{ .config = res.args.config, .renderer = renderer, .fixed = fixed, .log_level = log_level, .action = action };
 }
 
 fn parseRenderer(name: ?[]const u8, err: *std.Io.Writer) error{InvalidArguments}!?Backend {
@@ -267,6 +269,12 @@ test "--renderer picks one of the renderers this gez has, without it it's the co
     try testing.expectEqual(.raylib, (try testParse(&.{ "--renderer=raylib", "tetris.gb" })).renderer);
     try testing.expectEqual(.raylib, (try testParse(&.{ "--renderer", "raylib", "load", "tetris.gb" })).renderer);
     try expectInvalid(&.{ "--renderer=sdl", "tetris.gb" }, "gez: --renderer: no renderer called 'sdl', this gez has raylib\nSee gez --help\n");
+}
+
+test "--config names a config file to use instead of gez's own" {
+    try testing.expectEqual(null, (try testParse(&.{"tetris.gb"})).config);
+    try testing.expectEqualStrings("mine.zon", (try testParse(&.{ "--config=mine.zon", "tetris.gb" })).config.?);
+    try testing.expectEqualStrings("mine.zon", (try testParse(&.{ "--config", "mine.zon", "load" })).config.?);
 }
 
 test "--fix names the bugs to leave out" {
