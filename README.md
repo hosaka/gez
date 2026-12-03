@@ -25,9 +25,13 @@ When building with `-Dlinux-display=both` install all of the above.
 
 ### Config and state
 
-Config file is read from `$XDG_CONFIG_HOME/gez/config.zon` (with a fallback to `~/.config/gez/config.zon`. When a config is not given a default is applied. Settings passed with the CLI args will take precedence.
+Config file is read from `config.zon` in gez config directory. When a config is not given a default is applied. Settings passed with the CLI args will take precedence. What gez remembers between runs is kept in `state.zon` in its state directory.
 
-State file is read from `$XDG_STATE_HOME/gez/state.zon` (or `~/.local/state/gez/state.zon`).
+| | Config | State |
+|-|-|-|
+| Linux, BSDs | `$XDG_CONFIG_HOME/gez` or `~/.config/gez` | `$XDG_STATE_HOME/gez` or `~/.local/state/gez` |
+| Windows | `%APPDATA%\gez` | `%LOCALAPPDATA%\gez` |
+| macOS | `~/Library/Application Support/gez` | `~/Library/Application Support/gez` |
 
 ### Fonts
 Roboto Mono is built in. Additional fonts can be added to the `share/gez/resources/fonts` directory. Any other `.ttf` or `.otf` font in the this dir can be picked in Settings.
