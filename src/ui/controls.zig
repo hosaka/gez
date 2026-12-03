@@ -42,6 +42,7 @@ pub const Controls = struct {
     /// clay's debug view is only there in debug builds
     const commands = [_]struct { Command, []const u8 }{
         .{ .pause, "Pause" },
+        .{ .fast_forward, "Fast forward" },
         .{ .reset, "Reset" },
         .{ .save_state, "Save state" },
         .{ .load_state, "Load state" },

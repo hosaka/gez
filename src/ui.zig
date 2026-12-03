@@ -63,6 +63,8 @@ pub const Frame = struct {
     powered: bool,
     /// the emulator's stopped on the frame it's showing
     paused: bool,
+    /// the emulator's running as fast as it can
+    fast_forward: bool,
     /// a file's being dragged over the window
     dropping: bool,
     pointer: Pointer.State,
@@ -397,7 +399,11 @@ fn rail(self: *Ui, ctx: Context, frame: Frame) ?Action {
             } else {
                 railText(ctx, "No ROM");
             }
-            if (frame.paused) cl.text("Paused", ctx.text(.small, ctx.theme.text));
+            if (frame.paused) {
+                cl.text("Paused", ctx.text(.small, ctx.theme.text));
+            } else if (frame.fast_forward) {
+                cl.text("Fast forward", ctx.text(.small, ctx.theme.text));
+            }
         });
 
         if (button(ctx, .ID("LoadRom"), "Load ROM", .{ .looks = ctx.theme.ghost, .selected = self.picker != null })) {
@@ -491,6 +497,7 @@ test "the drop-downs hang as far below the rail, whichever size their button is"
         .cart = &cart,
         .powered = true,
         .paused = false,
+        .fast_forward = false,
         .dropping = false,
         .pointer = .{ .x = 0, .y = 0, .down = false, .pressed = false, .released = false },
         .keys = .{},

@@ -434,6 +434,19 @@ fn loadState(allocator: std.mem.Allocator, io: std.Io, slot: *Slot) void {
     }
 }
 
+/// Fast forward runs this many of the Game Boy's frames, at most
+const fast_forward_speed = 8;
+/// seconds of the window's frame that fast forward can take, the rest is for drawing it
+const fast_forward_budget = 0.012;
+
+fn fastForward(console: *gb.Gameboy) void {
+    const start = rl.getTime();
+    for (0..fast_forward_speed) |_| {
+        if (rl.getTime() - start >= fast_forward_budget) break;
+        console.tickOneFrame();
+    }
+}
+
 /// A window drawn by raylib, with clay's layout
 fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot) !void {
     const windowWidth = 800;
@@ -474,11 +487,11 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
     defer if (font.data) |data| allocator.free(data);
     font.use(allocator, io, resources, interface.font());
 
-    // audio volume
     var volume: ?f32 = null;
     var cursor: rl.MouseCursor = .default;
-    // stopped on the frame it's showing
+
     var paused = false;
+    var fast_forward = false;
 
     while (!rl.windowShouldClose()) {
         // taken once a frame, for both the Game Boy and the UI
@@ -487,6 +500,7 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
         // gez's own keys, but not while a control's waiting to take whatever key comes next
         if (!interface.waitingForKey()) if (input.command(presses, interface.shortcuts)) |command| switch (command) {
             .pause => paused = !paused,
+            .fast_forward => fast_forward = !fast_forward,
             .reset => {
                 slot.reset() catch |err| interface.notify(rl.getTime(), "Can't reset, {t}", .{err});
                 paused = false;
@@ -532,12 +546,13 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
         if (!paused) {
             // the keyboard's the UI's while the picker's open
             gameboy.setButtons(if (interface.capturesKeys()) .empty else input.held(presses, interface.bindings));
-            gameboy.tick(delta_sec);
+            if (fast_forward) fastForward(&gameboy) else gameboy.tick(delta_sec);
             slot.autosave(io) catch interface.notify(rl.getTime(), "Can't save {s}", .{std.fs.path.basename(slot.save_path.?)});
 
             logSerial(&gameboy);
 
-            if (sound) audio.queue(gameboy.audioFrames());
+            // it's too fast to play, it's quiet until it's back to normal speed
+            if (sound and !fast_forward) audio.queue(gameboy.audioFrames());
             gameboy.clearAudio();
         }
 
@@ -554,6 +569,7 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
             .cart = gameboy.insertedCart(),
             .powered = gameboy.isPoweredOn(),
             .paused = paused,
+            .fast_forward = fast_forward,
             // TODO: raylib (GLFW) only says when a file's dropped, not while it's dragged over
             .dropping = false,
             .pointer = .{
