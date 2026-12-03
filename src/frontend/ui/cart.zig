@@ -3,11 +3,12 @@
 const std = @import("std");
 const cl = @import("zclay");
 
-const Cart = @import("../cart.zig");
-const ColorSupport = @import("../cart.zig").CartHeader.ColorSupport;
-const Licensee = @import("../cart.zig").CartHeader.Licensee;
-const RomBankSize = @import("../mbc.zig").RomBankSize;
-const RamBankSize = @import("../mbc.zig").RamBankSize;
+const gez = @import("gez");
+const Cart = gez.Cart;
+const ColorSupport = Cart.CartHeader.ColorSupport;
+const Licensee = Cart.CartHeader.Licensee;
+const RomBankSize = gez.RomBankSize;
+const RamBankSize = gez.RamBankSize;
 const Context = @import("context.zig").Context;
 const dropdown = @import("dropdown.zig");
 const licensees = @import("licensees.zig");

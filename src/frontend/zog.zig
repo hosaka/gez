@@ -2,8 +2,6 @@
 
 const std = @import("std");
 
-const dirs = @import("desktop/dirs.zig");
-
 /// They're small, this is for one that's something else by mistake
 const max_size: std.Io.Limit = .limited(1 << 20);
 
@@ -40,7 +38,7 @@ pub fn read(comptime T: type, value: *T, gpa: std.mem.Allocator, arena: std.mem.
 /// To a file of its own that takes the place of the one at `path`, so a crash halfway through
 /// doesn't lose it
 pub fn write(io: std.Io, path: []const u8, value: anytype) !void {
-    try dirs.makeFor(io, path);
+    try makeDirFor(io, path);
     var file = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
     defer file.deinit(io);
     var buffer: [4096]u8 = undefined;
@@ -50,6 +48,14 @@ pub fn write(io: std.Io, path: []const u8, value: anytype) !void {
     out.writeByte('\n') catch return writer.err orelse error.WriteFailed;
     out.flush() catch return writer.err orelse error.WriteFailed;
     try file.replace(io);
+}
+
+/// Makes the directories the file at `path` goes in, the ones that aren't there yet only for the
+/// user to see into, as the XDG spec has it for its own
+fn makeDirFor(io: std.Io, path: []const u8) !void {
+    const dir = std.fs.path.dirname(path) orelse return;
+    const private: std.Io.File.Permissions = if (@hasDecl(std.Io.File.Permissions, "fromMode")) .fromMode(0o700) else .default_dir;
+    _ = try std.Io.Dir.cwd().createDirPathStatus(io, dir, private);
 }
 
 const TestFile = struct {

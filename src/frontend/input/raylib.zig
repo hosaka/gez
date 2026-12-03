@@ -4,7 +4,7 @@
 const std = @import("std");
 const rl = @import("raylib");
 
-const Button = @import("../joypad.zig").Button;
+const Button = @import("gez").Button;
 
 const log = std.log.scoped(.input);
 const Bindings = @import("bindings.zig").Bindings;

@@ -5,8 +5,8 @@
 const std = @import("std");
 const clap = @import("clap");
 
-const Backend = @import("./render.zig").Backend;
-const Bug = @import("./gameboy.zig").Bug;
+const Backend = @import("frontend").RenderBackend;
+const Bug = @import("gez").Bug;
 
 pub const Command = enum { load, version };
 

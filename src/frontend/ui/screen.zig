@@ -9,7 +9,7 @@ const mascot = @import("mascot.zig");
 const theme = @import("theme.zig");
 
 pub const Screen = struct {
-    /// what the renderer draws the picture from, the PPU
+    /// what the renderer draws the picture from, its screen texture
     picture: *anyopaque,
     width: u16,
     height: u16,

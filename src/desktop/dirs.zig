@@ -38,12 +38,10 @@ pub fn file(allocator: std.mem.Allocator, environ: *const std.process.Environ.Ma
     return try std.fs.path.join(allocator, &.{ home, kind.fallback(), "gez", name });
 }
 
-/// Makes the directories the file at `path` goes in, the ones that aren't there yet only for
-/// the user to see into, as the spec says
-pub fn makeFor(io: std.Io, path: []const u8) !void {
-    const dir = std.fs.path.dirname(path) orelse return;
-    const private: std.Io.File.Permissions = if (@hasDecl(std.Io.File.Permissions, "fromMode")) .fromMode(0o700) else .default_dir;
-    _ = try std.Io.Dir.cwd().createDirPathStatus(io, dir, private);
+/// The resources for the executable in `exe_dir`, installed the way zig-out has them:
+/// <prefix>/bin/gez and <prefix>/share/gez/resources
+pub fn resources(allocator: std.mem.Allocator, exe_dir: []const u8) ![]u8 {
+    return std.fs.path.resolveAlloc(allocator, &.{ exe_dir, "..", "share", "gez", "resources" });
 }
 
 fn testFile(variables: []const struct { []const u8, []const u8 }, kind: Kind) !?[]u8 {
@@ -73,4 +71,11 @@ test "an XDG variable that's empty or relative is left out, and there's nowhere 
     try expectFile("/home/gb/.local/state/gez/a.zon", &.{ .{ "XDG_STATE_HOME", "state" }, .{ "HOME", "/home/gb" } }, .state);
     try expectFile(null, &.{}, .config);
     try expectFile(null, &.{.{ "HOME", "relative" }}, .state);
+}
+
+test "the resources are in share/gez next to bin" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const dir = try resources(std.testing.allocator, "/usr/bin");
+    defer std.testing.allocator.free(dir);
+    try std.testing.expectEqualStrings("/usr/share/gez/resources", dir);
 }

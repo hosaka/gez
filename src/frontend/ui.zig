@@ -21,7 +21,7 @@ const screen = @import("ui/screen.zig");
 pub const Settings = @import("ui/settings.zig");
 const Controls = @import("ui/controls.zig");
 const CartDetails = @import("ui/cart.zig").CartDetails;
-const Cart = @import("cart.zig");
+const Cart = @import("gez").Cart;
 const Bindings = @import("input/bindings.zig").Bindings;
 const Key = @import("input/bindings.zig").Key;
 const InputMap = @import("input/bindings.zig").InputMap;
@@ -77,7 +77,7 @@ pub const Frame = struct {
     height: f32,
     /// seconds, from any start
     now: f64,
-    /// what the renderer draws the screen from, the PPU
+    /// what the renderer draws the screen from, its screen texture
     picture: *anyopaque,
     screen_width: u16,
     screen_height: u16,

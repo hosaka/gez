@@ -4,7 +4,7 @@
 const std = @import("std");
 const zaudio = @import("zaudio");
 
-const Frame = @import("../apu.zig").Frame;
+const Frame = @import("gez").AudioFrame;
 
 /// Frames on their way to the device, a third of a second's worth at 48 kHz. The emulator adds to
 /// it after each frame it runs, and miniaudio takes from it on its own thread.

@@ -6,8 +6,8 @@
 
 const std = @import("std");
 
-const gb = @import("./gameboy.zig");
-const testrom = @import("./testrom.zig");
+const gb = @import("gez.zig");
+const testrom = @import("testrom.zig");
 const build_options = @import("build_options");
 
 const DefaultMaxFrames = 120 * testrom.FramesPerSecond;
@@ -31,7 +31,8 @@ pub fn main(init: std.process.Init) anyerror!u8 {
             skip_bootrom = true;
         } else if (std.mem.eql(u8, arg, "--bootrom") and i + 1 < args.len) {
             i += 1;
-            bootrom = try gb.bootrom.read(io, args[i]);
+            var buffer: [@sizeOf(gb.Bootrom) + 1]u8 = undefined;
+            bootrom = try gb.bootrom.from(try std.Io.Dir.cwd().readFile(io, args[i], &buffer));
             skip_bootrom = skip_bootrom orelse false;
         } else if (std.mem.eql(u8, arg, "--frames") and i + 1 < args.len) {
             i += 1;

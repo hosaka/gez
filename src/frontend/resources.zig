@@ -1,22 +1,12 @@
-//! gez's resources, found next to its executable the way they're installed: <prefix>/bin/gez
-//! and <prefix>/share/gez/resources. That's zig-out for a local build, and /usr or anywhere else
-//! for a package.
+//! gez's resources that aren't built into it, the fonts to pick from, in a directory the
+//! platform has for them
 
 const std = @import("std");
 
 pub const Resources = @This();
 
-/// absolute, though it might not be there
-dir: []u8,
-
-/// The resources for the executable in `exe_dir`
-pub fn find(allocator: std.mem.Allocator, exe_dir: []const u8) !Resources {
-    return .{ .dir = try std.fs.path.resolveAlloc(allocator, &.{ exe_dir, "..", "share", "gez", "resources" }) };
-}
-
-pub fn deinit(self: *Resources, allocator: std.mem.Allocator) void {
-    allocator.free(self.dir);
-}
+/// it might not be there
+dir: []const u8,
 
 /// The .ttf and .otf files in fonts/, by name. None if there's no fonts/.
 pub fn fonts(self: Resources, allocator: std.mem.Allocator, io: std.Io) ![]const []const u8 {
@@ -59,10 +49,4 @@ pub fn readFont(self: Resources, allocator: std.mem.Allocator, io: std.Io, name:
 fn isFontName(name: []const u8) bool {
     const extension = std.fs.path.extension(name);
     return std.ascii.eqlIgnoreCase(extension, ".ttf") or std.ascii.eqlIgnoreCase(extension, ".otf");
-}
-
-test "the resources are in share/gez next to bin" {
-    var resources: Resources = try .find(std.testing.allocator, "/usr/bin");
-    defer resources.deinit(std.testing.allocator);
-    try std.testing.expectEqualStrings("/usr/share/gez/resources", resources.dir);
 }

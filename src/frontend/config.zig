@@ -2,7 +2,7 @@
 
 const std = @import("std");
 
-const Button = @import("joypad.zig").Button;
+const Button = @import("gez").Button;
 const AudioBackend = @import("audio.zig").Backend;
 const InputBackend = @import("input.zig").Backend;
 const RenderBackend = @import("render.zig").Backend;

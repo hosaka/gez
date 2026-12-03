@@ -5,13 +5,13 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
-const gb = @import("./gameboy.zig");
+const gb = @import("gez.zig");
 const Gameboy = gb.Gameboy;
 const Cart = gb.Cart;
-const IO = @import("./memory.zig").IO;
-const Ppu = @import("./ppu.zig").Ppu;
-const Shade = @import("./ppu.zig").Shade;
-const png = @import("./png.zig");
+const IO = @import("memory.zig").IO;
+const Ppu = @import("ppu.zig").Ppu;
+const Shade = gb.Shade;
+const png = @import("png.zig");
 
 pub const FramesPerSecond = 60; // close enough, it's really ~59.7
 
@@ -113,7 +113,7 @@ pub const Options = struct {
     echo_serial: bool = false,
 };
 
-const Screen = [Ppu.ScreenHeight][Ppu.ScreenWidth]Shade;
+const Screen = gb.Screen;
 
 pub fn run(allocator: Allocator, io: Io, rom_path: []const u8, options: Options) !Result {
     const suite, const name = suiteOf(rom_path) orelse return error.UnknownSuite;
@@ -431,4 +431,8 @@ test "suites are found from the ROM's path" {
     try std.testing.expectEqualStrings("mooneye-test-suite", suite.dir);
     try std.testing.expectEqualStrings("mooneye-test-suite/acceptance/timer/tim00.gb", name);
     try std.testing.expectEqual(null, suiteOf("roms/tetris.gb"));
+}
+
+test {
+    _ = png;
 }

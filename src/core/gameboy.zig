@@ -1,44 +1,20 @@
 const std = @import("std");
 
-pub const Cart = @import("./cart.zig").Cart;
-pub const AudioFrame = @import("./apu.zig").Frame;
-pub const Bug = @import("./cpu.zig").Bug;
-pub const Button = @import("./joypad.zig").Button;
-pub const bootrom = @import("./bootrom.zig");
-pub const Bootrom = bootrom.Bootrom;
-const Cpu = @import("./cpu.zig").Cpu;
-const Mmu = @import("./memory.zig").Mmu;
-const Ppu = @import("./ppu.zig").Ppu;
-const savestate = @import("./savestate.zig");
+const Cart = @import("cart.zig");
+const AudioFrame = @import("apu.zig").Frame;
+const Bug = @import("cpu.zig").Bug;
+const Button = @import("joypad.zig").Button;
+const bootrom = @import("bootrom.zig");
+const Bootrom = bootrom.Bootrom;
+const Cpu = @import("cpu.zig").Cpu;
+const Mmu = @import("memory.zig").Mmu;
+const Ppu = @import("ppu.zig").Ppu;
+const Screen = @import("gez.zig").Screen;
+const savestate = @import("savestate.zig");
 
 const MasterClock = 4_194_304; // Hz
 
-pub fn getScreenWidth() comptime_int {
-    return Ppu.ScreenWidth;
-}
-
-pub fn getScreenHeight() comptime_int {
-    return Ppu.ScreenHeight;
-}
-
 pub const Gameboy = @This();
-
-test {
-    // pull in all the tests
-    _ = @import("./alu.zig");
-    _ = @import("./apu.zig");
-    _ = bootrom;
-    _ = @import("./cart.zig");
-    _ = @import("./cpu.zig");
-    _ = @import("./dma.zig");
-    _ = @import("./instructions.zig");
-    _ = @import("./joypad.zig");
-    _ = @import("./mbc.zig");
-    _ = @import("./memory.zig");
-    _ = @import("./ppu.zig");
-    _ = savestate;
-    _ = @import("./timer.zig");
-}
 
 mmu: Mmu, // the APU's in here, with the timer
 cpu: Cpu,
@@ -113,6 +89,12 @@ pub fn powerOff(self: *Gameboy) void {
 
 pub fn isPoweredOn(self: *const Gameboy) bool {
     return self.powered_on;
+}
+
+/// What's on the screen, null while the game has the LCD switched off
+pub fn screen(self: *Gameboy) ?*const Screen {
+    if (!self.powered_on or !self.ppu.isEnabled()) return null;
+    return &self.ppu.framebuffer;
 }
 
 /// Everything back to how it is when the console runs `powerOn`.

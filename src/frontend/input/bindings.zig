@@ -3,7 +3,7 @@
 
 const std = @import("std");
 
-const Button = @import("../joypad.zig").Button;
+const Button = @import("gez").Button;
 
 /// The backend's code for a key, or for the mouse wheel turning one way or the other
 pub const Key = u16;

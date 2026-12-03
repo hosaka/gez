@@ -4,7 +4,7 @@ const std = @import("std");
 const cl = @import("zclay");
 const rl = @import("raylib");
 const clay_raylib = @import("renderer_raylib");
-const Ppu = @import("../ppu.zig").Ppu;
+const gez = @import("gez");
 const nanosvg = @import("nanosvg.zig");
 
 pub const Renderer = @This();
@@ -19,13 +19,13 @@ pub const measureText = clay_raylib.measureText;
 /// for drawing the SVGs
 gpa: std.mem.Allocator,
 
-/// The colour used for each DMG shade (indexed by `Ppu.Shade`), the palette's
+/// The colour used for each DMG shade (indexed by `gez.Shade`), the palette's
 shades: [4]rl.Color = @splat(rl.Color.white),
 
-// note: we can also try using RenderTexture2D and BeginTextureMode/EndTextureMode
-screen_texture: ?rl.Texture2D = null,
-/// The PPU framebuffer converted to colours, in the R8G8B8A8 layout the texture was created with
-screen_pixels: [@as(usize, Ppu.ScreenWidth) * Ppu.ScreenHeight]rl.Color = undefined,
+/// The Game Boy's screen, what the screen element in the layout points to
+screen_texture: rl.Texture2D,
+/// The screen converted to colours, in the R8G8B8A8 layout the texture was created with
+screen_pixels: [@as(usize, gez.screen_width) * gez.screen_height]rl.Color = undefined,
 
 /// The SVGs drawn so far, each at the sizes it's been drawn at
 pictures: [max_pictures]Picture = undefined,
@@ -46,20 +46,30 @@ const Picture = struct {
 /// drawn again.
 const max_pictures = 32;
 
-pub fn init(gpa: std.mem.Allocator) Renderer {
-    return .{ .gpa = gpa };
+/// Once the window's open, the textures need it
+pub fn init(gpa: std.mem.Allocator) !Renderer {
+    const blank = rl.genImageColor(gez.screen_width, gez.screen_height, rl.Color.blank);
+    defer rl.unloadImage(blank);
+    return .{ .gpa = gpa, .screen_texture = try rl.loadTextureFromImage(blank) };
 }
 
 /// Before the window closes, the textures go with it
 pub fn deinit(self: *Renderer) void {
     self.forgetPictures();
-    if (self.screen_texture) |texture| rl.unloadTexture(texture);
-    self.screen_texture = null;
+    rl.unloadTexture(self.screen_texture);
 }
 
 /// The palette to draw the screen in, its shades lightest first
 pub fn setPalette(self: *Renderer, shades: [4]cl.Color) void {
     for (&self.shades, shades) |*shade, color| shade.* = clay_raylib.raylibColorFromClayColor(color);
+}
+
+/// The Game Boy's screen as it is now, in the palette's shades
+pub fn setScreen(self: *Renderer, screen: *const gez.Screen) void {
+    for (screen, 0..) |row, y| {
+        for (row, 0..) |shade, x| self.screen_pixels[y * gez.screen_width + x] = self.shades[@backingInt(shade)];
+    }
+    rl.updateTexture(self.screen_texture, &self.screen_pixels);
 }
 
 /// Rectangles, borders and text. The upstream renderer does the rest.
@@ -70,7 +80,7 @@ pub fn draw(self: *Renderer, render_commands: []const cl.RenderCommand) void {
         .border => drawBorder(render_command),
         .text => drawText(render_command),
         .image => self.drawImage(render_command),
-        .custom => self.drawCustom(render_command),
+        .custom => drawCustom(render_command),
         .scissor_start => clips.push(snap(render_command.bounding_box)),
         .scissor_end => clips.pop(),
         else => clay_raylib.render(render_command[0..1]),
@@ -298,7 +308,7 @@ fn fontFromId(font_id: u16) rl.Font {
     return rl.getFontDefault() catch @panic("raylib's default font is missing, load a font into `fonts`");
 }
 
-fn drawCustom(self: *Renderer, render_command: *const cl.RenderCommand) void {
+fn drawCustom(render_command: *const cl.RenderCommand) void {
     const custom = render_command.render_data.custom;
     const rect = snap(render_command.bounding_box);
     if (custom.background_color[3] > 0) {
@@ -306,32 +316,11 @@ fn drawCustom(self: *Renderer, render_command: *const cl.RenderCommand) void {
     }
 
     const custom_data = custom.custom_data orelse return;
-    const texture: rl.Texture2D = self.screen_texture orelse return;
-
-    const ppu: *Ppu = @ptrCast(@alignCast(custom_data));
-    if (ppu.isEnabled()) {
-        // checkerboard
-        // const width: comptime_int = Ppu.ScreenWidth;
-        // const height: comptime_int = Ppu.ScreenHeight;
-        // var pixels: [width * height]u32 = undefined;
-        // for (&pixels, 0..) |*px, pixel_idx| {
-        //     const x = pixel_idx % width;
-        //     const y = pixel_idx / width;
-        //     const is_dark = ((x / 8) + (y / 8)) % 2 == 0;
-        //     px.* = if (is_dark) 0xFF202020 else 0xFFFFFFFF; // dark gray / white
-        // }
-        //
-        for (ppu.framebuffer, 0..) |row, y| {
-            for (row, 0..) |shade, x| {
-                self.screen_pixels[y * Ppu.ScreenWidth + x] = self.shades[@backingInt(shade)];
-            }
-        }
-        rl.updateTexture(texture, &self.screen_pixels);
-    }
+    const texture: *const rl.Texture2D = @ptrCast(@alignCast(custom_data));
 
     // stretch the whole texture over the element's bounding box
     rl.drawTexturePro(
-        texture,
+        texture.*,
         .{ .x = 0, .y = 0, .width = @floatFromInt(texture.width), .height = @floatFromInt(texture.height) },
         rect,
         .{ .x = 0, .y = 0 },

@@ -6,7 +6,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const cl = @import("zclay");
 
-const Button = @import("../joypad.zig").Button;
+const Button = @import("gez").Button;
 const Bindings = @import("../input/bindings.zig").Bindings;
 const Command = @import("../input/bindings.zig").Command;
 const InputMap = @import("../input/bindings.zig").InputMap;

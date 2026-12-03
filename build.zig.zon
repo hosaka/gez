@@ -66,22 +66,27 @@
         .@"raylib-zig" = .{
             .url = "git+https://github.com/raylib-zig/raylib-zig?ref=devel#28bbe30112f605da918db00eff53a75ce1aa9180",
             .hash = "raylib_zig-6.2.0-KE8RELGmBQDX1v1DqBN57pNxJ-b-MIa1S-M7NXT9Eplr",
+            .lazy = true,
         },
         .zclay = .{
             .url = "git+https://github.com/johan0A/clay-zig-bindings#91514802a0344c6160920f07cc776c97f337a7c7",
             .hash = "zclay-0.2.2-Ej1rkBz-AABWAwI9WAfund-LNyi3CN9WjIwW3bKd7Ola",
+            .lazy = true,
         },
         .zaudio = .{
             .url = "git+https://github.com/zig-gamedev/zaudio.git#2823eee6d1081703a282e43d1a9439dd1b1ef2d0",
             .hash = "zaudio-0.11.0-dev-_M-91hV9QQDDAxcE4rPrEU90b3yiP25XYL1215u9M4sj",
+            .lazy = true,
         },
         .clap = .{
             .url = "https://github.com/Hejsil/zig-clap/archive/refs/tags/0.13.0.tar.gz",
             .hash = "clap-0.13.0-oBajB4XpAQDFFwkiIozDJLhwuw9fNbXmKCDt9auWzzWr",
+            .lazy = true,
         },
         .nanosvg = .{
             .url = "git+https://github.com/memononen/nanosvg#239e102ec2c691f2902e20ace2ed36ee4a35cfe6",
             .hash = "N-V-__8AAE5yBwD_bLZNt1HvBZCk6poKiYnxBFzEuwomFCsa",
+            .lazy = true,
         },
     },
 

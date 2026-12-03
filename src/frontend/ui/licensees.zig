@@ -4,7 +4,7 @@
 
 const std = @import("std");
 
-const Licensee = @import("../cart.zig").CartHeader.Licensee;
+const Licensee = @import("gez").Cart.CartHeader.Licensee;
 
 /// The publisher's name, null for a code Pan Docs doesn't know
 pub fn name(licensee: Licensee) ?[]const u8 {
