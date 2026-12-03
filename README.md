@@ -34,7 +34,18 @@ Config file is read from `config.zon` in gez config directory. When a config is 
 | macOS | `~/Library/Application Support/gez` | `~/Library/Application Support/gez` |
 
 ### Fonts
-Roboto Mono is built in. Additional fonts can be added to the `share/gez/resources/fonts` directory. Any other `.ttf` or `.otf` font in the this dir can be picked in Settings.
+Roboto Mono is built in. Additional fonts can be added to the `share/gez/resources/fonts` directory next to `bin/gez`. Any other `.ttf` or `.otf` font in the this dir can be picked in Settings.
+
+## As a library
+
+The emulator itself is the `gez` module, without any of the frontend dependencies:
+```bash
+zig fetch --save git+https://code.hosaka.cc/hosaka/gez
+```
+```zig
+const gez = b.dependency("gez", .{ .target = target, .optimize = optimize });
+exe.root_module.addImport("gez", gez.module("gez"));
+```
 
 ## Tests
 
