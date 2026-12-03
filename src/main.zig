@@ -495,7 +495,6 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
 
     var paused = false;
     var fast_forward = false;
-    var muted = false;
 
     while (!rl.windowShouldClose()) {
         // taken once a frame, for both the Game Boy and the UI
@@ -503,9 +502,10 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
 
         // gez's own keys, but not while a control's waiting to take whatever key comes next
         if (!interface.waitingForKey()) if (input.command(presses, interface.shortcuts)) |command| switch (command) {
+            .open_rom => openPicker(allocator, io, start_directory),
             .pause => paused = !paused,
             .fast_forward => fast_forward = !fast_forward,
-            .mute => muted = !muted,
+            .mute => interface.toggleMute(),
             .reset => {
                 reset(slot);
                 paused = false;
@@ -575,7 +575,6 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
             .powered = gameboy.isPoweredOn(),
             .paused = paused,
             .fast_forward = fast_forward,
-            .muted = muted,
             // TODO: raylib (GLFW) only says when a file's dropped, not while it's dragged over
             .dropping = false,
             .pointer = .{
@@ -598,9 +597,8 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
             cursor = wanted_cursor;
         }
 
-        // a volume that's being picked plays straight away. Muted it's silent, but the setting
-        // stays for when it's back on.
-        const wanted_volume = if (muted) 0 else interface.volume();
+        // a volume that's being picked plays straight away
+        const wanted_volume = interface.volume();
         if (sound and wanted_volume != volume) {
             audio.setVolume(wanted_volume);
             volume = wanted_volume;
@@ -619,9 +617,7 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
         // the cart's title and the picker's listing that these can free
         if (output.action) |action| switch (action) {
             .quit => break,
-            .open_picker => interface.openPicker(allocator, io, start_directory) catch |err| {
-                interface.notify(rl.getTime(), "Can't open the picker, {t}", .{err});
-            },
+            .open_picker => openPicker(allocator, io, start_directory),
             .load => |path| if (openRom(allocator, io, slot, path)) {
                 paused = false;
             },
@@ -629,11 +625,15 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
                 reset(slot);
                 paused = false;
             },
-            .mute => muted = !muted,
             .pause => paused = !paused,
             .fast_forward => fast_forward = !fast_forward,
         };
     }
+}
+
+/// Opens the ROM picker, and says why not when it can't
+fn openPicker(gpa: std.mem.Allocator, io: std.Io, start_directory: []const u8) void {
+    interface.openPicker(gpa, io, start_directory) catch |err| interface.notify(rl.getTime(), "Can't open the picker, {t}", .{err});
 }
 
 /// Switches the console off and on again with the same cart, and says why not when it can't

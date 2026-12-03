@@ -24,6 +24,7 @@ pub const default_bindings: Bindings = .init(.{
 
 /// With Ctrl
 pub const default_shortcuts: Shortcuts = .init(.{
+    .open_rom = code(.o),
     .pause = code(.p),
     .fast_forward = code(.f),
     .mute = code(.m),

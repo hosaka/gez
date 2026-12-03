@@ -12,11 +12,24 @@ const icon = @import("icon.zig");
 pub const Size = enum {
     regular,
     small,
+    /// for the one thing to do on a screen
+    large,
 
     pub fn height(self: Size) u16 {
         return switch (self) {
             .regular => 28,
             .small => 26,
+            .large => 33,
+        };
+    }
+
+    /// The width of a button with an icon, so it's a pill like the others. It's the same width
+    /// whatever the icon, so it doesn't change size when its icon does.
+    fn iconWidth(self: Size) u16 {
+        return switch (self) {
+            .regular => 42,
+            .small => 40,
+            .large => 51,
         };
     }
 
@@ -24,15 +37,13 @@ pub const Size = enum {
         return switch (self) {
             .regular => .body,
             .small => .small,
+            .large => .title,
         };
     }
 };
 
 /// between a label and the ends of its button
 pub const padding = 12;
-/// how much wider than it's tall a button with an icon is, so it's a pill like the others. It's
-/// the same width whatever the icon, so it doesn't change size when its icon does.
-const icon_extra_width = 14;
 
 pub const Options = struct {
     looks: theme.ButtonLooks,
@@ -82,7 +93,7 @@ fn frame(ctx: Context, id: cl.ElementId, content: Content, options: Options) boo
                 .padding = .axes(0, padding),
                 .child_alignment = .center,
             },
-            .icon => .{ .sizing = .{ .w = .fixed(height + icon_extra_width), .h = .fixed(height) }, .child_alignment = .center },
+            .icon => .{ .sizing = .{ .w = .fixed(@floatFromInt(options.size.iconWidth())), .h = .fixed(height) }, .child_alignment = .center },
         },
         .background_color = look.fill,
         .corner_radius = .all(height / 2),

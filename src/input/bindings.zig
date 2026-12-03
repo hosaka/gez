@@ -15,6 +15,7 @@ pub const KeyName = *const fn (key: Key) []const u8;
 
 /// gez's own commands, each on a key that's pressed with Ctrl
 pub const Command = enum {
+    open_rom,
     pause,
     fast_forward,
     mute,

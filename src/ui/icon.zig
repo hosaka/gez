@@ -12,6 +12,10 @@ const cl = @import("zclay");
 const Color = @import("theme.zig").Color;
 
 pub const Icon = enum {
+    /// eject upside down, a cart going in
+    insert,
+    /// a cart coming out, before another can go in
+    eject,
     reset,
     volume,
     muted,
@@ -22,6 +26,8 @@ pub const Icon = enum {
     /// The SVG, which the renderer draws, it's built into gez
     pub fn source(self: Icon) [:0]const u8 {
         return switch (self) {
+            .insert => @embedFile("../resources/icons/insert.svg"),
+            .eject => @embedFile("../resources/icons/eject.svg"),
             .reset => @embedFile("../resources/icons/reset.svg"),
             .volume => @embedFile("../resources/icons/volume.svg"),
             .muted => @embedFile("../resources/icons/muted.svg"),
@@ -74,6 +80,8 @@ fn viewBox(comptime svg: []const u8) Size {
 }
 
 test "icons are their viewBox's size" {
+    try std.testing.expectEqual(Size{ .w = 7, .h = 7 }, Icon.insert.size());
+    try std.testing.expectEqual(Size{ .w = 7, .h = 7 }, Icon.eject.size());
     try std.testing.expectEqual(Size{ .w = 8, .h = 7 }, Icon.reset.size());
     try std.testing.expectEqual(Size{ .w = 10, .h = 7 }, Icon.volume.size());
     try std.testing.expectEqual(Size{ .w = 9, .h = 7 }, Icon.muted.size());

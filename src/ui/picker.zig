@@ -204,7 +204,7 @@ pub fn panel(self: *Picker, ctx: Context, area: cl.Dimensions) void {
             .corner_radius = .all(12),
             .border = .{ .color = colors.edge, .width = .outside(1) },
         })({
-            cl.text("Load ROM", ctx.text(.title, colors.text));
+            cl.text("Open ROM", ctx.text(.title, colors.text));
 
             cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow } }, .clip = .{ .horizontal = true } })({
                 cl.text(self.fitPath(ctx, width - 2 * padding), ctx.text(.small, colors.text));

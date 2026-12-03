@@ -16,7 +16,7 @@ const default_font_size = @import("theme.zig").default_font_size;
 pub const Settings = struct {
     /// screen pixels for each Game Boy pixel, or `fit`
     scale: u8 = fit,
-    /// percent, of the sound's full swing
+    /// percent, of the sound's full swing, 0 is muted
     volume: u8 = 50,
     scheme: Scheme = .light,
     palette: Palette = .dmg,
@@ -167,11 +167,12 @@ const font_size_labels = blk: {
     break :blk labels;
 };
 
-/// "0%" to "100%"
+/// "Muted", then "1%" to "100%"
 const volume_labels = blk: {
     @setEvalBranchQuota(100_000);
     var labels: [Settings.max_volume + 1][]const u8 = undefined;
     for (&labels, 0..) |*label, percent| label.* = std.fmt.comptimePrint("{d}%", .{percent});
+    labels[0] = "Muted";
     break :blk labels;
 };
 

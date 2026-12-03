@@ -13,6 +13,7 @@ const Pointer = @import("ui/pointer.zig");
 const button = @import("ui/button.zig").button;
 const button_padding = @import("ui/button.zig").padding;
 const iconButton = @import("ui/button.zig").iconButton;
+const Icon = @import("ui/icon.zig").Icon;
 const ellipsis = @import("ui/ellipsis.zig");
 const isRomName = @import("ui/listing.zig").isRomName;
 const screen = @import("ui/screen.zig");
@@ -49,14 +50,12 @@ const title_width = 190;
 const notice_seconds = 5;
 
 pub const Action = union(enum) {
-    /// Load ROM was clicked, `openPicker` opens the picker
+    /// Open ROM was clicked, on the rail or the empty screen, `openPicker` opens the picker
     open_picker,
     /// a ROM that was picked, or dropped on the window
     load: []const u8,
     /// Reset was clicked, the console's switched off and on again
     reset,
-    /// the volume button was clicked, the sound goes off or comes back
-    mute,
     /// Play/Pause was clicked, the emulator stops or carries on
     pause,
     /// Fast Forward was clicked, the emulator runs as fast as it can or goes back to normal speed
@@ -81,8 +80,6 @@ pub const Frame = struct {
     paused: bool,
     /// the emulator's running as fast as it can
     fast_forward: bool,
-    /// the sound's off, whatever the volume's set to
-    muted: bool,
     /// a file's being dragged over the window
     dropping: bool,
     pointer: Pointer.State,
@@ -105,6 +102,8 @@ pub const Output = struct {
 settings: Settings = .{},
 /// the settings being edited in the popover, null while it's closed
 draft: ?Settings = null,
+/// what unmuting goes back to, the volume from before it was muted
+unmuted_volume: u8 = (Settings{}).volume,
 /// the font files in the resources, to pick from as well as the built-in one
 fonts: []const []const u8 = &.{},
 /// whether the settings' list of fonts is showing
@@ -155,6 +154,23 @@ pub fn waitingForKey(self: *const Ui) bool {
 pub fn volume(self: *const Ui) f32 {
     const percent: f32 = @floatFromInt(self.shown().volume);
     return percent / Settings.max_volume;
+}
+
+/// Whether the volume's at 0, in the settings or while it's being picked
+pub fn muted(self: *const Ui) bool {
+    return self.shown().volume == 0;
+}
+
+/// Mutes, or unmutes back to the volume from before. While the settings are open it's the volume
+/// being picked, so the slider shows it.
+pub fn toggleMute(self: *Ui) void {
+    const settings = if (self.draft) |*draft| draft else &self.settings;
+    if (settings.volume == 0) {
+        settings.volume = self.unmuted_volume;
+    } else {
+        self.unmuted_volume = settings.volume;
+        settings.volume = 0;
+    }
 }
 
 /// Makes the screen a scale bigger or smaller.
@@ -321,9 +337,9 @@ pub fn layout(self: *Ui, frame: Frame) Output {
         if (frame.keys.escape or outside or frame.cart == null) self.cart_details = null;
     }
     if (self.draft != null) {
-        // the list of fonts hangs out of it
+        // the list of fonts hangs out of it, and the volume button mutes what's being picked
         const outside = clickedOutside(frame, Settings.popoverId(), settingsButtonId()) and
-            !cl.pointerOver(Settings.fontListId());
+            !cl.pointerOver(Settings.fontListId()) and !cl.pointerOver(volumeButtonId());
         if (frame.keys.escape or outside) self.draft = null;
     }
     if (self.controls) |*controls| {
@@ -409,10 +425,6 @@ fn rail(self: *Ui, ctx: Context, frame: Frame) ?Action {
             if (frame.now < self.notice_until) railText(ctx, self.notice[0..self.notice_len]);
         });
 
-        if (button(ctx, .ID("LoadRom"), "Load ROM", .{ .looks = ctx.theme.ghost, .selected = self.picker != null })) {
-            action = .open_picker;
-        }
-
         // the drop-downs hang off these
         cl.UI()(.{ .id = Controls.anchorId() })({
             if (button(ctx, controlsButtonId(), "Controls", .{ .looks = ctx.theme.ghost, .selected = self.controls != null })) {
@@ -438,6 +450,8 @@ fn rail(self: *Ui, ctx: Context, frame: Frame) ?Action {
                 .none => {},
                 .cancel => self.draft = null,
                 .save => {
+                    // muted with the slider, unmuting goes back to the volume that was saved
+                    if (draft.volume != 0) self.unmuted_volume = draft.volume;
                     self.settings = draft.*;
                     self.draft = null;
                 },
@@ -449,13 +463,19 @@ fn rail(self: *Ui, ctx: Context, frame: Frame) ?Action {
     return action;
 }
 
-/// The cart's title, like a music player's track, with Reset, the volume, Play/Pause and Fast
-/// Forward after it. The title opens the cart's details. With the slot empty there's nothing to
-/// play, but it can be muted before a ROM's loaded.
+/// Open ROM, then the cart's title like a music player's track, with Reset, the volume,
+/// Play/Pause and Fast Forward after it. The title opens the cart's details. With the slot empty
+/// there's nothing to play, but a ROM can be opened, and it can be muted before it is.
 fn player(self: *Ui, ctx: Context, frame: Frame) ?Action {
     var action: ?Action = null;
     const empty = frame.cart == null;
     cl.UI()(.{ .layout = .{ .child_gap = 4, .child_alignment = .{ .y = .center } } })({
+        // like on a Game Boy, the cart that's in comes out before another goes in
+        if (iconButton(ctx, .ID("OpenRom"), if (empty) .insert else .eject, .{
+            .looks = ctx.theme.ghost,
+            .size = .small,
+            .selected = self.picker != null,
+        })) action = .open_picker;
         // the cart's drop-down hangs off its title, homebrew sometimes leaves it empty
         cl.UI()(.{ .id = CartDetails.anchorId() })({
             const title = if (frame.cart) |cart| if (cart.title().len == 0) "Untitled" else cart.title() else "No ROM";
@@ -481,10 +501,10 @@ fn player(self: *Ui, ctx: Context, frame: Frame) ?Action {
             .disabled = empty,
         })) action = .reset;
         // what it is, unlike Play/Pause, as a volume button goes
-        if (iconButton(ctx, .ID("Volume"), if (frame.muted) .muted else .volume, .{
+        if (iconButton(ctx, volumeButtonId(), if (self.muted()) .muted else .volume, .{
             .looks = ctx.theme.ghost,
             .size = .small,
-        })) action = .mute;
+        })) self.toggleMute();
         // what it'd do, Play while it's paused
         if (iconButton(ctx, .ID("PlayPause"), if (frame.paused) .play else .pause, .{
             .looks = ctx.theme.ghost,
@@ -521,6 +541,10 @@ fn controlsButtonId() cl.ElementId {
 }
 
 /// A click that isn't in the drop-down or on the button that opened it
+fn volumeButtonId() cl.ElementId {
+    return .ID("Volume");
+}
+
 fn clickedOutside(frame: Frame, popover_id: cl.ElementId, button_id: cl.ElementId) bool {
     return frame.pointer.pressed and !cl.pointerOver(popover_id) and !cl.pointerOver(button_id);
 }
@@ -568,7 +592,7 @@ test "Reset, Play/Pause and Fast Forward ask for what they do, but not with the 
     try std.testing.expectEqual(null, ui.cart_details);
 }
 
-test "the volume button mutes, with a ROM or without" {
+test "Open ROM opens the picker, from the rail with a ROM or without, and from the empty screen" {
     const allocator = std.testing.allocator;
     var clay: TestClay = try .init(allocator);
     defer clay.deinit(allocator);
@@ -578,9 +602,100 @@ test "the volume button mutes, with a ROM or without" {
     var ui: Ui = .{ .bindings = .initFill(0), .shortcuts = .initFill(0) };
 
     for ([_]?*const Cart{ &cart, null }) |in_slot| {
-        const mute = click(&ui, testFrame(in_slot), .ID("Volume"));
-        try std.testing.expect(mute != null and mute.? == .mute);
+        const open = click(&ui, testFrame(in_slot), .ID("OpenRom"));
+        try std.testing.expect(open != null and open.? == .open_picker);
     }
+    const open = click(&ui, testFrame(null), .ID("ScreenOpenRom"));
+    try std.testing.expect(open != null and open.? == .open_picker);
+}
+
+test "Open ROM ejects the cart that's in, or inserts one into the empty slot" {
+    const allocator = std.testing.allocator;
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
+    const rom: [0x8000]u8 = @splat(0);
+    var cart = try Cart.init(allocator, &rom);
+    defer cart.deinit();
+    var ui: Ui = .{ .bindings = .initFill(0), .shortcuts = .initFill(0) };
+
+    const loaded = ui.layout(testFrame(&cart)).commands;
+    try std.testing.expect(drawsIcon(loaded, .eject));
+    try std.testing.expect(!drawsIcon(loaded, .insert));
+
+    const empty = ui.layout(testFrame(null)).commands;
+    try std.testing.expect(drawsIcon(empty, .insert));
+    try std.testing.expect(!drawsIcon(empty, .eject));
+}
+
+/// Whether `which` is drawn anywhere in a layout
+fn drawsIcon(commands: []const cl.RenderCommand, which: Icon) bool {
+    for (commands) |command| {
+        if (command.command_type != .image) continue;
+        const data = command.render_data.image.image_data orelse continue;
+        if (@intFromPtr(data) == @intFromPtr(which.source().ptr)) return true;
+    }
+    return false;
+}
+
+test "the volume button mutes, with a ROM or without, and unmutes back to the volume from before" {
+    const allocator = std.testing.allocator;
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
+    const rom: [0x8000]u8 = @splat(0);
+    var cart = try Cart.init(allocator, &rom);
+    defer cart.deinit();
+    var ui: Ui = .{ .bindings = .initFill(0), .shortcuts = .initFill(0) };
+    ui.settings.volume = 70;
+
+    for ([_]?*const Cart{ &cart, null }) |in_slot| {
+        _ = click(&ui, testFrame(in_slot), volumeButtonId());
+        try std.testing.expect(ui.muted());
+        try std.testing.expect(drawsIcon(ui.layout(testFrame(in_slot)).commands, .muted));
+        _ = click(&ui, testFrame(in_slot), volumeButtonId());
+        try std.testing.expectEqual(70, ui.settings.volume);
+        try std.testing.expect(drawsIcon(ui.layout(testFrame(in_slot)).commands, .volume));
+    }
+}
+
+test "a volume slid to 0 is muted, and unmutes back to the volume that was saved" {
+    const allocator = std.testing.allocator;
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
+    var ui: Ui = .{ .bindings = .initFill(0), .shortcuts = .initFill(0) };
+
+    // a drop-down's where it hangs from its button from its second frame
+    ui.draft = ui.settings;
+    ui.draft.?.volume = 70;
+    _ = ui.layout(testFrame(null));
+    _ = click(&ui, testFrame(null), .ID("SettingsSave"));
+    try std.testing.expectEqual(70, ui.settings.volume);
+
+    // the rail shows it muted as soon as it's slid to 0, before it's saved
+    ui.draft = ui.settings;
+    ui.draft.?.volume = 0;
+    try std.testing.expect(drawsIcon(ui.layout(testFrame(null)).commands, .muted));
+    _ = ui.layout(testFrame(null));
+    _ = click(&ui, testFrame(null), .ID("SettingsSave"));
+    try std.testing.expect(ui.muted());
+
+    ui.toggleMute();
+    try std.testing.expectEqual(70, ui.settings.volume);
+}
+
+test "with the settings open, the volume button mutes the volume being picked and leaves them open" {
+    const allocator = std.testing.allocator;
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
+    var ui: Ui = .{ .bindings = .initFill(0), .shortcuts = .initFill(0) };
+
+    ui.draft = ui.settings;
+    ui.draft.?.volume = 30;
+    _ = click(&ui, testFrame(null), volumeButtonId());
+    try std.testing.expect(ui.draft != null);
+    try std.testing.expectEqual(0, ui.draft.?.volume);
+    try std.testing.expectEqual((Settings{}).volume, ui.settings.volume);
+    _ = click(&ui, testFrame(null), volumeButtonId());
+    try std.testing.expectEqual(30, ui.draft.?.volume);
 }
 
 /// clay set up for a test's layouts, in memory of its own
@@ -617,7 +732,6 @@ fn testFrame(cart: ?*const Cart) Frame {
         .powered = cart != null,
         .paused = false,
         .fast_forward = false,
-        .muted = false,
         .dropping = false,
         .pointer = .{},
         .keys = .{},

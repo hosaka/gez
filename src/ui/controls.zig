@@ -41,6 +41,7 @@ pub const Controls = struct {
     };
     /// clay's debug view is only there in debug builds
     const commands = [_]struct { Command, []const u8 }{
+        .{ .open_rom, "Open ROM" },
         .{ .pause, "Pause" },
         .{ .fast_forward, "Fast forward" },
         .{ .mute, "Mute" },

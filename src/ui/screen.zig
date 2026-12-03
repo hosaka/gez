@@ -5,7 +5,7 @@ const std = @import("std");
 const cl = @import("zclay");
 
 const Context = @import("context.zig").Context;
-const button = @import("button.zig").button;
+const iconButton = @import("button.zig").iconButton;
 const theme = @import("theme.zig");
 
 pub const Screen = struct {
@@ -38,14 +38,14 @@ pub fn fit(area: cl.Dimensions, width: u16, height: u16) u16 {
     return @intFromFloat(@max(1, @floor(@min(across, down))));
 }
 
-/// Returns true when the empty screen's Load ROM is clicked
+/// Returns true when the empty screen's Open ROM is clicked
 pub fn screen(ctx: Context, s: Screen) bool {
     const width: f32 = @floatFromInt(@as(u32, s.width) * s.scale);
     const height: f32 = @floatFromInt(@as(u32, s.height) * s.scale);
     // the LED sits about a third of the way down the screen, like on the DMG
     const led_top: u16 = @intFromFloat(@round(height * 0.3 - led_size / 2));
 
-    var load_rom = false;
+    var open_rom = false;
     cl.UI()(.{
         .id = .ID("Bezel"),
         .layout = .{ .padding = .{ .top = padding_top, .bottom = padding_bottom, .right = padding_side } },
@@ -98,12 +98,12 @@ pub fn screen(ctx: Context, s: Screen) bool {
                 },
                 .background_color = ctx.lcd[0],
             })({
-                cl.text("No ROM loaded", ctx.text(.body, ctx.lcd[2]));
-                load_rom = button(ctx, .ID("ScreenLoadRom"), "Load ROM", .{ .looks = theme.lcdButton(ctx.lcd), .size = .small });
+                cl.text("Load ROM", ctx.text(.body, ctx.lcd[2]));
+                open_rom = iconButton(ctx, .ID("ScreenOpenRom"), .insert, .{ .looks = theme.lcdButton(ctx.lcd), .size = .large });
             });
         }
     });
-    return load_rom;
+    return open_rom;
 }
 
 /// Over the screen while a file's dragged over the window: the game shows faintly through it,
