@@ -92,8 +92,8 @@ pub fn faded(color: Color) Color {
 /// Over everything behind a dialog, dimming it
 pub const scrim: Color = .{ 0, 0, 0, 90 };
 
-/// The power LED, lit while the console's on. The one colour that isn't the style's, it's the
-/// DMG's own red (raylib's RED).
+/// The power LED, lit while the console's on, and Reset. The one colour that isn't the style's,
+/// it's the DMG's own red (raylib's RED).
 pub const led_on: Color = .{ 230, 41, 55, 255 };
 
 /// A button drawn on the screen itself, in its shades (lightest first)
@@ -148,7 +148,7 @@ pub const Theme = struct {
     secondary: ButtonLooks,
     primary: ButtonLooks,
     /// for Reset, that throws away what's been picked. The styles have no colour for it, so it's
-    /// raylib's red, the power LED's, taken towards the text until it reads.
+    /// raylib's red, the power LED's.
     caution: ButtonLooks,
 
     pub const light: Theme = .fromStyle(raygui_default);
@@ -169,9 +169,7 @@ pub const Theme = struct {
         const hovered: Look = .{ .fill = focused.fill, .edge = focused.edge, .text = readable(focused.fill, &.{ focused.text, text }, &palette) };
         const held: Look = .{ .fill = pressed.fill, .edge = pressed.edge, .text = readable(pressed.fill, &.{ pressed.text, text }, &palette) };
         const body = readable(background, &.{text}, &palette);
-        const warning = readableMix(led_on, body, background);
-        // the background reads on it as well as it reads on the background
-        const warned: Look = .{ .fill = warning, .edge = warning, .text = background };
+        const warned: Look = .{ .fill = led_on, .edge = led_on, .text = readable(led_on, &.{}, &.{ background, body }) };
 
         return .{
             .background = background,
@@ -182,7 +180,7 @@ pub const Theme = struct {
             .ghost = .{ .rest = .{ .fill = clear, .edge = clear, .text = body }, .hovered = hovered, .pressed = held },
             .secondary = .{ .rest = .{ .fill = clear, .edge = border, .text = body }, .hovered = hovered, .pressed = held },
             .primary = .{ .rest = hovered, .hovered = held, .pressed = held },
-            .caution = .{ .rest = .{ .fill = clear, .edge = warning, .text = warning }, .hovered = warned, .pressed = warned },
+            .caution = .{ .rest = .{ .fill = clear, .edge = led_on, .text = led_on }, .hovered = warned, .pressed = warned },
         };
     }
 };
@@ -194,24 +192,6 @@ fn rgba(value: u32) Color {
         @floatFromInt(value >> 8 & 0xFF),
         @floatFromInt(value & 0xFF),
     };
-}
-
-/// `color` taken towards `toward`, as little as it takes to read on `fill`
-fn readableMix(color: Color, toward: Color, fill: Color) Color {
-    const steps = 20;
-    for (0..steps + 1) |step| {
-        const mixed = mix(color, toward, @as(f32, @floatFromInt(step)) / steps);
-        if (contrast(mixed, fill) >= 4.5) return mixed;
-    }
-    return toward;
-}
-
-/// From `a` at 0 to `b` at 1, opaque
-fn mix(a: Color, b: Color, amount: f32) Color {
-    var mixed: Color = undefined;
-    for (0..3) |i| mixed[i] = @round(a[i] + (b[i] - a[i]) * amount);
-    mixed[3] = 255;
-    return mixed;
 }
 
 /// The first of `preferred` that reads on `fill` (WCAG AA, 4.5:1), else whichever of
@@ -243,13 +223,13 @@ fn luminance(color: Color) f32 {
     return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
 }
 
-test "Reset is red that reads, on both themes, and on its fill under the pointer" {
+test "Reset is the power LED's red on both themes, with the clearer of their own colours on it" {
     for ([_]*const Theme{ &Theme.light, &Theme.dark }) |theme| {
-        const rest = theme.caution.rest;
-        try std.testing.expect(contrast(rest.text, theme.background) >= 4.5);
-        try std.testing.expect(contrast(theme.caution.hovered.text, theme.caution.hovered.fill) >= 4.5);
-        // redder than it's green or blue
-        try std.testing.expect(rest.text[0] > rest.text[1] and rest.text[0] > rest.text[2]);
+        try std.testing.expectEqual(led_on, theme.caution.rest.text);
+        try std.testing.expectEqual(led_on, theme.caution.hovered.fill);
+        const on_red = theme.caution.hovered.text;
+        try std.testing.expect(contrast(on_red, led_on) >= contrast(theme.background, led_on) and
+            contrast(on_red, led_on) >= contrast(theme.text, led_on));
     }
 }
 

@@ -14,12 +14,15 @@ pub const Size = enum {
     small,
     /// for the one thing to do on a screen
     large,
+    /// for an option inside a segmented control, with room round it in the pill
+    compact,
 
     pub fn height(self: Size) u16 {
         return switch (self) {
             .regular => 28,
             .small => 26,
             .large => 33,
+            .compact => 24,
         };
     }
 
@@ -30,6 +33,7 @@ pub const Size = enum {
             .regular => 42,
             .small => 40,
             .large => 51,
+            .compact => 37,
         };
     }
 
@@ -38,6 +42,7 @@ pub const Size = enum {
             .regular => .body,
             .small => .small,
             .large => .title,
+            .compact => .small,
         };
     }
 };
