@@ -19,7 +19,7 @@ pub const Settings = struct {
     scale: u8 = fit,
     /// percent, of the sound's full swing, 0 is muted
     volume: u8 = 50,
-    scheme: Scheme = .light,
+    scheme: Scheme = .system,
     palette: Palette = .dmg,
     /// a font file from the resources' fonts, null for the built-in one
     font: ?[]const u8 = null,

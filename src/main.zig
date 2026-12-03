@@ -10,6 +10,7 @@ const ui = @import("./ui.zig");
 const Renderer = @import("./render/raylib.zig").Renderer;
 const audio = @import("./audio/miniaudio.zig");
 const input = @import("./input/raylib.zig");
+const Appearance = @import("./desktop/appearance.zig").Appearance;
 const Resources = @import("./resources.zig");
 
 var gameboy: gb.Gameboy = undefined;
@@ -45,6 +46,8 @@ test {
     _ = @import("./png.zig");
     _ = @import("./render/nanosvg.zig");
     _ = @import("./testrom.zig");
+    _ = @import("./desktop/appearance.zig");
+    _ = @import("./desktop/dbus.zig");
 }
 
 /// Exits with 1 for a mistake on the command line, or when the ROM can't be loaded
@@ -69,7 +72,7 @@ pub fn main(init: std.process.Init) anyerror!u8 {
     var stdout_buffer: [1024]u8 = undefined;
     var stdout = std.Io.File.stdout().writer(io, &stdout_buffer);
     switch (parsed.action) {
-        .load => |options| return load(allocator, io, parsed, options),
+        .load => |options| return load(allocator, io, init.environ_map, parsed, options),
         .version => try stdout.interface.print("gez {s}\n", .{build_options.version}),
         .help => |command| try cli.printHelp(&stdout.interface, command),
     }
@@ -79,7 +82,7 @@ pub fn main(init: std.process.Init) anyerror!u8 {
 
 /// Opens the window, with the ROM's cart in the slot and the console switched on. Without a ROM
 /// the slot's empty and the console's switched off.
-fn load(allocator: std.mem.Allocator, io: std.Io, args: cli.Args, options: cli.Load) !u8 {
+fn load(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, args: cli.Args, options: cli.Load) !u8 {
     const bootrom = if (options.bootrom) |path| gb.bootrom.read(io, path) catch |err| {
         log.err("can't load the bootrom {s}: {s}", .{ path, whyNot(err) });
         return 1;
@@ -102,8 +105,12 @@ fn load(allocator: std.mem.Allocator, io: std.Io, args: cli.Args, options: cli.L
     };
     defer if (sound) audio.deinit();
 
+    // for the System theme, light or dark as the desktop is
+    var appearance: Appearance = .open(io, environ);
+    defer appearance.close();
+
     switch (args.renderer) {
-        .raylib => try runRaylib(allocator, io, sound, &slot),
+        .raylib => try runRaylib(allocator, io, sound, &slot, &appearance),
     }
     return 0;
 }
@@ -454,7 +461,7 @@ fn fastForward(console: *gb.Gameboy) void {
 }
 
 /// A window drawn by raylib, with clay's layout
-fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot) !void {
+fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot, appearance: *Appearance) !void {
     const windowWidth = 800;
     const windowHeight = 450;
 
@@ -599,6 +606,7 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
             .pads = input.padNames(&pad_names),
             .pad_button_name = input.padButtonName,
             .measure_text = Renderer.measureText,
+            .prefers_dark = appearance.prefersDark(),
         });
 
         const wanted_cursor: rl.MouseCursor = if (output.pointing) .pointing_hand else .default;

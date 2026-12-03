@@ -50,11 +50,13 @@ pub const raygui_dark: Style = .{
 
 /// The colour schemes there are to pick from in the settings
 pub const Scheme = enum {
+    system,
     light,
     dark,
 
-    pub fn theme(self: Scheme) *const Theme {
+    pub fn theme(self: Scheme, prefers_dark: bool) *const Theme {
         return switch (self) {
+            .system => if (prefers_dark) &Theme.dark else &Theme.light,
             .light => &Theme.light,
             .dark => &Theme.dark,
         };
@@ -62,6 +64,7 @@ pub const Scheme = enum {
 
     pub fn label(self: Scheme) []const u8 {
         return switch (self) {
+            .system => "System",
             .light => "Light",
             .dark => "Dark",
         };
@@ -249,4 +252,11 @@ test "the dark theme gets its own dark text on the light fills" {
     try std.testing.expectEqual(rgba(0x181818ff), theme.ghost.hovered.text);
     try std.testing.expectEqual(rgba(0x202020ff), theme.ghost.pressed.text);
     try std.testing.expectEqual(rgba(0xe1e1e1ff), theme.accent);
+}
+
+test "System is light or dark as the desktop prefers, and light when it doesn't say" {
+    try std.testing.expectEqual(&Theme.dark, Scheme.system.theme(true));
+    try std.testing.expectEqual(&Theme.light, Scheme.system.theme(false));
+    try std.testing.expectEqual(&Theme.light, Scheme.light.theme(true));
+    try std.testing.expectEqual(&Theme.dark, Scheme.dark.theme(false));
 }

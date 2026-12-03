@@ -100,6 +100,8 @@ pub const Frame = struct {
     pads: []const []const u8,
     pad_button_name: PadButtonName,
     measure_text: MeasureText,
+    /// the desktop prefers dark, the System theme follows it
+    prefers_dark: bool = false,
 };
 
 pub const Output = struct {
@@ -381,7 +383,7 @@ pub fn layout(self: *Ui, frame: Frame) Output {
         current.scale;
     const ctx: Context = .{
         .window = .{ .w = frame.width, .h = frame.height },
-        .theme = current.scheme.theme(),
+        .theme = current.scheme.theme(frame.prefers_dark),
         .lcd = current.palette.shades(),
         .font_size = current.font_size,
         .pointer = &self.pointer,
