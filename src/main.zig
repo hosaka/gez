@@ -495,6 +495,7 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
 
     var paused = false;
     var fast_forward = false;
+    var muted = false;
 
     while (!rl.windowShouldClose()) {
         // taken once a frame, for both the Game Boy and the UI
@@ -504,6 +505,7 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
         if (!interface.waitingForKey()) if (input.command(presses, interface.shortcuts)) |command| switch (command) {
             .pause => paused = !paused,
             .fast_forward => fast_forward = !fast_forward,
+            .mute => muted = !muted,
             .reset => {
                 reset(slot);
                 paused = false;
@@ -573,6 +575,7 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
             .powered = gameboy.isPoweredOn(),
             .paused = paused,
             .fast_forward = fast_forward,
+            .muted = muted,
             // TODO: raylib (GLFW) only says when a file's dropped, not while it's dragged over
             .dropping = false,
             .pointer = .{
@@ -595,8 +598,9 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
             cursor = wanted_cursor;
         }
 
-        // a volume that's being picked plays straight away.
-        const wanted_volume = interface.volume();
+        // a volume that's being picked plays straight away. Muted it's silent, but the setting
+        // stays for when it's back on.
+        const wanted_volume = if (muted) 0 else interface.volume();
         if (sound and wanted_volume != volume) {
             audio.setVolume(wanted_volume);
             volume = wanted_volume;
@@ -625,6 +629,7 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
                 reset(slot);
                 paused = false;
             },
+            .mute => muted = !muted,
             .pause => paused = !paused,
             .fast_forward => fast_forward = !fast_forward,
         };

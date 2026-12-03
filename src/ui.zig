@@ -55,6 +55,8 @@ pub const Action = union(enum) {
     load: []const u8,
     /// Reset was clicked, the console's switched off and on again
     reset,
+    /// the volume button was clicked, the sound goes off or comes back
+    mute,
     /// Play/Pause was clicked, the emulator stops or carries on
     pause,
     /// Fast Forward was clicked, the emulator runs as fast as it can or goes back to normal speed
@@ -79,6 +81,8 @@ pub const Frame = struct {
     paused: bool,
     /// the emulator's running as fast as it can
     fast_forward: bool,
+    /// the sound's off, whatever the volume's set to
+    muted: bool,
     /// a file's being dragged over the window
     dropping: bool,
     pointer: Pointer.State,
@@ -445,8 +449,9 @@ fn rail(self: *Ui, ctx: Context, frame: Frame) ?Action {
     return action;
 }
 
-/// The cart's title, like a music player's track, with Reset, Play/Pause and Fast Forward after
-/// it. The title opens the cart's details. With the slot empty there's nothing to play.
+/// The cart's title, like a music player's track, with Reset, the volume, Play/Pause and Fast
+/// Forward after it. The title opens the cart's details. With the slot empty there's nothing to
+/// play, but it can be muted before a ROM's loaded.
 fn player(self: *Ui, ctx: Context, frame: Frame) ?Action {
     var action: ?Action = null;
     const empty = frame.cart == null;
@@ -475,6 +480,11 @@ fn player(self: *Ui, ctx: Context, frame: Frame) ?Action {
             .size = .small,
             .disabled = empty,
         })) action = .reset;
+        // what it is, unlike Play/Pause, as a volume button goes
+        if (iconButton(ctx, .ID("Volume"), if (frame.muted) .muted else .volume, .{
+            .looks = ctx.theme.ghost,
+            .size = .small,
+        })) action = .mute;
         // what it'd do, Play while it's paused
         if (iconButton(ctx, .ID("PlayPause"), if (frame.paused) .play else .pause, .{
             .looks = ctx.theme.ghost,
@@ -558,6 +568,21 @@ test "Reset, Play/Pause and Fast Forward ask for what they do, but not with the 
     try std.testing.expectEqual(null, ui.cart_details);
 }
 
+test "the volume button mutes, with a ROM or without" {
+    const allocator = std.testing.allocator;
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
+    const rom: [0x8000]u8 = @splat(0);
+    var cart = try Cart.init(allocator, &rom);
+    defer cart.deinit();
+    var ui: Ui = .{ .bindings = .initFill(0), .shortcuts = .initFill(0) };
+
+    for ([_]?*const Cart{ &cart, null }) |in_slot| {
+        const mute = click(&ui, testFrame(in_slot), .ID("Volume"));
+        try std.testing.expect(mute != null and mute.? == .mute);
+    }
+}
+
 /// clay set up for a test's layouts, in memory of its own
 const TestClay = struct {
     memory: []u8,
@@ -592,6 +617,7 @@ fn testFrame(cart: ?*const Cart) Frame {
         .powered = cart != null,
         .paused = false,
         .fast_forward = false,
+        .muted = false,
         .dropping = false,
         .pointer = .{},
         .keys = .{},

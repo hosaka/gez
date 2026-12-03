@@ -26,6 +26,7 @@ pub const default_bindings: Bindings = .init(.{
 pub const default_shortcuts: Shortcuts = .init(.{
     .pause = code(.p),
     .fast_forward = code(.f),
+    .mute = code(.m),
     .reset = code(.r),
     .save_state = code(.s),
     .load_state = code(.l),

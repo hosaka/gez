@@ -17,6 +17,7 @@ pub const KeyName = *const fn (key: Key) []const u8;
 pub const Command = enum {
     pause,
     fast_forward,
+    mute,
     reset,
     save_state,
     load_state,

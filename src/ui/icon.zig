@@ -13,6 +13,8 @@ const Color = @import("theme.zig").Color;
 
 pub const Icon = enum {
     reset,
+    volume,
+    muted,
     play,
     pause,
     fast_forward,
@@ -21,6 +23,8 @@ pub const Icon = enum {
     pub fn source(self: Icon) [:0]const u8 {
         return switch (self) {
             .reset => @embedFile("../resources/icons/reset.svg"),
+            .volume => @embedFile("../resources/icons/volume.svg"),
+            .muted => @embedFile("../resources/icons/muted.svg"),
             .play => @embedFile("../resources/icons/play.svg"),
             .pause => @embedFile("../resources/icons/pause.svg"),
             .fast_forward => @embedFile("../resources/icons/fast-forward.svg"),
@@ -71,6 +75,8 @@ fn viewBox(comptime svg: []const u8) Size {
 
 test "icons are their viewBox's size" {
     try std.testing.expectEqual(Size{ .w = 8, .h = 7 }, Icon.reset.size());
+    try std.testing.expectEqual(Size{ .w = 10, .h = 7 }, Icon.volume.size());
+    try std.testing.expectEqual(Size{ .w = 9, .h = 7 }, Icon.muted.size());
     try std.testing.expectEqual(Size{ .w = 5, .h = 7 }, Icon.play.size());
     try std.testing.expectEqual(Size{ .w = 5, .h = 7 }, Icon.pause.size());
     try std.testing.expectEqual(Size{ .w = 9, .h = 7 }, Icon.fast_forward.size());
