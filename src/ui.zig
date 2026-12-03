@@ -16,6 +16,7 @@ const iconButton = @import("ui/button.zig").iconButton;
 const Icon = @import("ui/icon.zig").Icon;
 const ellipsis = @import("ui/ellipsis.zig");
 const isRomName = @import("ui/listing.zig").isRomName;
+const mascot = @import("ui/mascot.zig");
 const screen = @import("ui/screen.zig");
 pub const Settings = @import("ui/settings.zig");
 const Controls = @import("ui/controls.zig");
@@ -45,6 +46,7 @@ test {
     _ = @import("ui/dropdown.zig");
     _ = @import("ui/icon.zig");
     _ = @import("ui/ellipsis.zig");
+    _ = @import("ui/mascot.zig");
 }
 
 const rail_height = 44;
@@ -653,7 +655,7 @@ test "Reset, Play/Pause and Fast Forward ask for what they do, but not with the 
     try std.testing.expectEqual(null, ui.cart_details);
 }
 
-test "Open ROM opens the picker, from the rail with a ROM or without, and from the empty screen" {
+test "Open ROM opens the picker, from the rail with a ROM or without, and so does gezuana on the empty screen" {
     const allocator = std.testing.allocator;
     var clay: TestClay = try .init(allocator);
     defer clay.deinit(allocator);
@@ -666,7 +668,7 @@ test "Open ROM opens the picker, from the rail with a ROM or without, and from t
         const open = click(&ui, testFrame(in_slot), .ID("OpenRom"));
         try std.testing.expect(open != null and open.? == .open_picker);
     }
-    const open = click(&ui, testFrame(null), .ID("ScreenOpenRom"));
+    const open = click(&ui, testFrame(null), .ID("Gezuana"));
     try std.testing.expect(open != null and open.? == .open_picker);
 }
 
@@ -688,12 +690,49 @@ test "Open ROM ejects the cart that's in, or inserts one into the empty slot" {
     try std.testing.expect(!drawsIcon(empty, .eject));
 }
 
-/// Whether `which` is drawn anywhere in a layout
+test "gezuana's on the empty screen, and not over a game" {
+    const allocator = std.testing.allocator;
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
+    const rom: [0x8000]u8 = @splat(0);
+    var cart = try Cart.init(allocator, &rom);
+    defer cart.deinit();
+    var ui = testUi();
+
+    for (mascot.layers) |layer| {
+        try std.testing.expect(drawsPicture(ui.layout(testFrame(null)).commands, layer));
+        try std.testing.expect(!drawsPicture(ui.layout(testFrame(&cart)).commands, layer));
+    }
+}
+
+test "gezuana's in her own colours only while the pointer's over her" {
+    const allocator = std.testing.allocator;
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
+    var ui = testUi();
+
+    try std.testing.expect(!drawsPicture(ui.layout(testFrame(null)).commands, mascot.picture));
+    const box = cl.getElementData(.ID("Gezuana")).bounding_box;
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    cl.setPointerState(.{ .x = x, .y = y }, false);
+    var over = testFrame(null);
+    over.pointer = .{ .x = x, .y = y };
+    const commands = ui.layout(over).commands;
+    try std.testing.expect(drawsPicture(commands, mascot.picture));
+    for (mascot.layers) |layer| try std.testing.expect(!drawsPicture(commands, layer));
+}
+
 fn drawsIcon(commands: []const cl.RenderCommand, which: Icon) bool {
+    return drawsPicture(commands, which.source());
+}
+
+/// Whether the SVG `source` is drawn anywhere in a layout
+fn drawsPicture(commands: []const cl.RenderCommand, source: [:0]const u8) bool {
     for (commands) |command| {
         if (command.command_type != .image) continue;
         const data = command.render_data.image.image_data orelse continue;
-        if (@intFromPtr(data) == @intFromPtr(which.source().ptr)) return true;
+        if (@intFromPtr(data) == @intFromPtr(source.ptr)) return true;
     }
     return false;
 }

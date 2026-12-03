@@ -5,7 +5,7 @@ const std = @import("std");
 const cl = @import("zclay");
 
 const Context = @import("context.zig").Context;
-const iconButton = @import("button.zig").iconButton;
+const mascot = @import("mascot.zig");
 const theme = @import("theme.zig");
 
 pub const Screen = struct {
@@ -38,7 +38,7 @@ pub fn fit(area: cl.Dimensions, width: u16, height: u16) u16 {
     return @intFromFloat(@max(1, @floor(@min(across, down))));
 }
 
-/// Returns true when the empty screen's Open ROM is clicked
+/// Returns true when gezuana's clicked on the empty screen, to open a ROM
 pub fn screen(ctx: Context, s: Screen) bool {
     const width: f32 = @floatFromInt(@as(u32, s.width) * s.scale);
     const height: f32 = @floatFromInt(@as(u32, s.height) * s.scale);
@@ -87,19 +87,12 @@ pub fn screen(ctx: Context, s: Screen) bool {
                 dropOverlay(ctx);
             });
         } else {
-            // the empty slot, said on the screen in its own shades
             cl.UI()(.{
                 .id = .ID("Screen"),
-                .layout = .{
-                    .direction = .top_to_bottom,
-                    .sizing = .{ .w = .fixed(width), .h = .fixed(height) },
-                    .child_alignment = .center,
-                    .child_gap = 12,
-                },
+                .layout = .{ .sizing = .{ .w = .fixed(width), .h = .fixed(height) }, .child_alignment = .center },
                 .background_color = ctx.lcd[0],
             })({
-                cl.text("Load ROM", ctx.text(.body, ctx.lcd[2]));
-                open_rom = iconButton(ctx, .ID("ScreenOpenRom"), .insert, .{ .looks = theme.lcdButton(ctx.lcd), .size = .large });
+                open_rom = mascot.gezuana(ctx, .ID("Gezuana"), s.scale);
             });
         }
     });

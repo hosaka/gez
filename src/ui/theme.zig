@@ -99,15 +99,6 @@ pub const scrim: Color = .{ 0, 0, 0, 90 };
 /// it's the DMG's own red (raylib's RED).
 pub const led_on: Color = .{ 230, 41, 55, 255 };
 
-/// A button drawn on the screen itself, in its shades (lightest first)
-pub fn lcdButton(lcd: [4]Color) ButtonLooks {
-    return .{
-        .rest = .{ .fill = clear, .edge = lcd[2], .text = lcd[2] },
-        .hovered = .{ .fill = lcd[1], .edge = lcd[3], .text = lcd[3] },
-        .pressed = .{ .fill = lcd[2], .edge = lcd[3], .text = lcd[0] },
-    };
-}
-
 /// The body text's size the settings start with, and that fixed widths are laid out for
 pub const default_font_size = 18;
 

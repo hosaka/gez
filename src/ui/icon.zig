@@ -67,7 +67,7 @@ pub fn scaleFor(text_size: u16) u16 {
 }
 
 /// The width and height of the SVG's viewBox, which starts at 0 0
-fn viewBox(comptime svg: []const u8) Size {
+pub fn viewBox(comptime svg: []const u8) Size {
     @setEvalBranchQuota(10_000);
     const key = "viewBox=\"";
     const start = (std.mem.indexOf(u8, svg, key) orelse @compileError("an icon needs a viewBox")) + key.len;
