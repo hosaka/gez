@@ -37,3 +37,8 @@ zig build headless -- roms/test/blargg/halt_bug.gb # single ROM results
 # Credits
 
 - [SameBoy](https://github.com/LIJI32/SameBoy) DMG bootrom by Lior Halphon, [MIT](src/bootroms/LICENSE-SameBoy)
+- [clay](https://github.com/nicbarker/clay) UI layout by Nic Barker, [zlib](https://github.com/nicbarker/clay/blob/main/LICENSE.md)
+- [miniaudio](https://github.com/mackron/miniaudio) sound playback by David Reid, [public domain or MIT-0](https://github.com/mackron/miniaudio/blob/master/LICENSE)
+- [nanosvg](https://github.com/memononen/nanosvg) SVG parser and rasterizer by Mikko Mononen, [zlib](https://github.com/memononen/nanosvg/blob/master/LICENSE.txt)
+- [raylib](https://github.com/raysan5/raylib) windowing, input and drawing by Ramon Santamaria, [zlib](https://github.com/raysan5/raylib/blob/master/LICENSE)
+- [zig-clap](https://github.com/Hejsil/zig-clap) command line parsing by Jimmi Holst Christensen, [MIT](https://github.com/Hejsil/zig-clap/blob/master/LICENSE)
