@@ -78,6 +78,11 @@ pub fn build(b: *std.Build) void {
     // zig-clap, for the command line
     exe_mod.addImport("clap", b.dependency("clap", .{}).module("clap"));
 
+    // nanosvg, which draws the icons and art from their SVGs
+    const nanosvg_dep = b.dependency("nanosvg", .{});
+    exe_mod.addIncludePath(nanosvg_dep.path("src"));
+    exe_mod.addCSourceFile(.{ .file = b.path("src/render/nanosvg.c") });
+
     // The bootrom gez runs unless it's given another, built into gez.
     const bootrom = b.option(
         std.Build.LazyPath,
@@ -105,13 +110,13 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(exe);
 
     // gez finds its resources next to itself, the way they're laid out installed:
-    // <prefix>/bin/gez and <prefix>/share/gez/resources (zig-out for a local build).
+    // <prefix>/bin/gez and <prefix>/share/gez/resources (zig-out for a local build). What's
+    // built into the executable isn't installed.
     b.installDirectory(.{
         .source_dir = b.path("src/resources"),
         .install_dir = .{ .custom = "share/gez" },
         .install_subdir = "resources",
-        // the built-in font's in the executable
-        .exclude_extensions = &.{"RobotoMono-Regular.ttf"},
+        .exclude_extensions = builtInResources(b),
     });
 
     // ZLS Build-On-Save. Re-defining the same executable but
@@ -253,6 +258,25 @@ const LinuxDisplay = enum {
         };
     }
 };
+
+/// What's in src/resources that's built into gez: the built-in font, and the icons
+/// with their directory. An install leaves these out.
+fn builtInResources(b: *std.Build) []const []const u8 {
+    const io = b.graph.io;
+    var paths: std.ArrayList([]const u8) = .empty;
+    paths.appendSlice(b.allocator, &.{ "RobotoMono-Regular.ttf", "icons" }) catch @panic("OOM");
+
+    var dir = b.root.openDir(io, "src/resources/icons", .{ .iterate = true }) catch |err|
+        std.debug.panic("can't read src/resources/icons: {t}", .{err});
+    defer dir.close(io);
+    // build.zig's output is cached, this makes zig run it again when icons are added or removed
+    b.dependOnDirectoryContents(b.path("src/resources/icons"));
+    var entries = dir.iterate();
+    while (entries.next(io) catch |err| std.debug.panic("can't read src/resources/icons: {t}", .{err})) |entry| {
+        paths.append(b.allocator, b.fmt("icons/{s}", .{entry.name})) catch @panic("OOM");
+    }
+    return paths.items;
+}
 
 /// A zig file with a test for every .gb in roms/test.
 fn romTestsSource(b: *std.Build) []const u8 {

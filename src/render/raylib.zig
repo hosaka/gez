@@ -1,17 +1,23 @@
-//! Draws clay's layout with raylib, with the Game Boy's screen in it.
+//! Draws clay's layout with raylib, with the Game Boy's screen and SVG pictures in it.
 
 const std = @import("std");
 const cl = @import("zclay");
 const rl = @import("raylib");
 const clay_raylib = @import("renderer_raylib");
 const Ppu = @import("../ppu.zig").Ppu;
+const nanosvg = @import("nanosvg.zig");
 
 pub const Renderer = @This();
+
+const log = std.log.scoped(.render);
 
 /// Fonts used for text rendering and `measureText`, indexed by clay's `font_id`. They're
 /// clay_raylib's, so they're the same for every renderer.
 pub const fonts = &clay_raylib.fonts;
 pub const measureText = clay_raylib.measureText;
+
+/// for drawing the SVGs
+gpa: std.mem.Allocator,
 
 /// The colour used for each DMG shade (indexed by `Ppu.Shade`), the palette's
 shades: [4]rl.Color = @splat(rl.Color.white),
@@ -20,6 +26,36 @@ shades: [4]rl.Color = @splat(rl.Color.white),
 screen_texture: ?rl.Texture2D = null,
 /// The PPU framebuffer converted to colours, in the R8G8B8A8 layout the texture was created with
 screen_pixels: [@as(usize, Ppu.ScreenWidth) * Ppu.ScreenHeight]rl.Color = undefined,
+
+/// The SVGs drawn so far, each at the sizes it's been drawn at
+pictures: [max_pictures]Picture = undefined,
+picture_count: usize = 0,
+
+/// An SVG drawn at a size, as a texture
+const Picture = struct {
+    source: [*:0]const u8,
+    width: u32,
+    height: u32,
+    /// drawn from its shapes alone, in white, to be tinted
+    shape_only: bool,
+    /// null for one that couldn't be drawn, so it isn't tried again every frame
+    texture: ?rl.Texture2D,
+};
+
+/// A few for each icon, more than enough while the font size settles. Past that they're all
+/// drawn again.
+const max_pictures = 32;
+
+pub fn init(gpa: std.mem.Allocator) Renderer {
+    return .{ .gpa = gpa };
+}
+
+/// Before the window closes, the textures go with it
+pub fn deinit(self: *Renderer) void {
+    self.forgetPictures();
+    if (self.screen_texture) |texture| rl.unloadTexture(texture);
+    self.screen_texture = null;
+}
 
 /// The palette to draw the screen in, its shades lightest first
 pub fn setPalette(self: *Renderer, shades: [4]cl.Color) void {
@@ -33,6 +69,7 @@ pub fn draw(self: *Renderer, render_commands: []const cl.RenderCommand) void {
         .rectangle => drawRectangle(render_command),
         .border => drawBorder(render_command),
         .text => drawText(render_command),
+        .image => self.drawImage(render_command),
         .custom => self.drawCustom(render_command),
         .scissor_start => clips.push(snap(render_command.bounding_box)),
         .scissor_end => clips.pop(),
@@ -200,6 +237,60 @@ fn drawText(render_command: *const cl.RenderCommand) void {
         const advance: f32 = if (font.glyphs[index].advanceX != 0) @floatFromInt(font.glyphs[index].advanceX) else font.recs[index].width;
         x += advance * scale + letter_spacing;
     }
+}
+
+/// An image's data is its SVG's source, ending in a 0. With a colour it's drawn in that colour
+/// from its shapes alone, like an icon, without one in its own colours.
+fn drawImage(self: *Renderer, render_command: *const cl.RenderCommand) void {
+    const config = render_command.render_data.image;
+    const source: [*:0]const u8 = @ptrCast(config.image_data orelse return);
+    const rect = snap(render_command.bounding_box);
+    if (rect.width < 1 or rect.height < 1) return;
+    // clay's way of saying there's no colour
+    const tinted = !std.mem.eql(f32, &config.background_color, &.{ 0, 0, 0, 0 });
+    const texture = self.picture(source, @intFromFloat(rect.width), @intFromFloat(rect.height), tinted) orelse return;
+    const tint = if (tinted) clay_raylib.raylibColorFromClayColor(config.background_color) else rl.Color.white;
+    // pixel for pixel, it's drawn at its size
+    rl.drawTextureV(texture, .{ .x = rect.x, .y = rect.y }, tint);
+}
+
+/// The SVG drawn at the size, drawing it the first time it's that size
+fn picture(self: *Renderer, source: [*:0]const u8, width: u32, height: u32, shape_only: bool) ?rl.Texture2D {
+    for (self.pictures[0..self.picture_count]) |drawn| {
+        if (drawn.source == source and drawn.width == width and drawn.height == height and drawn.shape_only == shape_only) return drawn.texture;
+    }
+    if (self.picture_count == self.pictures.len) self.forgetPictures();
+    const texture = drawSvg(self.gpa, std.mem.span(source), width, height, shape_only) catch |err| missing: {
+        log.err("can't draw an SVG at {d}×{d}: {t}", .{ width, height, err });
+        break :missing null;
+    };
+    self.pictures[self.picture_count] = .{ .source = source, .width = width, .height = height, .shape_only = shape_only, .texture = texture };
+    self.picture_count += 1;
+    return texture;
+}
+
+fn forgetPictures(self: *Renderer) void {
+    for (self.pictures[0..self.picture_count]) |drawn| {
+        if (drawn.texture) |texture| rl.unloadTexture(texture);
+    }
+    self.picture_count = 0;
+}
+
+fn drawSvg(gpa: std.mem.Allocator, source: []const u8, width: u32, height: u32, shape_only: bool) !rl.Texture2D {
+    const pixels = try nanosvg.rasterize(gpa, source, width, height);
+    defer gpa.free(pixels);
+    // white, for the tint to colour
+    if (shape_only) {
+        var i: usize = 0;
+        while (i < pixels.len) : (i += 4) @memset(pixels[i..][0..3], 255);
+    }
+    return rl.loadTextureFromImage(.{
+        .data = pixels.ptr,
+        .width = @intCast(width),
+        .height = @intCast(height),
+        .mipmaps = 1,
+        .format = .uncompressed_r8g8b8a8,
+    });
 }
 
 fn fontFromId(font_id: u16) rl.Font {

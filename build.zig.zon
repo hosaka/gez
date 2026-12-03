@@ -79,6 +79,10 @@
             .url = "https://github.com/Hejsil/zig-clap/archive/refs/tags/0.13.0.tar.gz",
             .hash = "clap-0.13.0-oBajB4XpAQDFFwkiIozDJLhwuw9fNbXmKCDt9auWzzWr",
         },
+        .nanosvg = .{
+            .url = "git+https://github.com/memononen/nanosvg#239e102ec2c691f2902e20ace2ed36ee4a35cfe6",
+            .hash = "N-V-__8AAE5yBwD_bLZNt1HvBZCk6poKiYnxBFzEuwomFCsa",
+        },
     },
 
     // Specifies the set of files and directories that are included in this package.

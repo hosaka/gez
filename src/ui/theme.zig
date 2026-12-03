@@ -84,6 +84,11 @@ pub const ButtonLooks = struct {
 
 pub const clear: Color = .{ 0, 0, 0, 0 };
 
+/// A colour for something that can't be used, faded into what's behind it
+pub fn faded(color: Color) Color {
+    return .{ color[0], color[1], color[2], color[3] * 0.4 };
+}
+
 /// Over everything behind a dialog, dimming it
 pub const scrim: Color = .{ 0, 0, 0, 90 };
 

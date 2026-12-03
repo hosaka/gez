@@ -1,5 +1,6 @@
-//! The window's UI: the Game Boy's screen in the middle, with a quiet rail along the top for
-//! the cart's title and the emulator's controls. Its components are in ui/.
+//! The window's UI: the Game Boy's screen in the middle, with a quiet rail along the top. On its
+//! left the cart's title and the buttons that play it, like a music player's, and on its right
+//! the emulator's own controls. Its components are in ui/.
 
 const std = @import("std");
 const cl = @import("zclay");
@@ -10,6 +11,9 @@ pub const Keys = @import("ui/keys.zig").Keys;
 const Picker = @import("ui/picker.zig");
 const Pointer = @import("ui/pointer.zig");
 const button = @import("ui/button.zig").button;
+const button_padding = @import("ui/button.zig").padding;
+const iconButton = @import("ui/button.zig").iconButton;
+const ellipsis = @import("ui/ellipsis.zig");
 const isRomName = @import("ui/listing.zig").isRomName;
 const screen = @import("ui/screen.zig");
 const Settings = @import("ui/settings.zig").Settings;
@@ -34,9 +38,13 @@ test {
     _ = @import("ui/licensees.zig");
     _ = @import("ui/screen.zig");
     _ = @import("ui/dropdown.zig");
+    _ = @import("ui/icon.zig");
+    _ = @import("ui/ellipsis.zig");
 }
 
 const rail_height = 44;
+/// the cart's title's, wide enough for all 16 of a title's characters at the default font size
+const title_width = 190;
 /// how long a notice stays in place of the cart's title
 const notice_seconds = 5;
 
@@ -45,6 +53,12 @@ pub const Action = union(enum) {
     open_picker,
     /// a ROM that was picked, or dropped on the window
     load: []const u8,
+    /// Reset was clicked, the console's switched off and on again
+    reset,
+    /// Play/Pause was clicked, the emulator stops or carries on
+    pause,
+    /// Fast Forward was clicked, the emulator runs as fast as it can or goes back to normal speed
+    fast_forward,
     quit,
 };
 
@@ -109,6 +123,8 @@ dropped: ?[]const u8 = null,
 notice: [160]u8 = undefined,
 notice_len: usize = 0,
 notice_until: f64 = 0,
+/// the cart's title, cut short to fit if it has to be
+title_label: [32]u8 = undefined,
 pointer: Pointer = .{},
 /// what the screen was drawn at in the last frame, where a screen that fits the window rescales
 /// from
@@ -263,10 +279,8 @@ pub fn drop(self: *Ui, now: f64, path: []const u8) void {
     self.closePicker();
 }
 
-/// Shows a message in place of the cart's title for a few seconds, closing the drop-down that
-/// hangs from the title
+/// Shows a message on the rail for a few seconds
 pub fn notify(self: *Ui, now: f64, comptime format: []const u8, args: anytype) void {
-    self.cart_details = null;
     const message = std.fmt.bufPrint(&self.notice, format, args) catch blk: {
         const cut = "…";
         @memcpy(self.notice[self.notice.len - cut.len ..], cut);
@@ -381,29 +395,14 @@ fn rail(self: *Ui, ctx: Context, frame: Frame) ?Action {
         .background_color = ctx.theme.background,
         .floating = .{ .attach_to = .to_parent, .z_index = 10 },
     })({
+        if (self.player(ctx, frame)) |player_action| action = player_action;
+
+        // a notice in the room that's left
         cl.UI()(.{
-            .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 12, .child_alignment = .{ .y = .center } },
+            .layout = .{ .sizing = .{ .w = .grow }, .child_alignment = .{ .y = .center } },
             .clip = .{ .horizontal = true },
         })({
-            if (frame.now < self.notice_until) {
-                railText(ctx, self.notice[0..self.notice_len]);
-            } else if (frame.cart) |cart| {
-                // the cart's drop-down hangs off its title, homebrew sometimes leaves it empty
-                const title = cart.title();
-                cl.UI()(.{ .id = CartDetails.anchorId() })({
-                    if (button(ctx, cartButtonId(), if (title.len == 0) "Untitled" else title, .{ .looks = ctx.theme.ghost, .size = .small, .selected = self.cart_details != null })) {
-                        self.cart_details = if (self.cart_details == null) .{} else null;
-                    }
-                    if (self.cart_details) |*details| details.popover(ctx, cart);
-                });
-            } else {
-                railText(ctx, "No ROM");
-            }
-            if (frame.paused) {
-                cl.text("Paused", ctx.text(.small, ctx.theme.text));
-            } else if (frame.fast_forward) {
-                cl.text("Fast forward", ctx.text(.small, ctx.theme.text));
-            }
+            if (frame.now < self.notice_until) railText(ctx, self.notice[0..self.notice_len]);
         });
 
         if (button(ctx, .ID("LoadRom"), "Load ROM", .{ .looks = ctx.theme.ghost, .selected = self.picker != null })) {
@@ -446,6 +445,52 @@ fn rail(self: *Ui, ctx: Context, frame: Frame) ?Action {
     return action;
 }
 
+/// The cart's title, like a music player's track, with Reset, Play/Pause and Fast Forward after
+/// it. The title opens the cart's details. With the slot empty there's nothing to play.
+fn player(self: *Ui, ctx: Context, frame: Frame) ?Action {
+    var action: ?Action = null;
+    const empty = frame.cart == null;
+    cl.UI()(.{ .layout = .{ .child_gap = 4, .child_alignment = .{ .y = .center } } })({
+        // the cart's drop-down hangs off its title, homebrew sometimes leaves it empty
+        cl.UI()(.{ .id = CartDetails.anchorId() })({
+            const title = if (frame.cart) |cart| if (cart.title().len == 0) "Untitled" else cart.title() else "No ROM";
+            const width = ctx.scaled(title_width);
+            var config = ctx.text(.small, ctx.theme.text);
+            const label = ellipsis.fit(ctx.measure_text, &config, title, width - 2 * button_padding, &self.title_label);
+            if (button(ctx, cartButtonId(), label, .{
+                .looks = ctx.theme.secondary,
+                .size = .small,
+                .width = width,
+                .selected = self.cart_details != null,
+                .disabled = empty,
+            })) {
+                self.cart_details = if (self.cart_details == null) .{} else null;
+            }
+            if (frame.cart) |cart| if (self.cart_details) |*details| details.popover(ctx, cart);
+        });
+
+        // back to the start, like a music player's
+        if (iconButton(ctx, .ID("Reset"), .reset, .{
+            .looks = ctx.theme.ghost,
+            .size = .small,
+            .disabled = empty,
+        })) action = .reset;
+        // what it'd do, Play while it's paused
+        if (iconButton(ctx, .ID("PlayPause"), if (frame.paused) .play else .pause, .{
+            .looks = ctx.theme.ghost,
+            .size = .small,
+            .disabled = empty,
+        })) action = .pause;
+        if (iconButton(ctx, .ID("FastForward"), .fast_forward, .{
+            .looks = ctx.theme.ghost,
+            .size = .small,
+            .selected = frame.fast_forward,
+            .disabled = empty,
+        })) action = .fast_forward;
+    });
+    return action;
+}
+
 /// Text on the rail where a button might be, lined up with the button's label
 fn railText(ctx: Context, text: []const u8) void {
     cl.UI()(.{ .layout = .{ .padding = .{ .left = 12 } } })({
@@ -472,12 +517,8 @@ fn clickedOutside(frame: Frame, popover_id: cl.ElementId, button_id: cl.ElementI
 
 test "the drop-downs hang as far below the rail, whichever size their button is" {
     const allocator = std.testing.allocator;
-    // clay keeps its state in it, so it's no use once the test's over
-    const memory = try allocator.alloc(u8, cl.minMemorySize());
-    defer allocator.free(memory);
-    _ = cl.initialize(.init(memory), .{ .w = 800, .h = 450 }, .{});
-    cl.setMeasureTextFunction(void, {}, testMeasureText);
-
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
     const rom: [0x8000]u8 = @splat(0);
     var cart = try Cart.init(allocator, &rom);
     defer cart.deinit();
@@ -486,31 +527,98 @@ test "the drop-downs hang as far below the rail, whichever size their button is"
     var ui: Ui = .{ .bindings = .initFill(0), .shortcuts = .initFill(0) };
     ui.cart_details = .{};
     ui.controls = .{ .bindings = ui.bindings, .shortcuts = ui.shortcuts };
-    var picture: u8 = 0;
-    _ = ui.layout(.{
-        .width = 800,
-        .height = 450,
-        .now = 0,
-        .picture = &picture,
-        .screen_width = 160,
-        .screen_height = 144,
-        .cart = &cart,
-        .powered = true,
-        .paused = false,
-        .fast_forward = false,
-        .dropping = false,
-        .pointer = .{ .x = 0, .y = 0, .down = false, .pressed = false, .released = false },
-        .keys = .{},
-        .key_pressed = null,
-        .shortcut_key = null,
-        .key_name = testKeyName,
-        .measure_text = testMeasureText,
-    });
+    _ = ui.layout(testFrame(&cart));
 
     const cart_top = cl.getElementData(CartDetails.popoverId()).bounding_box.y;
     const controls_top = cl.getElementData(Controls.popoverId()).bounding_box.y;
     try std.testing.expect(cart_top > rail_height);
     try std.testing.expectEqual(controls_top, cart_top);
+}
+
+test "Reset, Play/Pause and Fast Forward ask for what they do, but not with the slot empty" {
+    const allocator = std.testing.allocator;
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
+    const rom: [0x8000]u8 = @splat(0);
+    var cart = try Cart.init(allocator, &rom);
+    defer cart.deinit();
+    var ui: Ui = .{ .bindings = .initFill(0), .shortcuts = .initFill(0) };
+
+    const reset = click(&ui, testFrame(&cart), .ID("Reset"));
+    try std.testing.expect(reset != null and reset.? == .reset);
+    const pause = click(&ui, testFrame(&cart), .ID("PlayPause"));
+    try std.testing.expect(pause != null and pause.? == .pause);
+    const fast_forward = click(&ui, testFrame(&cart), .ID("FastForward"));
+    try std.testing.expect(fast_forward != null and fast_forward.? == .fast_forward);
+
+    try std.testing.expectEqual(null, click(&ui, testFrame(null), .ID("Reset")));
+    try std.testing.expectEqual(null, click(&ui, testFrame(null), .ID("PlayPause")));
+    try std.testing.expectEqual(null, click(&ui, testFrame(null), .ID("FastForward")));
+    _ = click(&ui, testFrame(null), cartButtonId());
+    try std.testing.expectEqual(null, ui.cart_details);
+}
+
+/// clay set up for a test's layouts, in memory of its own
+const TestClay = struct {
+    memory: []u8,
+
+    fn init(allocator: std.mem.Allocator) !TestClay {
+        const memory = try allocator.alloc(u8, cl.minMemorySize());
+        _ = cl.initialize(.init(memory), .{ .w = 800, .h = 450 }, .{});
+        cl.setMeasureTextFunction(void, {}, testMeasureText);
+        return .{ .memory = memory };
+    }
+
+    /// clay's context is in the memory, the next test mustn't find it there
+    fn deinit(self: TestClay, allocator: std.mem.Allocator) void {
+        cl.setCurrentContext(null);
+        allocator.free(self.memory);
+    }
+};
+
+/// The default window with `cart` in the slot, switched on, and nothing pressed
+fn testFrame(cart: ?*const Cart) Frame {
+    const screen_picture = struct {
+        var byte: u8 = 0;
+    };
+    return .{
+        .width = 800,
+        .height = 450,
+        .now = 0,
+        .picture = &screen_picture.byte,
+        .screen_width = 160,
+        .screen_height = 144,
+        .cart = cart,
+        .powered = cart != null,
+        .paused = false,
+        .fast_forward = false,
+        .dropping = false,
+        .pointer = .{},
+        .keys = .{},
+        .key_pressed = null,
+        .shortcut_key = null,
+        .key_name = testKeyName,
+        .measure_text = testMeasureText,
+    };
+}
+
+/// Clicks the middle of the element where `frame` lays it out: the button goes down in one frame
+/// and comes up in the next. What the UI asked for as it came up.
+fn click(ui: *Ui, frame: Frame, id: cl.ElementId) ?Action {
+    _ = ui.layout(frame);
+    const box = cl.getElementData(id).bounding_box;
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+
+    cl.setPointerState(.{ .x = x, .y = y }, true);
+    var down = frame;
+    down.pointer = .{ .x = x, .y = y, .down = true, .pressed = true };
+    _ = ui.layout(down);
+
+    cl.setPointerState(.{ .x = x, .y = y }, false);
+    var up = frame;
+    up.pointer = .{ .x = x, .y = y, .released = true };
+    return ui.layout(up).action;
 }
 
 fn testMeasureText(text: []const u8, config: *cl.TextElementConfig, _: void) cl.Dimensions {

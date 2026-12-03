@@ -13,7 +13,7 @@ const input = @import("./input/raylib.zig");
 const Resources = @import("./resources.zig");
 
 var gameboy: gb.Gameboy = undefined;
-var renderer: Renderer = .{};
+var renderer: Renderer = undefined;
 var interface: ui.Ui = .{ .bindings = input.default_bindings, .shortcuts = input.default_shortcuts };
 
 const log = std.log.scoped(.gez);
@@ -38,6 +38,7 @@ test {
     _ = input;
     _ = Resources;
     _ = @import("./png.zig");
+    _ = @import("./render/nanosvg.zig");
     _ = @import("./testrom.zig");
 }
 
@@ -465,6 +466,8 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
     rl.setConfigFlags(.{ .msaa_4x_hint = true, .window_resizable = true });
     rl.initWindow(windowWidth, windowHeight, "gez");
     defer rl.closeWindow();
+    renderer = .init(allocator);
+    defer renderer.deinit();
     rl.setTargetFPS(60);
     rl.setExitKey(.null);
 
@@ -502,7 +505,7 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
             .pause => paused = !paused,
             .fast_forward => fast_forward = !fast_forward,
             .reset => {
-                slot.reset() catch |err| interface.notify(rl.getTime(), "Can't reset, {t}", .{err});
+                reset(slot);
                 paused = false;
             },
             .save_state => saveState(allocator, io, slot),
@@ -618,8 +621,19 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
             .load => |path| if (openRom(allocator, io, slot, path)) {
                 paused = false;
             },
+            .reset => {
+                reset(slot);
+                paused = false;
+            },
+            .pause => paused = !paused,
+            .fast_forward => fast_forward = !fast_forward,
         };
     }
+}
+
+/// Switches the console off and on again with the same cart, and says why not when it can't
+fn reset(slot: *Slot) void {
+    slot.reset() catch |err| interface.notify(rl.getTime(), "Can't reset, {t}", .{err});
 }
 
 /// The keys pressed since the last frame, for the UI.
