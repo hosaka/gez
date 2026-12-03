@@ -1,5 +1,5 @@
-//! Which key plays each of the Game Boy's buttons. Keys are the input backend's key codes, and
-//! the backend names them.
+//! Which key, and which of the gamepad's buttons, plays each of the Game Boy's buttons. Keys and
+//! gamepad buttons are the input backend's codes, and the backend names them.
 
 const std = @import("std");
 
@@ -12,6 +12,14 @@ pub const Bindings = std.EnumArray(Button, Key);
 
 /// The key's name, for showing it
 pub const KeyName = *const fn (key: Key) []const u8;
+
+/// The backend's code for one of the gamepad's buttons
+pub const PadButton = u8;
+
+pub const PadBindings = std.EnumArray(Button, PadButton);
+
+/// The gamepad button's name, for showing it
+pub const PadButtonName = *const fn (button: PadButton) []const u8;
 
 /// gez's own commands, each on a key that's pressed with Ctrl
 pub const Command = enum {
@@ -30,3 +38,10 @@ pub const Command = enum {
 };
 
 pub const Shortcuts = std.EnumArray(Command, Key);
+
+/// Every binding, the Game Boy's buttons' on keys and gamepad buttons and gez's commands'
+pub const InputMap = struct {
+    bindings: Bindings,
+    pad_bindings: PadBindings,
+    shortcuts: Shortcuts,
+};

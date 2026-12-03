@@ -14,7 +14,12 @@ const Resources = @import("./resources.zig");
 
 var gameboy: gb.Gameboy = undefined;
 var renderer: Renderer = undefined;
-var interface: ui.Ui = .{ .bindings = input.default_bindings, .shortcuts = input.default_shortcuts };
+var interface: ui.Ui = .{
+    .bindings = input.defaults.bindings,
+    .pad_bindings = input.defaults.pad_bindings,
+    .shortcuts = input.defaults.shortcuts,
+    .defaults = input.defaults,
+};
 
 const log = std.log.scoped(.gez);
 var log_level: std.log.Level = .warn;
@@ -495,6 +500,8 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
 
     var paused = false;
     var fast_forward = false;
+    // the gamepads' names, for the UI each frame
+    var pad_names: [input.max_pads][]const u8 = undefined;
 
     while (!rl.windowShouldClose()) {
         // taken once a frame, for both the Game Boy and the UI
@@ -550,7 +557,7 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
 
         if (!paused) {
             // the keyboard's the UI's while the picker's open
-            gameboy.setButtons(if (interface.capturesKeys()) .empty else input.held(presses, interface.bindings));
+            gameboy.setButtons(if (interface.capturesKeys()) .empty else input.held(presses, interface.bindings, interface.pad_bindings));
             if (fast_forward) fastForward(&gameboy) else gameboy.tick(delta_sec);
             slot.autosave(io) catch interface.notify(rl.getTime(), "Can't save {s}", .{std.fs.path.basename(slot.save_path.?)});
 
@@ -588,6 +595,9 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot)
             .key_pressed = presses.first(),
             .shortcut_key = presses.firstExceptCtrl(),
             .key_name = input.keyName,
+            .pad_pressed = input.padPressed(),
+            .pads = input.padNames(&pad_names),
+            .pad_button_name = input.padButtonName,
             .measure_text = Renderer.measureText,
         });
 

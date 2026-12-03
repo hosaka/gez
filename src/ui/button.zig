@@ -1,5 +1,5 @@
 //! A pill-shaped button with a text label, like the DMG's Start and Select, or with an icon, like
-//! a music player's.
+//! a music player's. One that opens a list to pick from has a triangle pointing down at its end.
 
 const cl = @import("zclay");
 
@@ -44,6 +44,8 @@ pub const Size = enum {
 
 /// between a label and the ends of its button
 pub const padding = 12;
+/// between a picker's label and its triangle
+const caret_gap = 8;
 
 pub const Options = struct {
     looks: theme.ButtonLooks,
@@ -66,9 +68,22 @@ pub fn iconButton(ctx: Context, id: cl.ElementId, which: Icon, options: Options)
     return frame(ctx, id, .{ .icon = which }, options);
 }
 
+/// For opening a list to pick from: what's picked on the left, and a triangle pointing down on
+/// the right. Returns true when it's clicked.
+pub fn pickerButton(ctx: Context, id: cl.ElementId, label: []const u8, options: Options) bool {
+    return frame(ctx, id, .{ .picker = label }, options);
+}
+
+/// How wide a picker's label can be for the picker to be `width` wide
+pub fn pickerLabelRoom(ctx: Context, size: Size, width: f32) f32 {
+    const caret: f32 = @floatFromInt(Icon.caret.size().w * icon.scaleFor(size.text().size(ctx.font_size)));
+    return width - 2 * padding - caret_gap - caret;
+}
+
 const Content = union(enum) {
     text: []const u8,
     icon: Icon,
+    picker: []const u8,
 };
 
 fn frame(ctx: Context, id: cl.ElementId, content: Content, options: Options) bool {
@@ -94,6 +109,12 @@ fn frame(ctx: Context, id: cl.ElementId, content: Content, options: Options) boo
                 .child_alignment = .center,
             },
             .icon => .{ .sizing = .{ .w = .fixed(@floatFromInt(options.size.iconWidth())), .h = .fixed(height) }, .child_alignment = .center },
+            .picker => .{
+                .sizing = .{ .w = if (options.width) |width| .fitMinMax(.{ .min = width }) else .fit, .h = .fixed(height) },
+                .padding = .axes(0, padding),
+                .child_gap = caret_gap,
+                .child_alignment = .{ .y = .center },
+            },
         },
         .background_color = look.fill,
         .corner_radius = .all(height / 2),
@@ -103,6 +124,13 @@ fn frame(ctx: Context, id: cl.ElementId, content: Content, options: Options) boo
         switch (content) {
             .text => |label| cl.text(label, ctx.text(style, look.text)),
             .icon => |which| icon.icon(which, icon.scaleFor(style.size(ctx.font_size)), look.text),
+            .picker => |label| {
+                // what's left over goes after the label, the triangle's at the end
+                cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow } } })({
+                    cl.text(label, ctx.text(style, look.text));
+                });
+                icon.icon(.caret, icon.scaleFor(style.size(ctx.font_size)), look.text);
+            },
         }
     });
     return interaction.clicked;

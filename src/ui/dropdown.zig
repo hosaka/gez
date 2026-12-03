@@ -10,7 +10,11 @@ const button = @import("button.zig").button;
 const ButtonSize = @import("button.zig").Size;
 const Text = @import("theme.zig").Text;
 
-pub const Choice = enum { none, cancel, save };
+/// Reset puts what the drop-down edits back as it starts in the draft, Cancel and Save are as
+/// they say
+pub const Choice = enum { none, reset, cancel, save };
+
+pub const FooterIds = struct { reset: cl.ElementId, cancel: cl.ElementId, save: cl.ElementId };
 
 /// above the rail it hangs from
 pub const z_index = 100;
@@ -98,14 +102,20 @@ test "a drop-down wider than the window keeps its left edge inside" {
     try std.testing.expectEqual(window_margin - 300, across(anchor, 512, .left, 400));
 }
 
-/// Cancel and Save, at the drop-down's foot, with a hint about its keys next to them
-pub fn footer(ctx: Context, hint: ?[]const u8, cancel_id: cl.ElementId, save_id: cl.ElementId) Choice {
+/// Reset on the left of the drop-down's foot, Cancel and Save on the right, with a hint about
+/// its keys in the middle. Reset can't be clicked when there's nothing to put back.
+pub fn footer(ctx: Context, hint: ?[]const u8, can_reset: bool, ids: FooterIds) Choice {
     var choice: Choice = .none;
     cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 8, .child_alignment = .{ .y = .center } } })({
+        // the sides grow to be as wide as each other, so the hint's in the middle
+        cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow } } })({
+            if (button(ctx, ids.reset, "Reset", .{ .looks = ctx.theme.caution, .disabled = !can_reset })) choice = .reset;
+        });
         if (hint) |text| cl.text(text, ctx.text(.small, ctx.theme.text));
-        cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow } } })({});
-        if (button(ctx, cancel_id, "Cancel", .{ .looks = ctx.theme.secondary })) choice = .cancel;
-        if (button(ctx, save_id, "Save", .{ .looks = ctx.theme.primary })) choice = .save;
+        cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 8, .child_alignment = .{ .x = .right } } })({
+            if (button(ctx, ids.cancel, "Cancel", .{ .looks = ctx.theme.secondary })) choice = .cancel;
+            if (button(ctx, ids.save, "Save", .{ .looks = ctx.theme.primary })) choice = .save;
+        });
     });
     return choice;
 }

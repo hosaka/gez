@@ -16,6 +16,8 @@ pub const Icon = enum {
     insert,
     /// a cart coming out, before another can go in
     eject,
+    /// on a button that opens a list to pick from
+    caret,
     reset,
     volume,
     muted,
@@ -28,6 +30,7 @@ pub const Icon = enum {
         return switch (self) {
             .insert => @embedFile("../resources/icons/insert.svg"),
             .eject => @embedFile("../resources/icons/eject.svg"),
+            .caret => @embedFile("../resources/icons/caret.svg"),
             .reset => @embedFile("../resources/icons/reset.svg"),
             .volume => @embedFile("../resources/icons/volume.svg"),
             .muted => @embedFile("../resources/icons/muted.svg"),
@@ -82,6 +85,7 @@ fn viewBox(comptime svg: []const u8) Size {
 test "icons are their viewBox's size" {
     try std.testing.expectEqual(Size{ .w = 7, .h = 7 }, Icon.insert.size());
     try std.testing.expectEqual(Size{ .w = 7, .h = 7 }, Icon.eject.size());
+    try std.testing.expectEqual(Size{ .w = 5, .h = 4 }, Icon.caret.size());
     try std.testing.expectEqual(Size{ .w = 8, .h = 7 }, Icon.reset.size());
     try std.testing.expectEqual(Size{ .w = 10, .h = 7 }, Icon.volume.size());
     try std.testing.expectEqual(Size{ .w = 9, .h = 7 }, Icon.muted.size());

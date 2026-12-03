@@ -7,7 +7,10 @@ const rl = @import("raylib");
 const Button = @import("../joypad.zig").Button;
 const Bindings = @import("bindings.zig").Bindings;
 const Command = @import("bindings.zig").Command;
+const InputMap = @import("bindings.zig").InputMap;
 const Key = @import("bindings.zig").Key;
+const PadBindings = @import("bindings.zig").PadBindings;
+const PadButton = @import("bindings.zig").PadButton;
 const Shortcuts = @import("bindings.zig").Shortcuts;
 
 /// mGBA's keys
@@ -37,6 +40,13 @@ pub const default_shortcuts: Shortcuts = .init(.{
     .debug = code(.d),
 });
 
+/// What Reset in the controls puts back
+pub const defaults: InputMap = .{
+    .bindings = default_bindings,
+    .pad_bindings = default_pad_bindings,
+    .shortcuts = default_shortcuts,
+};
+
 fn code(key: rl.KeyboardKey) Key {
     return @intCast(@backingInt(key));
 }
@@ -49,16 +59,33 @@ const wheel_down: Key = 513;
 var wheel_turned: f32 = 0;
 
 /// The face buttons where they are on the console, A on the right and B below it to the left
-const gamepad_buttons = [_]struct { rl.GamepadButton, Button }{
-    .{ .left_face_right, .right },
-    .{ .left_face_left, .left },
-    .{ .left_face_up, .up },
-    .{ .left_face_down, .down },
-    .{ .right_face_right, .a },
-    .{ .right_face_down, .b },
-    .{ .middle_left, .select },
-    .{ .middle_right, .start },
-};
+pub const default_pad_bindings: PadBindings = .init(.{
+    .right = pad(.left_face_right),
+    .left = pad(.left_face_left),
+    .up = pad(.left_face_up),
+    .down = pad(.left_face_down),
+    .a = pad(.right_face_right),
+    .b = pad(.right_face_down),
+    .select = pad(.middle_left),
+    .start = pad(.middle_right),
+});
+
+fn pad(button: rl.GamepadButton) PadButton {
+    return @intCast(@backingInt(button));
+}
+
+/// raylib's MAX_GAMEPADS, it reads the first four joysticks
+pub const max_pads = 4;
+
+// raylib takes every joystick GLFW finds for a gamepad, and on Linux GLFW finds one in anything
+// with an absolute axis, like a keyboard's media keys or a mouse. The ones GLFW has a mapping
+// for, from SDL's database of them, are gamepads: raylib reads their buttons through it.
+extern fn glfwJoystickIsGamepad(jid: c_int) c_int;
+extern fn glfwGetGamepadName(jid: c_int) ?[*:0]const u8;
+
+fn isGamepad(jid: i32) bool {
+    return rl.isGamepadAvailable(jid) and glfwJoystickIsGamepad(jid) != 0;
+}
 
 /// How far the left stick goes before it counts as the d-pad
 const stick_dead_zone = 0.5;
@@ -128,36 +155,39 @@ pub fn command(presses: Presses, shortcuts: Shortcuts) ?Command {
 }
 
 /// A key that went down since the last frame counts as held for this one, even if it's already
-/// back up, so the shortest tap still lasts a frame
-pub fn held(presses: Presses, bindings: Bindings) std.EnumSet(Button) {
+/// back up, so the shortest tap still lasts a frame. Every gamepad plays, and its left stick is
+/// its d-pad too.
+pub fn held(presses: Presses, bindings: Bindings, pad_bindings: PadBindings) std.EnumSet(Button) {
     var buttons: std.EnumSet(Button) = .empty;
     for (std.enums.values(Button)) |button| {
         const key = bindings.get(button);
         if (rl.isKeyDown(@fromBackingInt(key)) or presses.hasCode(key)) buttons.insert(button);
     }
 
-    const gamepad = 0;
-    if (!rl.isGamepadAvailable(gamepad)) return buttons;
-    for (gamepad_buttons) |button| {
-        if (rl.isGamepadButtonDown(gamepad, button[0])) buttons.insert(button[1]);
+    for (0..max_pads) |i| {
+        const jid: i32 = @intCast(i);
+        if (!isGamepad(jid)) continue;
+        for (std.enums.values(Button)) |button| {
+            if (rl.isGamepadButtonDown(jid, @fromBackingInt(pad_bindings.get(button)))) buttons.insert(button);
+        }
+        const x = rl.getGamepadAxisMovement(jid, .left_x);
+        const y = rl.getGamepadAxisMovement(jid, .left_y);
+        if (x > stick_dead_zone) buttons.insert(.right);
+        if (x < -stick_dead_zone) buttons.insert(.left);
+        if (y > stick_dead_zone) buttons.insert(.down);
+        if (y < -stick_dead_zone) buttons.insert(.up);
     }
-    const x = rl.getGamepadAxisMovement(gamepad, .left_x);
-    const y = rl.getGamepadAxisMovement(gamepad, .left_y);
-    if (x > stick_dead_zone) buttons.insert(.right);
-    if (x < -stick_dead_zone) buttons.insert(.left);
-    if (y > stick_dead_zone) buttons.insert(.down);
-    if (y < -stick_dead_zone) buttons.insert(.up);
     return buttons;
 }
 
-/// The key's name, as it's printed on a US keyboard. raylib (GLFW) codes keys by where they are on
-/// one, whatever the layout.
 /// Whether Ctrl is down, or went down since the last frame
 pub fn ctrl(presses: Presses) bool {
     return rl.isKeyDown(.left_control) or rl.isKeyDown(.right_control) or
         presses.has(.left_control) or presses.has(.right_control);
 }
 
+/// The key's name, as it's printed on a US keyboard. raylib (GLFW) codes keys by where they are on
+/// one, whatever the layout.
 pub fn keyName(key: Key) []const u8 {
     if (key == wheel_up) return "Wheel up";
     if (key == wheel_down) return "Wheel down";
@@ -201,6 +231,75 @@ fn nameOf(comptime tag: []const u8) []const u8 {
     }
     const spelled = name;
     return &spelled;
+}
+
+/// The connected gamepads' names, from their mappings, in `buffer`
+pub fn padNames(buffer: *[max_pads][]const u8) []const []const u8 {
+    var count: usize = 0;
+    for (0..max_pads) |i| {
+        const jid: i32 = @intCast(i);
+        if (!isGamepad(jid)) continue;
+        buffer[count] = if (glfwGetGamepadName(jid)) |name| std.mem.span(name) else "Gamepad";
+        count += 1;
+    }
+    return buffer[0..count];
+}
+
+/// One of the gamepads' buttons that went down since the last frame, for a binding to take
+pub fn padPressed() ?PadButton {
+    for (0..max_pads) |i| {
+        const jid: i32 = @intCast(i);
+        if (!isGamepad(jid)) continue;
+        for (pad_names) |entry| {
+            if (rl.isGamepadButtonPressed(jid, entry[0])) return pad(entry[0]);
+        }
+    }
+    return null;
+}
+
+/// The button's name by where it is on the gamepad, as the letters on them differ from one
+/// maker's to another's
+pub fn padButtonName(button: PadButton) []const u8 {
+    for (pad_names) |entry| {
+        if (pad(entry[0]) == button) return entry[1];
+    }
+    return "?";
+}
+
+/// raylib's (GLFW's) triggers count as buttons as well as the sticks' axes
+const pad_names = [_]struct { rl.GamepadButton, []const u8 }{
+    .{ .left_face_up, "D-pad up" },
+    .{ .left_face_right, "D-pad right" },
+    .{ .left_face_down, "D-pad down" },
+    .{ .left_face_left, "D-pad left" },
+    .{ .right_face_up, "Face up" },
+    .{ .right_face_right, "Face right" },
+    .{ .right_face_down, "Face down" },
+    .{ .right_face_left, "Face left" },
+    .{ .left_trigger_1, "L1" },
+    .{ .left_trigger_2, "L2" },
+    .{ .right_trigger_1, "R1" },
+    .{ .right_trigger_2, "R2" },
+    .{ .middle_left, "Select" },
+    .{ .middle, "Home" },
+    .{ .middle_right, "Start" },
+    .{ .left_thumb, "L3" },
+    .{ .right_thumb, "R3" },
+};
+
+test "gamepad buttons are named by where they are" {
+    try std.testing.expectEqualStrings("D-pad left", padButtonName(pad(.left_face_left)));
+    try std.testing.expectEqualStrings("Face right", padButtonName(default_pad_bindings.get(.a)));
+    try std.testing.expectEqualStrings("Face down", padButtonName(default_pad_bindings.get(.b)));
+    try std.testing.expectEqualStrings("R2", padButtonName(pad(.right_trigger_2)));
+    try std.testing.expectEqualStrings("?", padButtonName(pad(.unknown)));
+}
+
+test "every gamepad button has a name" {
+    for (std.enums.values(rl.GamepadButton)) |button| {
+        if (button == .unknown) continue;
+        try std.testing.expect(!std.mem.eql(u8, "?", padButtonName(pad(button))));
+    }
 }
 
 test "keys are named the way they're printed" {

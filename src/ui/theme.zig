@@ -147,6 +147,9 @@ pub const Theme = struct {
     ghost: ButtonLooks,
     secondary: ButtonLooks,
     primary: ButtonLooks,
+    /// for Reset, that throws away what's been picked. The styles have no colour for it, so it's
+    /// raylib's red, the power LED's, taken towards the text until it reads.
+    caution: ButtonLooks,
 
     pub const light: Theme = .fromStyle(raygui_default);
     pub const dark: Theme = .fromStyle(raygui_dark);
@@ -166,6 +169,9 @@ pub const Theme = struct {
         const hovered: Look = .{ .fill = focused.fill, .edge = focused.edge, .text = readable(focused.fill, &.{ focused.text, text }, &palette) };
         const held: Look = .{ .fill = pressed.fill, .edge = pressed.edge, .text = readable(pressed.fill, &.{ pressed.text, text }, &palette) };
         const body = readable(background, &.{text}, &palette);
+        const warning = readableMix(led_on, body, background);
+        // the background reads on it as well as it reads on the background
+        const warned: Look = .{ .fill = warning, .edge = warning, .text = background };
 
         return .{
             .background = background,
@@ -176,6 +182,7 @@ pub const Theme = struct {
             .ghost = .{ .rest = .{ .fill = clear, .edge = clear, .text = body }, .hovered = hovered, .pressed = held },
             .secondary = .{ .rest = .{ .fill = clear, .edge = border, .text = body }, .hovered = hovered, .pressed = held },
             .primary = .{ .rest = hovered, .hovered = held, .pressed = held },
+            .caution = .{ .rest = .{ .fill = clear, .edge = warning, .text = warning }, .hovered = warned, .pressed = warned },
         };
     }
 };
@@ -187,6 +194,24 @@ fn rgba(value: u32) Color {
         @floatFromInt(value >> 8 & 0xFF),
         @floatFromInt(value & 0xFF),
     };
+}
+
+/// `color` taken towards `toward`, as little as it takes to read on `fill`
+fn readableMix(color: Color, toward: Color, fill: Color) Color {
+    const steps = 20;
+    for (0..steps + 1) |step| {
+        const mixed = mix(color, toward, @as(f32, @floatFromInt(step)) / steps);
+        if (contrast(mixed, fill) >= 4.5) return mixed;
+    }
+    return toward;
+}
+
+/// From `a` at 0 to `b` at 1, opaque
+fn mix(a: Color, b: Color, amount: f32) Color {
+    var mixed: Color = undefined;
+    for (0..3) |i| mixed[i] = @round(a[i] + (b[i] - a[i]) * amount);
+    mixed[3] = 255;
+    return mixed;
 }
 
 /// The first of `preferred` that reads on `fill` (WCAG AA, 4.5:1), else whichever of
@@ -216,6 +241,16 @@ fn luminance(color: Color) f32 {
         l.* = if (v <= 0.03928) v / 12.92 else std.math.pow(f32, (v + 0.055) / 1.055, 2.4);
     }
     return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+}
+
+test "Reset is red that reads, on both themes, and on its fill under the pointer" {
+    for ([_]*const Theme{ &Theme.light, &Theme.dark }) |theme| {
+        const rest = theme.caution.rest;
+        try std.testing.expect(contrast(rest.text, theme.background) >= 4.5);
+        try std.testing.expect(contrast(theme.caution.hovered.text, theme.caution.hovered.fill) >= 4.5);
+        // redder than it's green or blue
+        try std.testing.expect(rest.text[0] > rest.text[1] and rest.text[0] > rest.text[2]);
+    }
 }
 
 test "the light theme keeps raygui's colours where they read" {

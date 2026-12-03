@@ -5,6 +5,7 @@ const cl = @import("zclay");
 
 const Context = @import("context.zig").Context;
 const button = @import("button.zig").button;
+const pickerButton = @import("button.zig").pickerButton;
 const dropdown = @import("dropdown.zig");
 const segmented = @import("segmented.zig").segmented;
 const slider = @import("slider.zig").slider;
@@ -49,6 +50,10 @@ pub const Settings = struct {
     /// What the drop-down hangs from, round the rail's Settings button
     pub fn anchorId() cl.ElementId {
         return .ID("SettingsAnchor");
+    }
+
+    pub fn resetId() cl.ElementId {
+        return .ID("SettingsReset");
     }
 
     /// The list of fonts, hanging over the drop-down below its button
@@ -97,7 +102,7 @@ pub const Settings = struct {
                 cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow } } })({});
                 // the list hangs off this
                 cl.UI()(.{})({
-                    if (button(ctx, fontButtonId(), fontName(self.font), .{ .looks = theme.secondary, .selected = list_open.* })) {
+                    if (pickerButton(ctx, fontButtonId(), fontName(self.font), .{ .looks = theme.secondary, .selected = list_open.* })) {
                         list_open.* = !list_open.*;
                     }
                     if (list_open.*) self.fontList(ctx, fonts, list_open);
@@ -109,7 +114,16 @@ pub const Settings = struct {
                 slider(ctx, .ID("FontSizeSlider"), &self.font_size, min_font_size, max_font_size, .{ .z_index = dropdown.z_index + 1 });
             });
 
-            choice = dropdown.footer(ctx, null, .ID("SettingsCancel"), .ID("SettingsSave"));
+            choice = dropdown.footer(ctx, null, !std.meta.eql(self.*, Settings{}), .{
+                .reset = resetId(),
+                .cancel = .ID("SettingsCancel"),
+                .save = .ID("SettingsSave"),
+            });
+            // back as they start, in the draft
+            if (choice == .reset) {
+                self.* = .{};
+                list_open.* = false;
+            }
         });
         return choice;
     }

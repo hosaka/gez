@@ -23,7 +23,11 @@ const CartDetails = @import("ui/cart.zig").CartDetails;
 const Cart = @import("cart.zig");
 const Bindings = @import("input/bindings.zig").Bindings;
 const Key = @import("input/bindings.zig").Key;
+const InputMap = @import("input/bindings.zig").InputMap;
 const KeyName = @import("input/bindings.zig").KeyName;
+const PadBindings = @import("input/bindings.zig").PadBindings;
+const PadButton = @import("input/bindings.zig").PadButton;
+const PadButtonName = @import("input/bindings.zig").PadButtonName;
 const Shortcuts = @import("input/bindings.zig").Shortcuts;
 const Color = @import("ui/theme.zig").Color;
 
@@ -89,6 +93,12 @@ pub const Frame = struct {
     /// the same but not Ctrl, for a shortcut waiting for its key, as it goes down with Ctrl
     shortcut_key: ?Key,
     key_name: KeyName,
+    /// one of the gamepads' buttons pressed since the last frame, for a control waiting for one
+    pad_pressed: ?PadButton,
+    /// the connected gamepads' names, they all play with the same buttons. The controls open on
+    /// the gamepad's while there's one.
+    pads: []const []const u8,
+    pad_button_name: PadButtonName,
     measure_text: MeasureText,
 };
 
@@ -110,8 +120,12 @@ fonts: []const []const u8 = &.{},
 font_list_open: bool = false,
 /// which key plays each of the Game Boy's buttons
 bindings: Bindings,
+/// which of the gamepad's buttons plays each of the Game Boy's
+pad_bindings: PadBindings,
 /// which key, with Ctrl, does each of gez's own commands
 shortcuts: Shortcuts,
+/// what Reset in the controls puts back
+defaults: InputMap,
 /// the controls being edited in their drop-down, null while it's closed
 controls: ?Controls = null,
 /// the cart's header in the drop-down from its title, null while it's closed
@@ -189,7 +203,7 @@ pub fn rescale(self: *Ui, direction: enum { up, down }) void {
 }
 
 test "rescaling steps the scale, and past the biggest it fits the window" {
-    var ui: Ui = .{ .bindings = .initFill(0), .shortcuts = .initFill(0) };
+    var ui = testUi();
     ui.settings.scale = Settings.max_scale - 1;
     ui.rescale(.up);
     try std.testing.expectEqual(Settings.max_scale, ui.settings.scale);
@@ -206,7 +220,7 @@ test "rescaling steps the scale, and past the biggest it fits the window" {
 }
 
 test "rescaling down from fitting the window picks the next scale smaller than the one it's at" {
-    var ui: Ui = .{ .bindings = .initFill(0), .shortcuts = .initFill(0) };
+    var ui = testUi();
     ui.screen_scale = 3;
     ui.rescale(.down);
     try std.testing.expectEqual(2, ui.settings.scale);
@@ -225,7 +239,7 @@ test "rescaling down from fitting the window picks the next scale smaller than t
 }
 
 test "rescaling while the settings are open changes the draft" {
-    var ui: Ui = .{ .bindings = .initFill(0), .shortcuts = .initFill(0) };
+    var ui = testUi();
     ui.draft = ui.settings;
     ui.screen_scale = 3;
     ui.rescale(.down);
@@ -343,16 +357,17 @@ pub fn layout(self: *Ui, frame: Frame) Output {
         if (frame.keys.escape or outside) self.draft = null;
     }
     if (self.controls) |*controls| {
-        const outside = clickedOutside(frame, Controls.popoverId(), controlsButtonId());
+        // the list of devices can hang out of it
+        const outside = clickedOutside(frame, Controls.popoverId(), controlsButtonId()) and
+            !cl.pointerOver(Controls.deviceListId());
         if (controls.waiting != null and !outside) {
             // what's waiting for its key gets the next one, Esc stops it waiting
             if (frame.keys.escape) {
                 controls.waiting = null;
-            } else if (switch (controls.waiting.?) {
-                .button => frame.key_pressed,
-                .command => frame.shortcut_key,
-            }) |key| {
-                controls.bind(key);
+            } else switch (controls.waiting.?) {
+                .button => if (frame.key_pressed) |key| controls.bind(key),
+                .command => if (frame.shortcut_key) |key| controls.bind(key),
+                .pad_button => if (frame.pad_pressed) |pad_button| controls.bindPad(pad_button),
             }
         } else if (frame.keys.escape or outside) {
             self.controls = null;
@@ -428,13 +443,21 @@ fn rail(self: *Ui, ctx: Context, frame: Frame) ?Action {
         // the drop-downs hang off these
         cl.UI()(.{ .id = Controls.anchorId() })({
             if (button(ctx, controlsButtonId(), "Controls", .{ .looks = ctx.theme.ghost, .selected = self.controls != null })) {
-                self.controls = if (self.controls == null) .{ .bindings = self.bindings, .shortcuts = self.shortcuts } else null;
+                self.controls = if (self.controls == null) .{
+                    .bindings = self.bindings,
+                    .pad_bindings = self.pad_bindings,
+                    .shortcuts = self.shortcuts,
+                    // whichever's being played with
+                    .device = if (frame.pads.len > 0) .gamepad else .keyboard,
+                } else null;
             }
-            if (self.controls) |*controls| switch (controls.popover(ctx, frame.key_name)) {
-                .none => {},
+            if (self.controls) |*controls| switch (controls.popover(ctx, .{ .key = frame.key_name, .pad_button = frame.pad_button_name }, frame.pads, self.defaults)) {
+                // Reset's put them back in the draft
+                .none, .reset => {},
                 .cancel => self.controls = null,
                 .save => {
                     self.bindings = controls.bindings;
+                    self.pad_bindings = controls.pad_bindings;
                     self.shortcuts = controls.shortcuts;
                     self.controls = null;
                 },
@@ -447,7 +470,8 @@ fn rail(self: *Ui, ctx: Context, frame: Frame) ?Action {
                 self.font_list_open = false;
             }
             if (self.draft) |*draft| switch (draft.popover(ctx, self.fonts, &self.font_list_open)) {
-                .none => {},
+                // Reset's put them back in the draft
+                .none, .reset => {},
                 .cancel => self.draft = null,
                 .save => {
                     // muted with the slider, unmuting goes back to the volume that was saved
@@ -558,9 +582,9 @@ test "the drop-downs hang as far below the rail, whichever size their button is"
     defer cart.deinit();
 
     // the cart's title is a small button, Controls a regular one
-    var ui: Ui = .{ .bindings = .initFill(0), .shortcuts = .initFill(0) };
+    var ui = testUi();
     ui.cart_details = .{};
-    ui.controls = .{ .bindings = ui.bindings, .shortcuts = ui.shortcuts };
+    ui.controls = .{ .bindings = ui.bindings, .pad_bindings = ui.pad_bindings, .shortcuts = ui.shortcuts };
     _ = ui.layout(testFrame(&cart));
 
     const cart_top = cl.getElementData(CartDetails.popoverId()).bounding_box.y;
@@ -576,7 +600,7 @@ test "Reset, Play/Pause and Fast Forward ask for what they do, but not with the 
     const rom: [0x8000]u8 = @splat(0);
     var cart = try Cart.init(allocator, &rom);
     defer cart.deinit();
-    var ui: Ui = .{ .bindings = .initFill(0), .shortcuts = .initFill(0) };
+    var ui = testUi();
 
     const reset = click(&ui, testFrame(&cart), .ID("Reset"));
     try std.testing.expect(reset != null and reset.? == .reset);
@@ -599,7 +623,7 @@ test "Open ROM opens the picker, from the rail with a ROM or without, and from t
     const rom: [0x8000]u8 = @splat(0);
     var cart = try Cart.init(allocator, &rom);
     defer cart.deinit();
-    var ui: Ui = .{ .bindings = .initFill(0), .shortcuts = .initFill(0) };
+    var ui = testUi();
 
     for ([_]?*const Cart{ &cart, null }) |in_slot| {
         const open = click(&ui, testFrame(in_slot), .ID("OpenRom"));
@@ -616,7 +640,7 @@ test "Open ROM ejects the cart that's in, or inserts one into the empty slot" {
     const rom: [0x8000]u8 = @splat(0);
     var cart = try Cart.init(allocator, &rom);
     defer cart.deinit();
-    var ui: Ui = .{ .bindings = .initFill(0), .shortcuts = .initFill(0) };
+    var ui = testUi();
 
     const loaded = ui.layout(testFrame(&cart)).commands;
     try std.testing.expect(drawsIcon(loaded, .eject));
@@ -644,7 +668,7 @@ test "the volume button mutes, with a ROM or without, and unmutes back to the vo
     const rom: [0x8000]u8 = @splat(0);
     var cart = try Cart.init(allocator, &rom);
     defer cart.deinit();
-    var ui: Ui = .{ .bindings = .initFill(0), .shortcuts = .initFill(0) };
+    var ui = testUi();
     ui.settings.volume = 70;
 
     for ([_]?*const Cart{ &cart, null }) |in_slot| {
@@ -661,7 +685,7 @@ test "a volume slid to 0 is muted, and unmutes back to the volume that was saved
     const allocator = std.testing.allocator;
     var clay: TestClay = try .init(allocator);
     defer clay.deinit(allocator);
-    var ui: Ui = .{ .bindings = .initFill(0), .shortcuts = .initFill(0) };
+    var ui = testUi();
 
     // a drop-down's where it hangs from its button from its second frame
     ui.draft = ui.settings;
@@ -686,7 +710,7 @@ test "with the settings open, the volume button mutes the volume being picked an
     const allocator = std.testing.allocator;
     var clay: TestClay = try .init(allocator);
     defer clay.deinit(allocator);
-    var ui: Ui = .{ .bindings = .initFill(0), .shortcuts = .initFill(0) };
+    var ui = testUi();
 
     ui.draft = ui.settings;
     ui.draft.?.volume = 30;
@@ -696,6 +720,169 @@ test "with the settings open, the volume button mutes the volume being picked an
     try std.testing.expectEqual((Settings{}).volume, ui.settings.volume);
     _ = click(&ui, testFrame(null), volumeButtonId());
     try std.testing.expectEqual(30, ui.draft.?.volume);
+}
+
+test "the controls open on the gamepad while one's connected, and on the keyboard without" {
+    const allocator = std.testing.allocator;
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
+    var ui = testUi();
+
+    for ([_]bool{ true, false }) |connected| {
+        var frame = testFrame(null);
+        if (connected) frame.pads = &.{"Test pad"};
+        _ = click(&ui, frame, controlsButtonId());
+        try std.testing.expectEqual(if (connected) Controls.Device.gamepad else .keyboard, ui.controls.?.device);
+        _ = click(&ui, frame, controlsButtonId());
+        try std.testing.expectEqual(null, ui.controls);
+    }
+}
+
+test "a gamepad button goes to the Game Boy button waiting for it, and Save keeps it" {
+    const allocator = std.testing.allocator;
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
+    var ui = testUi();
+    ui.controls = .{ .bindings = ui.bindings, .pad_bindings = ui.pad_bindings, .shortcuts = ui.shortcuts, .device = .gamepad };
+    ui.controls.?.waiting = .{ .pad_button = .a };
+
+    // a key's no good to it
+    var frame = testFrame(null);
+    frame.key_pressed = 20;
+    _ = ui.layout(frame);
+    try std.testing.expect(ui.controls.?.waiting != null);
+
+    frame = testFrame(null);
+    frame.pad_pressed = 9;
+    _ = ui.layout(frame);
+    try std.testing.expectEqual(null, ui.controls.?.waiting);
+    try std.testing.expectEqual(9, ui.controls.?.pad_bindings.get(.a));
+    try std.testing.expectEqual(0, ui.controls.?.bindings.get(.a));
+
+    _ = click(&ui, testFrame(null), .ID("ControlsSave"));
+    try std.testing.expectEqual(null, ui.controls);
+    try std.testing.expectEqual(9, ui.pad_bindings.get(.a));
+}
+
+test "picking another device stops a button waiting, its row's the other device's" {
+    const allocator = std.testing.allocator;
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
+    var ui = testUi();
+    ui.controls = .{ .bindings = ui.bindings, .pad_bindings = ui.pad_bindings, .shortcuts = ui.shortcuts };
+    ui.controls.?.waiting = .{ .button = .a };
+    var frame = testFrame(null);
+    frame.pads = &.{"Test pad"};
+
+    // a drop-down's where it hangs from its button from its second frame
+    _ = ui.layout(frame);
+    _ = click(&ui, frame, Controls.deviceButtonId());
+    try std.testing.expect(ui.controls.?.device_list_open);
+    _ = ui.layout(frame);
+    _ = click(&ui, frame, Controls.deviceOptionId(.gamepad));
+    try std.testing.expectEqual(.gamepad, ui.controls.?.device);
+    try std.testing.expect(!ui.controls.?.device_list_open);
+    try std.testing.expectEqual(null, ui.controls.?.waiting);
+    // still open, the list was in it
+    try std.testing.expect(ui.controls != null);
+}
+
+test "the gamepad's called by the names of the ones that are connected, or Gamepad without one" {
+    const allocator = std.testing.allocator;
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
+    var ui = testUi();
+    ui.controls = .{ .bindings = ui.bindings, .pad_bindings = ui.pad_bindings, .shortcuts = ui.shortcuts, .device = .gamepad };
+    ui.controls.?.device_list_open = true;
+
+    var frame = testFrame(null);
+    frame.pads = &.{ "Pad one", "Pad two" };
+    try std.testing.expect(drawsText(ui.layout(frame).commands, "Pad one, Pad two"));
+    try std.testing.expect(drawsText(ui.layout(testFrame(null)).commands, "Gamepad"));
+
+    try std.testing.expect(drawsText(ui.layout(tallFrame()).commands, "No gamepad connected"));
+}
+
+test "Reset in the controls puts every binding back in the draft, and Save keeps them" {
+    const allocator = std.testing.allocator;
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
+    const frame = tallFrame();
+    var ui = testUi();
+    ui.defaults.bindings.set(.a, 30);
+    ui.defaults.pad_bindings.set(.a, 6);
+    ui.defaults.shortcuts.set(.pause, 40);
+    ui.controls = .{ .bindings = ui.bindings, .pad_bindings = ui.pad_bindings, .shortcuts = ui.shortcuts };
+    ui.controls.?.waiting = .{ .button = .b };
+
+    // a drop-down's where it hangs from its button from its second frame
+    _ = ui.layout(frame);
+    _ = click(&ui, frame, Controls.resetId());
+    const draft = ui.controls.?;
+    try std.testing.expectEqual(30, draft.bindings.get(.a));
+    try std.testing.expectEqual(6, draft.pad_bindings.get(.a));
+    try std.testing.expectEqual(40, draft.shortcuts.get(.pause));
+    try std.testing.expectEqual(null, draft.waiting);
+    try std.testing.expectEqual(0, ui.bindings.get(.a));
+
+    _ = click(&ui, frame, .ID("ControlsSave"));
+    try std.testing.expectEqual(30, ui.bindings.get(.a));
+    try std.testing.expectEqual(40, ui.shortcuts.get(.pause));
+}
+
+test "Reset in the settings puts them back as they start in the draft" {
+    const allocator = std.testing.allocator;
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
+    const frame = tallFrame();
+    var ui = testUi();
+    ui.draft = .{ .scale = 2, .volume = 70, .scheme = .dark };
+
+    _ = ui.layout(frame);
+    _ = click(&ui, frame, Settings.resetId());
+    try std.testing.expect(std.meta.eql(Settings{}, ui.draft.?));
+}
+
+test "the device and font pickers have a triangle, to tell them from buttons" {
+    const allocator = std.testing.allocator;
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
+    var ui = testUi();
+    try std.testing.expect(!drawsIcon(ui.layout(testFrame(null)).commands, .caret));
+
+    ui.controls = .{ .bindings = ui.bindings, .pad_bindings = ui.pad_bindings, .shortcuts = ui.shortcuts };
+    try std.testing.expect(drawsIcon(ui.layout(testFrame(null)).commands, .caret));
+
+    ui.controls = null;
+    ui.draft = ui.settings;
+    try std.testing.expect(drawsIcon(ui.layout(testFrame(null)).commands, .caret));
+}
+
+/// A window tall enough for the drop-downs' feet, which hang past the bottom of the default one
+fn tallFrame() Frame {
+    var frame = testFrame(null);
+    frame.height = 800;
+    cl.setLayoutDimensions(.{ .w = frame.width, .h = frame.height });
+    return frame;
+}
+
+/// Whether `text` is drawn anywhere in a layout
+fn drawsText(commands: []const cl.RenderCommand, text: []const u8) bool {
+    for (commands) |command| {
+        if (command.command_type != .text) continue;
+        const drawn = command.render_data.text.string_contents;
+        if (std.mem.eql(u8, drawn.chars[0..@intCast(drawn.length)], text)) return true;
+    }
+    return false;
+}
+
+/// Nothing on any key or gamepad button, defaults and all
+fn testUi() Ui {
+    return .{ .bindings = .initFill(0), .pad_bindings = .initFill(0), .shortcuts = .initFill(0), .defaults = .{
+        .bindings = .initFill(0),
+        .pad_bindings = .initFill(0),
+        .shortcuts = .initFill(0),
+    } };
 }
 
 /// clay set up for a test's layouts, in memory of its own
@@ -738,6 +925,9 @@ fn testFrame(cart: ?*const Cart) Frame {
         .key_pressed = null,
         .shortcut_key = null,
         .key_name = testKeyName,
+        .pad_pressed = null,
+        .pads = &.{},
+        .pad_button_name = testPadButtonName,
         .measure_text = testMeasureText,
     };
 }
@@ -767,4 +957,8 @@ fn testMeasureText(text: []const u8, config: *cl.TextElementConfig, _: void) cl.
 
 fn testKeyName(_: Key) []const u8 {
     return "Key";
+}
+
+fn testPadButtonName(_: PadButton) []const u8 {
+    return "Pad button";
 }
