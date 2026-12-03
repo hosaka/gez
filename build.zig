@@ -91,6 +91,10 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = desktop })).step);
 
     const exe = b.addExecutable(.{ .name = "gez", .root_module = desktop });
+    if (b.option(bool, "pie", "Build a position independent executable") orelse false) {
+        exe.pie = true;
+        makePositionIndependent(b, desktop);
+    }
     // a console window would open next to it when it's started from the Start menu, but a debug
     // build keeps it for the logs
     if (target.result.os.tag == .windows and optimize != .debug) exe.subsystem = .windows;
@@ -173,6 +177,23 @@ fn addTestRoms(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         .filters = rom_filters,
     });
     b.step("test-roms", "Run the test ROMs in roms/test, pick some with e.g. -Drom=blargg/cpu_instrs").dependOn(&b.addRunArtifact(rom_tests).step);
+}
+
+/// The dependencies' C libraries aren't position independent unless they're asked to be, and a
+/// position independent executable can't link them otherwise
+fn makePositionIndependent(b: *std.Build, root: *std.Build.Module) void {
+    var modules: std.array_hash_map.Auto(*std.Build.Module, void) = .empty;
+    modules.put(b.allocator, root, {}) catch @panic("OOM");
+    var next: usize = 0;
+    while (next < modules.count()) : (next += 1) {
+        const module = modules.keys()[next];
+        module.pic = true;
+        for (module.import_table.values()) |imported| modules.put(b.allocator, imported, {}) catch @panic("OOM");
+        for (module.link_objects.items) |object| switch (object) {
+            .other_step => |library| modules.put(b.allocator, library.root_module, {}) catch @panic("OOM"),
+            else => {},
+        };
+    }
 }
 
 /// The window systems gez can be built for on Linux, with `-Dlinux-display`
