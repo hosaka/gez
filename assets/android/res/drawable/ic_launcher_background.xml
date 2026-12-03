@@ -1,0 +1,33 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="288"
+    android:viewportHeight="288">
+    <path
+        android:fillColor="#1e2327"
+        android:pathData="M0,0h288v288h-288z" />
+    <path
+        android:fillColor="#2c3238"
+        android:pathData="M184,84h16v8h-16zM176,92h40v8h-40z" />
+    <path
+        android:fillColor="#f7a41d"
+        android:pathData="M0,168h288v16h-288z" />
+    <path
+        android:fillColor="#8a5a14"
+        android:pathData="M0,184h288v24h-288z" />
+    <path
+        android:fillColor="#2c3238"
+        android:pathData="M0,208h288v80h-288z" />
+    <path
+        android:fillColor="#8a5a14"
+        android:pathData="M0,176h8v8h-8zM16,176h8v8h-8zM32,176h8v8h-8zM48,176h8v8h-8zM64,176h8v8h-8zM80,176h8v8h-8zM96,176h8v8h-8zM112,176h8v8h-8zM128,176h8v8h-8zM144,176h8v8h-8zM160,176h8v8h-8zM176,176h8v8h-8zM192,176h8v8h-8zM208,176h8v8h-8zM224,176h8v8h-8zM240,176h8v8h-8zM256,176h8v8h-8zM272,176h8v8h-8z" />
+    <path
+        android:fillColor="#f7a41d"
+        android:pathData="M8,184h8v8h-8zM24,184h8v8h-8zM40,184h8v8h-8zM56,184h8v8h-8zM72,184h8v8h-8zM88,184h8v8h-8zM104,184h8v8h-8zM120,184h8v8h-8zM136,184h8v8h-8zM152,184h8v8h-8zM168,184h8v8h-8zM184,184h8v8h-8zM200,184h8v8h-8zM216,184h8v8h-8zM232,184h8v8h-8zM248,184h8v8h-8zM264,184h8v8h-8zM280,184h8v8h-8z" />
+    <path
+        android:fillColor="#2c3238"
+        android:pathData="M0,200h8v8h-8zM16,200h8v8h-8zM32,200h8v8h-8zM48,200h8v8h-8zM64,200h8v8h-8zM80,200h8v8h-8zM96,200h8v8h-8zM112,200h8v8h-8zM128,200h8v8h-8zM144,200h8v8h-8zM160,200h8v8h-8zM176,200h8v8h-8zM192,200h8v8h-8zM208,200h8v8h-8zM224,200h8v8h-8zM240,200h8v8h-8zM256,200h8v8h-8zM272,200h8v8h-8z" />
+    <path
+        android:fillColor="#8a5a14"
+        android:pathData="M8,208h8v8h-8zM24,208h8v8h-8zM40,208h8v8h-8zM56,208h8v8h-8zM72,208h8v8h-8zM88,208h8v8h-8zM104,208h8v8h-8zM120,208h8v8h-8zM136,208h8v8h-8zM152,208h8v8h-8zM168,208h8v8h-8zM184,208h8v8h-8zM200,208h8v8h-8zM216,208h8v8h-8zM232,208h8v8h-8zM248,208h8v8h-8zM264,208h8v8h-8zM280,208h8v8h-8z" />
+</vector>
