@@ -24,281 +24,281 @@ const dropdown = @import("dropdown.zig");
 const ellipsis = @import("ellipsis.zig");
 const Text = @import("theme.zig").Text;
 
-pub const Controls = struct {
-    bindings: Bindings,
-    pad_bindings: PadBindings,
-    shortcuts: Shortcuts,
-    /// whose buttons play the Game Boy's in the drop-down, gez's commands are only on keys
-    device: Device = .keyboard,
-    /// whether the list of devices is showing, under the Device button
-    device_list_open: bool = false,
-    /// what's waiting for its new key, it shows … until one's pressed
-    waiting: ?Waiting = null,
-    /// the connected gamepads' names, for the list of devices
-    pads_label: [128]u8 = undefined,
-    /// the device on its button, cut short to fit
-    device_label: [64]u8 = undefined,
+pub const Controls = @This();
 
-    /// Every gamepad plays with the same buttons, they're mapped to the same layout
-    pub const Device = enum {
-        keyboard,
-        gamepad,
+bindings: Bindings,
+pad_bindings: PadBindings,
+shortcuts: Shortcuts,
+/// whose buttons play the Game Boy's in the drop-down, gez's commands are only on keys
+device: Device = .keyboard,
+/// whether the list of devices is showing, under the Device button
+device_list_open: bool = false,
+/// what's waiting for its new key, it shows … until one's pressed
+waiting: ?Waiting = null,
+/// the connected gamepads' names, for the list of devices
+pads_label: [128]u8 = undefined,
+/// the device on its button, cut short to fit
+device_label: [64]u8 = undefined,
 
-        pub fn label(self: Device) []const u8 {
-            return switch (self) {
-                .keyboard => "Keyboard",
-                .gamepad => "Gamepad",
-            };
-        }
-    };
+/// Every gamepad plays with the same buttons, they're mapped to the same layout
+pub const Device = enum {
+    keyboard,
+    gamepad,
 
-    pub const Waiting = union(enum) {
-        /// for a key
-        button: Button,
-        /// for a gamepad button
-        pad_button: Button,
-        command: Command,
-    };
-
-    /// in the order the drop-down lists them
-    const buttons = [_]struct { Button, []const u8 }{
-        .{ .up, "Up" },
-        .{ .down, "Down" },
-        .{ .left, "Left" },
-        .{ .right, "Right" },
-        .{ .a, "A" },
-        .{ .b, "B" },
-        .{ .select, "Select" },
-        .{ .start, "Start" },
-    };
-    /// clay's debug view is only there in debug builds
-    const commands = [_]struct { Command, []const u8 }{
-        .{ .open_rom, "Open ROM" },
-        .{ .pause, "Pause" },
-        .{ .fast_forward, "Fast forward" },
-        .{ .mute, "Mute" },
-        .{ .reset, "Reset" },
-        .{ .save_state, "Save state" },
-        .{ .load_state, "Load state" },
-        .{ .quit, "Quit" },
-        .{ .scale_up, "Scale up" },
-        .{ .scale_down, "Scale down" },
-    } ++ if (builtin.mode == .debug) .{.{ Command.debug, "Debug" }} else .{};
-
-    const width = 512;
-    /// at the default font size, it's wider with a bigger one so a long key's name fits
-    const key_width = 120;
-    /// the Game Boy's buttons' and the Device button above them, wide enough for a gamepad's
-    /// name like "Xbox Controller", so the drop-down doesn't change size with the device
-    const button_key_width = 208;
-
-    pub fn popoverId() cl.ElementId {
-        return .ID("ControlsPopover");
-    }
-
-    /// What the drop-down hangs from, round the rail's Controls button
-    pub fn anchorId() cl.ElementId {
-        return .ID("ControlsAnchor");
-    }
-
-    /// What's waiting gets the key. A key that something else in its column has already swaps
-    /// with it, so no key plays two buttons or does two commands.
-    pub fn bind(self: *Controls, key: Key) void {
-        switch (self.waiting orelse return) {
-            .button => |which| swapIn(Button, Key, &self.bindings, which, key),
-            .command => |which| swapIn(Command, Key, &self.shortcuts, which, key),
-            .pad_button => return,
-        }
-        self.waiting = null;
-    }
-
-    /// The Game Boy button that's waiting for a gamepad button gets it, swapping like a key
-    pub fn bindPad(self: *Controls, pad_button: PadButton) void {
-        switch (self.waiting orelse return) {
-            .pad_button => |which| swapIn(Button, PadButton, &self.pad_bindings, which, pad_button),
-            .button, .command => return,
-        }
-        self.waiting = null;
-    }
-
-    fn swapIn(comptime E: type, comptime K: type, keys: *std.EnumArray(E, K), which: E, key: K) void {
-        const old = keys.get(which);
-        for (std.enums.values(E)) |other| {
-            if (keys.get(other) == key) keys.set(other, old);
-        }
-        keys.set(which, key);
-    }
-
-    /// Every key and gamepad button back where they start, in the draft
-    pub fn reset(self: *Controls, defaults: InputMap) void {
-        self.bindings = defaults.bindings;
-        self.pad_bindings = defaults.pad_bindings;
-        self.shortcuts = defaults.shortcuts;
-        self.waiting = null;
-    }
-
-    fn isDefault(self: *const Controls, defaults: InputMap) bool {
-        return std.meta.eql(self.bindings, defaults.bindings) and
-            std.meta.eql(self.pad_bindings, defaults.pad_bindings) and
-            std.meta.eql(self.shortcuts, defaults.shortcuts);
-    }
-
-    /// The drop-down, editing these controls as its draft. The Game Boy's buttons on the left,
-    /// on the keyboard or the gamepad, and gez's own commands on the right. Reset puts back
-    /// `defaults`.
-    pub fn popover(self: *Controls, ctx: Context, names: Names, pads: []const []const u8, defaults: InputMap) dropdown.Choice {
-        var choice: dropdown.Choice = .none;
-        // a click anywhere else closes the list of devices
-        if (self.device_list_open and ctx.pointer.state.pressed and
-            !cl.pointerOver(deviceListId()) and !cl.pointerOver(deviceButtonId())) self.device_list_open = false;
-
-        const gamepad = self.padsName(pads);
-        dropdown.open(ctx, popoverId(), anchorId(), "Controls", width, .right)({
-            cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 24 } })({
-                column()({
-                    self.devicePicker(ctx, gamepad);
-                    for (buttons, 0..) |entry, i| {
-                        const which, const name = entry;
-                        switch (self.device) {
-                            .keyboard => self.row(ctx, .IDI("ControlsButtonKey", @intCast(i)), name, null, .{ .button = which }, names.key(self.bindings.get(which)), button_key_width),
-                            .gamepad => self.row(ctx, .IDI("ControlsPadButton", @intCast(i)), name, null, .{ .pad_button = which }, names.pad_button(self.pad_bindings.get(which)), button_key_width),
-                        }
-                    }
-                });
-                column()({
-                    for (commands, 0..) |entry, i| {
-                        const which, const name = entry;
-                        self.row(ctx, .IDI("ControlsCommandKey", @intCast(i)), name, "Ctrl +", .{ .command = which }, names.key(self.shortcuts.get(which)), key_width);
-                    }
-                });
-            });
-
-            const hint = if (self.device == .gamepad and pads.len == 0) "No gamepad connected" else "Esc clears";
-            choice = dropdown.footer(ctx, hint, !self.isDefault(defaults), .{
-                .reset = resetId(),
-                .cancel = .ID("ControlsCancel"),
-                .save = .ID("ControlsSave"),
-            });
-            if (choice == .reset) self.reset(defaults);
-        });
-        return choice;
-    }
-
-    /// What the backend calls its keys and gamepad buttons
-    pub const Names = struct {
-        key: KeyName,
-        pad_button: PadButtonName,
-    };
-
-    pub fn resetId() cl.ElementId {
-        return .ID("ControlsReset");
-    }
-
-    pub fn deviceButtonId() cl.ElementId {
-        return .ID("ControlsDevice");
-    }
-
-    /// The list of devices, hanging below its button
-    pub fn deviceListId() cl.ElementId {
-        return .ID("ControlsDeviceList");
-    }
-
-    pub fn deviceOptionId(device: Device) cl.ElementId {
-        return .IDI("ControlsDeviceOption", @backingInt(device));
-    }
-
-    /// The gamepads by name, "Gamepad" while there isn't one
-    fn padsName(self: *Controls, pads: []const []const u8) []const u8 {
-        if (pads.len == 0) return Device.gamepad.label();
-        var writer: std.Io.Writer = .fixed(&self.pads_label);
-        for (pads, 0..) |name, i| {
-            if (i > 0) writer.writeAll(", ") catch break;
-            writer.writeAll(name) catch break;
-        }
-        return writer.buffered();
-    }
-
-    /// "Device", and a button with the one whose buttons are showing that opens the list of
-    /// them. `gamepad` is what the gamepad's called.
-    fn devicePicker(self: *Controls, ctx: Context, gamepad: []const u8) void {
-        const shown = self.device;
-        cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 8, .child_alignment = .{ .y = .center } } })({
-            cl.text("Device", ctx.text(.body, ctx.theme.text));
-            cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow } } })({});
-            // the list hangs off this
-            cl.UI()(.{})({
-                const min_width = ctx.scaled(button_key_width);
-                var config = ctx.text(.body, ctx.theme.text);
-                const name = deviceName(self.device, gamepad);
-                const label = ellipsis.fit(ctx.measure_text, &config, name, pickerLabelRoom(ctx, .regular, min_width), &self.device_label);
-                if (pickerButton(ctx, deviceButtonId(), label, .{
-                    .looks = ctx.theme.secondary,
-                    .selected = self.device_list_open,
-                    .width = min_width,
-                })) self.device_list_open = !self.device_list_open;
-                if (self.device_list_open) self.deviceList(ctx, gamepad, min_width);
-            });
-        });
-        // what was waiting is the other device's
-        if (self.device != shown) self.waiting = null;
-    }
-
-    /// The devices, hanging over the drop-down below the Device button, the one that's showing
-    /// picked. It's wider than the button when a gamepad's name doesn't fit on it.
-    fn deviceList(self: *Controls, ctx: Context, gamepad: []const u8, min_width: f32) void {
-        cl.UI()(.{
-            .id = deviceListId(),
-            .layout = .{
-                .direction = .top_to_bottom,
-                .sizing = .{ .w = .fitMinMax(.{ .min = min_width }) },
-                .padding = .all(4),
-                .child_gap = 2,
-            },
-            .background_color = ctx.theme.background,
-            .corner_radius = .all(8),
-            .border = .{ .color = ctx.theme.edge, .width = .outside(1) },
-            .floating = .{
-                .attach_to = .to_parent,
-                .attach_points = .{ .element = .left_top, .parent = .left_bottom },
-                .offset = .{ .x = 0, .y = 4 },
-                .z_index = dropdown.z_index + 1,
-            },
-        })({
-            for (std.enums.values(Device)) |device| {
-                if (button(ctx, deviceOptionId(device), deviceName(device, gamepad), .{
-                    .looks = ctx.theme.ghost,
-                    .selected = device == self.device,
-                    .width = min_width - 8,
-                })) {
-                    self.device = device;
-                    self.device_list_open = false;
-                }
-            }
-        });
-    }
-
-    fn deviceName(device: Device, gamepad: []const u8) []const u8 {
-        return switch (device) {
-            .keyboard => Device.keyboard.label(),
-            .gamepad => gamepad,
+    pub fn label(self: Device) []const u8 {
+        return switch (self) {
+            .keyboard => "Keyboard",
+            .gamepad => "Gamepad",
         };
     }
-
-    /// A name, and the key it's on in a button that waits for a new one when it's clicked
-    fn row(self: *Controls, ctx: Context, id: cl.ElementId, name: []const u8, prefix: ?[]const u8, what: Waiting, key: []const u8, min_width: f32) void {
-        const waiting = if (self.waiting) |waiting| std.meta.eql(waiting, what) else false;
-        cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 8, .child_alignment = .{ .y = .center } } })({
-            cl.text(name, ctx.text(.body, ctx.theme.text));
-            cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow } } })({});
-            if (prefix) |text| cl.text(text, ctx.text(.small, ctx.theme.text));
-            if (button(ctx, id, if (waiting) "…" else key, .{
-                .looks = ctx.theme.secondary,
-                .selected = waiting,
-                .width = ctx.scaled(min_width),
-            })) self.waiting = if (waiting) null else what;
-        });
-    }
 };
+
+pub const Waiting = union(enum) {
+    /// for a key
+    button: Button,
+    /// for a gamepad button
+    pad_button: Button,
+    command: Command,
+};
+
+/// in the order the drop-down lists them
+const buttons = [_]struct { Button, []const u8 }{
+    .{ .up, "Up" },
+    .{ .down, "Down" },
+    .{ .left, "Left" },
+    .{ .right, "Right" },
+    .{ .a, "A" },
+    .{ .b, "B" },
+    .{ .select, "Select" },
+    .{ .start, "Start" },
+};
+/// clay's debug view is only there in debug builds
+const commands = [_]struct { Command, []const u8 }{
+    .{ .open_rom, "Open ROM" },
+    .{ .pause, "Pause" },
+    .{ .fast_forward, "Fast forward" },
+    .{ .mute, "Mute" },
+    .{ .reset, "Reset" },
+    .{ .save_state, "Save state" },
+    .{ .load_state, "Load state" },
+    .{ .quit, "Quit" },
+    .{ .scale_up, "Scale up" },
+    .{ .scale_down, "Scale down" },
+} ++ if (builtin.mode == .debug) .{.{ Command.debug, "Debug" }} else .{};
+
+const width = 512;
+/// at the default font size, it's wider with a bigger one so a long key's name fits
+const key_width = 120;
+/// the Game Boy's buttons' and the Device button above them, wide enough for a gamepad's
+/// name like "Xbox Controller", so the drop-down doesn't change size with the device
+const button_key_width = 208;
+
+pub fn popoverId() cl.ElementId {
+    return .ID("ControlsPopover");
+}
+
+/// What the drop-down hangs from, round the rail's Controls button
+pub fn anchorId() cl.ElementId {
+    return .ID("ControlsAnchor");
+}
+
+/// What's waiting gets the key. A key that something else in its column has already swaps
+/// with it, so no key plays two buttons or does two commands.
+pub fn bind(self: *Controls, key: Key) void {
+    switch (self.waiting orelse return) {
+        .button => |which| swapIn(Button, Key, &self.bindings, which, key),
+        .command => |which| swapIn(Command, Key, &self.shortcuts, which, key),
+        .pad_button => return,
+    }
+    self.waiting = null;
+}
+
+/// The Game Boy button that's waiting for a gamepad button gets it, swapping like a key
+pub fn bindPad(self: *Controls, pad_button: PadButton) void {
+    switch (self.waiting orelse return) {
+        .pad_button => |which| swapIn(Button, PadButton, &self.pad_bindings, which, pad_button),
+        .button, .command => return,
+    }
+    self.waiting = null;
+}
+
+fn swapIn(comptime E: type, comptime K: type, keys: *std.EnumArray(E, K), which: E, key: K) void {
+    const old = keys.get(which);
+    for (std.enums.values(E)) |other| {
+        if (keys.get(other) == key) keys.set(other, old);
+    }
+    keys.set(which, key);
+}
+
+/// Every key and gamepad button back where they start, in the draft
+pub fn reset(self: *Controls, defaults: InputMap) void {
+    self.bindings = defaults.bindings;
+    self.pad_bindings = defaults.pad_bindings;
+    self.shortcuts = defaults.shortcuts;
+    self.waiting = null;
+}
+
+fn isDefault(self: *const Controls, defaults: InputMap) bool {
+    return std.meta.eql(self.bindings, defaults.bindings) and
+        std.meta.eql(self.pad_bindings, defaults.pad_bindings) and
+        std.meta.eql(self.shortcuts, defaults.shortcuts);
+}
+
+/// The drop-down, editing these controls as its draft. The Game Boy's buttons on the left,
+/// on the keyboard or the gamepad, and gez's own commands on the right. Reset puts back
+/// `defaults`.
+pub fn popover(self: *Controls, ctx: Context, names: Names, pads: []const []const u8, defaults: InputMap) dropdown.Choice {
+    var choice: dropdown.Choice = .none;
+    // a click anywhere else closes the list of devices
+    if (self.device_list_open and ctx.pointer.state.pressed and
+        !cl.pointerOver(deviceListId()) and !cl.pointerOver(deviceButtonId())) self.device_list_open = false;
+
+    const gamepad = self.padsName(pads);
+    dropdown.open(ctx, popoverId(), anchorId(), "Controls", width, .right)({
+        cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 24 } })({
+            column()({
+                self.devicePicker(ctx, gamepad);
+                for (buttons, 0..) |entry, i| {
+                    const which, const name = entry;
+                    switch (self.device) {
+                        .keyboard => self.row(ctx, .IDI("ControlsButtonKey", @intCast(i)), name, null, .{ .button = which }, names.key(self.bindings.get(which)), button_key_width),
+                        .gamepad => self.row(ctx, .IDI("ControlsPadButton", @intCast(i)), name, null, .{ .pad_button = which }, names.pad_button(self.pad_bindings.get(which)), button_key_width),
+                    }
+                }
+            });
+            column()({
+                for (commands, 0..) |entry, i| {
+                    const which, const name = entry;
+                    self.row(ctx, .IDI("ControlsCommandKey", @intCast(i)), name, "Ctrl +", .{ .command = which }, names.key(self.shortcuts.get(which)), key_width);
+                }
+            });
+        });
+
+        const hint = if (self.device == .gamepad and pads.len == 0) "No gamepad connected" else "Esc clears";
+        choice = dropdown.footer(ctx, hint, !self.isDefault(defaults), .{
+            .reset = resetId(),
+            .cancel = .ID("ControlsCancel"),
+            .save = .ID("ControlsSave"),
+        });
+        if (choice == .reset) self.reset(defaults);
+    });
+    return choice;
+}
+
+/// What the backend calls its keys and gamepad buttons
+pub const Names = struct {
+    key: KeyName,
+    pad_button: PadButtonName,
+};
+
+pub fn resetId() cl.ElementId {
+    return .ID("ControlsReset");
+}
+
+pub fn deviceButtonId() cl.ElementId {
+    return .ID("ControlsDevice");
+}
+
+/// The list of devices, hanging below its button
+pub fn deviceListId() cl.ElementId {
+    return .ID("ControlsDeviceList");
+}
+
+pub fn deviceOptionId(device: Device) cl.ElementId {
+    return .IDI("ControlsDeviceOption", @backingInt(device));
+}
+
+/// The gamepads by name, "Gamepad" while there isn't one
+fn padsName(self: *Controls, pads: []const []const u8) []const u8 {
+    if (pads.len == 0) return Device.gamepad.label();
+    var writer: std.Io.Writer = .fixed(&self.pads_label);
+    for (pads, 0..) |name, i| {
+        if (i > 0) writer.writeAll(", ") catch break;
+        writer.writeAll(name) catch break;
+    }
+    return writer.buffered();
+}
+
+/// "Device", and a button with the one whose buttons are showing that opens the list of
+/// them. `gamepad` is what the gamepad's called.
+fn devicePicker(self: *Controls, ctx: Context, gamepad: []const u8) void {
+    const shown = self.device;
+    cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 8, .child_alignment = .{ .y = .center } } })({
+        cl.text("Device", ctx.text(.body, ctx.theme.text));
+        cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow } } })({});
+        // the list hangs off this
+        cl.UI()(.{})({
+            const min_width = ctx.scaled(button_key_width);
+            var config = ctx.text(.body, ctx.theme.text);
+            const name = deviceName(self.device, gamepad);
+            const label = ellipsis.fit(ctx.measure_text, &config, name, pickerLabelRoom(ctx, .regular, min_width), &self.device_label);
+            if (pickerButton(ctx, deviceButtonId(), label, .{
+                .looks = ctx.theme.secondary,
+                .selected = self.device_list_open,
+                .width = min_width,
+            })) self.device_list_open = !self.device_list_open;
+            if (self.device_list_open) self.deviceList(ctx, gamepad, min_width);
+        });
+    });
+    // what was waiting is the other device's
+    if (self.device != shown) self.waiting = null;
+}
+
+/// The devices, hanging over the drop-down below the Device button, the one that's showing
+/// picked. It's wider than the button when a gamepad's name doesn't fit on it.
+fn deviceList(self: *Controls, ctx: Context, gamepad: []const u8, min_width: f32) void {
+    cl.UI()(.{
+        .id = deviceListId(),
+        .layout = .{
+            .direction = .top_to_bottom,
+            .sizing = .{ .w = .fitMinMax(.{ .min = min_width }) },
+            .padding = .all(4),
+            .child_gap = 2,
+        },
+        .background_color = ctx.theme.background,
+        .corner_radius = .all(8),
+        .border = .{ .color = ctx.theme.edge, .width = .outside(1) },
+        .floating = .{
+            .attach_to = .to_parent,
+            .attach_points = .{ .element = .left_top, .parent = .left_bottom },
+            .offset = .{ .x = 0, .y = 4 },
+            .z_index = dropdown.z_index + 1,
+        },
+    })({
+        for (std.enums.values(Device)) |device| {
+            if (button(ctx, deviceOptionId(device), deviceName(device, gamepad), .{
+                .looks = ctx.theme.ghost,
+                .selected = device == self.device,
+                .width = min_width - 8,
+            })) {
+                self.device = device;
+                self.device_list_open = false;
+            }
+        }
+    });
+}
+
+fn deviceName(device: Device, gamepad: []const u8) []const u8 {
+    return switch (device) {
+        .keyboard => Device.keyboard.label(),
+        .gamepad => gamepad,
+    };
+}
+
+/// A name, and the key it's on in a button that waits for a new one when it's clicked
+fn row(self: *Controls, ctx: Context, id: cl.ElementId, name: []const u8, prefix: ?[]const u8, what: Waiting, key: []const u8, min_width: f32) void {
+    const waiting = if (self.waiting) |waiting| std.meta.eql(waiting, what) else false;
+    cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 8, .child_alignment = .{ .y = .center } } })({
+        cl.text(name, ctx.text(.body, ctx.theme.text));
+        cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow } } })({});
+        if (prefix) |text| cl.text(text, ctx.text(.small, ctx.theme.text));
+        if (button(ctx, id, if (waiting) "…" else key, .{
+            .looks = ctx.theme.secondary,
+            .selected = waiting,
+            .width = ctx.scaled(min_width),
+        })) self.waiting = if (waiting) null else what;
+    });
+}
 
 /// The rows of one column, side by side with the other
 inline fn column() fn (void) void {

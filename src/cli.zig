@@ -10,11 +10,11 @@ const Bug = @import("./gameboy.zig").Bug;
 
 pub const Command = enum { load, version };
 
-/// What the command line asks for
+/// What the command line asks for. What it leaves out is the config's.
 pub const Args = struct {
-    renderer: Backend = .raylib,
+    renderer: ?Backend = null,
     fixed: std.EnumSet(Bug) = .empty,
-    log_level: std.log.Level = .warn,
+    log_level: ?std.log.Level = null,
     action: Action,
 };
 
@@ -119,8 +119,8 @@ pub fn parse(gpa: std.mem.Allocator, args: []const []const u8, err: *std.Io.Writ
     return .{ .renderer = renderer, .fixed = fixed, .log_level = log_level, .action = action };
 }
 
-fn parseRenderer(name: ?[]const u8, err: *std.Io.Writer) error{InvalidArguments}!Backend {
-    const given = name orelse return .raylib;
+fn parseRenderer(name: ?[]const u8, err: *std.Io.Writer) error{InvalidArguments}!?Backend {
+    const given = name orelse return null;
     const backend = std.meta.stringToEnum(Backend, given) orelse
         return invalid(err, "--renderer: no renderer called '{s}', this gez has " ++ renderer_names, .{given});
     if (!backend.builtIn()) return invalid(err, "--renderer: this gez was built without {s}", .{given});
@@ -136,8 +136,8 @@ fn parseFixes(bugs: []const []const u8, err: *std.Io.Writer) error{InvalidArgume
     return fixed;
 }
 
-fn parseLogLevel(name: ?[]const u8, err: *std.Io.Writer) error{InvalidArguments}!std.log.Level {
-    const given = name orelse return .warn;
+fn parseLogLevel(name: ?[]const u8, err: *std.Io.Writer) error{InvalidArguments}!?std.log.Level {
+    const given = name orelse return null;
     return std.meta.stringToEnum(std.log.Level, given) orelse
         invalid(err, "--log: no level called '{s}', available: " ++ level_names, .{given});
 }
@@ -262,8 +262,8 @@ test "gez version and gez --version, and the help" {
     try testing.expectEqual(Action{ .help = .load }, (try testParse(&.{ "load", "-h" })).action);
 }
 
-test "--renderer picks one of the renderers this gez has" {
-    try testing.expectEqual(.raylib, (try testParse(&.{"tetris.gb"})).renderer);
+test "--renderer picks one of the renderers this gez has, without it it's the config's" {
+    try testing.expectEqual(null, (try testParse(&.{"tetris.gb"})).renderer);
     try testing.expectEqual(.raylib, (try testParse(&.{ "--renderer=raylib", "tetris.gb" })).renderer);
     try testing.expectEqual(.raylib, (try testParse(&.{ "--renderer", "raylib", "load", "tetris.gb" })).renderer);
     try expectInvalid(&.{ "--renderer=sdl", "tetris.gb" }, "gez: --renderer: no renderer called 'sdl', this gez has raylib\nSee gez --help\n");
@@ -276,8 +276,8 @@ test "--fix names the bugs to leave out" {
     try expectInvalid(&.{ "--fix=stat", "tetris.gb" }, "gez: --fix: no bug called 'stat', available: halt and oam\nSee gez --help\n");
 }
 
-test "--log says how much to log, for every scope" {
-    try testing.expectEqual(.warn, (try testParse(&.{"tetris.gb"})).log_level);
+test "--log says how much to log, for every scope, without it it's the config's" {
+    try testing.expectEqual(null, (try testParse(&.{"tetris.gb"})).log_level);
     try testing.expectEqual(.debug, (try testParse(&.{ "--log=debug", "tetris.gb" })).log_level);
     try testing.expectEqual(.err, (try testParse(&.{ "--log", "err", "load" })).log_level);
     try testing.expectEqual(.info, (try testParse(&.{ "--log", "info" })).log_level);

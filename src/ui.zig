@@ -17,8 +17,8 @@ const Icon = @import("ui/icon.zig").Icon;
 const ellipsis = @import("ui/ellipsis.zig");
 const isRomName = @import("ui/listing.zig").isRomName;
 const screen = @import("ui/screen.zig");
-const Settings = @import("ui/settings.zig").Settings;
-const Controls = @import("ui/controls.zig").Controls;
+pub const Settings = @import("ui/settings.zig");
+const Controls = @import("ui/controls.zig");
 const CartDetails = @import("ui/cart.zig").CartDetails;
 const Cart = @import("cart.zig");
 const Bindings = @import("input/bindings.zig").Bindings;
@@ -64,6 +64,8 @@ pub const Action = union(enum) {
     pause,
     /// Fast Forward was clicked, the emulator runs as fast as it can or goes back to normal speed
     fast_forward,
+    /// the settings or the controls were saved, they're written to the config
+    save_config,
     quit,
 };
 
@@ -290,6 +292,37 @@ pub fn openPicker(self: *Ui, gpa: std.mem.Allocator, io: std.Io, directory: []co
     self.picker = try .open(gpa, io, self.picker_directory orelse directory);
 }
 
+/// Where the picker is, or was last
+pub fn pickerDirectory(self: *const Ui) ?[]const u8 {
+    if (self.picker) |*picker| return picker.directory();
+    return self.picker_directory;
+}
+
+test "the picker's directory is where it is while it's open, and where it was once it's closed" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(io, "roms", .default_dir);
+    const path = try std.fs.path.join(allocator, &.{ ".zig-cache", "tmp", &tmp.sub_path });
+    defer allocator.free(path);
+
+    var ui = testUi();
+    defer ui.deinit(allocator);
+    try std.testing.expectEqual(null, ui.pickerDirectory());
+
+    // into the folder, the first thing in it
+    try ui.openPicker(allocator, io, path);
+    try std.testing.expectEqual(.none, ui.picker.?.update(.{ .enter = true }, &ui.rom_path));
+    const there = try allocator.dupe(u8, ui.picker.?.directory());
+    defer allocator.free(there);
+    try std.testing.expectEqualStrings("roms", std.fs.path.basename(there));
+    try std.testing.expectEqualStrings(there, ui.pickerDirectory().?);
+
+    ui.closePicker();
+    try std.testing.expectEqualStrings(there, ui.pickerDirectory().?);
+}
+
 /// Only between frames, the last one's render commands point into the picker's listing
 fn closePicker(self: *Ui) void {
     const picker = &(self.picker orelse return);
@@ -462,6 +495,7 @@ fn rail(self: *Ui, ctx: Context, frame: Frame) ?Action {
                     self.pad_bindings = controls.pad_bindings;
                     self.shortcuts = controls.shortcuts;
                     self.controls = null;
+                    action = .save_config;
                 },
             };
         });
@@ -480,6 +514,7 @@ fn rail(self: *Ui, ctx: Context, frame: Frame) ?Action {
                     if (draft.volume != 0) self.unmuted_volume = draft.volume;
                     self.settings = draft.*;
                     self.draft = null;
+                    action = .save_config;
                 },
             };
         });
@@ -693,7 +728,8 @@ test "a volume slid to 0 is muted, and unmutes back to the volume that was saved
     ui.draft = ui.settings;
     ui.draft.?.volume = 70;
     _ = ui.layout(testFrame(null));
-    _ = click(&ui, testFrame(null), .ID("SettingsSave"));
+    // and it's written to the config
+    try std.testing.expectEqual(Action.save_config, click(&ui, testFrame(null), .ID("SettingsSave")));
     try std.testing.expectEqual(70, ui.settings.volume);
 
     // the rail shows it muted as soon as it's slid to 0, before it's saved
@@ -761,7 +797,8 @@ test "a gamepad button goes to the Game Boy button waiting for it, and Save keep
     try std.testing.expectEqual(9, ui.controls.?.pad_bindings.get(.a));
     try std.testing.expectEqual(0, ui.controls.?.bindings.get(.a));
 
-    _ = click(&ui, testFrame(null), .ID("ControlsSave"));
+    // and it's written to the config
+    try std.testing.expectEqual(Action.save_config, click(&ui, testFrame(null), .ID("ControlsSave")));
     try std.testing.expectEqual(null, ui.controls);
     try std.testing.expectEqual(9, ui.pad_bindings.get(.a));
 }

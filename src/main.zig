@@ -11,7 +11,11 @@ const Renderer = @import("./render/raylib.zig").Renderer;
 const audio = @import("./audio/miniaudio.zig");
 const input = @import("./input/raylib.zig");
 const Appearance = @import("./desktop/appearance.zig").Appearance;
+const dirs = @import("./desktop/dirs.zig");
 const Resources = @import("./resources.zig");
+const Config = @import("./config.zig");
+const State = @import("./state.zig");
+const InputMap = @import("./input/bindings.zig").InputMap;
 
 var gameboy: gb.Gameboy = undefined;
 var renderer: Renderer = undefined;
@@ -48,6 +52,10 @@ test {
     _ = @import("./testrom.zig");
     _ = @import("./desktop/appearance.zig");
     _ = @import("./desktop/dbus.zig");
+    _ = dirs;
+    _ = Config;
+    _ = State;
+    _ = @import("./zog.zig");
 }
 
 /// Exits with 1 for a mistake on the command line, or when the ROM can't be loaded
@@ -67,7 +75,8 @@ pub fn main(init: std.process.Init) anyerror!u8 {
         else => |e| return e,
     };
 
-    log_level = parsed.log_level;
+    // until the config says otherwise
+    log_level = parsed.log_level orelse .warn;
 
     var stdout_buffer: [1024]u8 = undefined;
     var stdout = std.Io.File.stdout().writer(io, &stdout_buffer);
@@ -83,25 +92,49 @@ pub fn main(init: std.process.Init) anyerror!u8 {
 /// Opens the window, with the ROM's cart in the slot and the console switched on. Without a ROM
 /// the slot's empty and the console's switched off.
 fn load(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, args: cli.Args, options: cli.Load) !u8 {
-    const bootrom = if (options.bootrom) |path| gb.bootrom.read(io, path) catch |err| {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var files: Files = try .open(allocator, arena, io, environ);
+    defer files.deinit();
+    const config = files.config;
+    log_level = args.log_level orelse config.log_level;
+    const backend = args.renderer orelse config.renderer;
+    if (!config.input.worksWith(backend)) {
+        log.err("the {t} input can't read what's pressed in the {t} renderer's window", .{ config.input, backend });
+        return 1;
+    }
+
+    const bootrom_path = options.bootrom orelse if (files.config_path) |path| try config.bootromPath(arena, path) else null;
+    const bootrom = if (bootrom_path) |path| gb.bootrom.read(io, path) catch |err| {
         log.err("can't load the bootrom {s}: {s}", .{ path, whyNot(err) });
         return 1;
     } else gb.bootrom.default;
 
     // the cart outlives the console it's in
-    var slot: Slot = .{ .options = .{ .bootrom = bootrom, .skip_bootrom = options.skip_bootrom, .fixed = args.fixed } };
+    var slot: Slot = .{ .options = .{
+        .bootrom = bootrom,
+        .skip_bootrom = options.skip_bootrom or config.skip_bootrom,
+        .fixed = args.fixed,
+    } };
     defer slot.deinit(allocator, io);
     try gameboy.init(allocator);
     defer gameboy.deinit();
-    if (options.rom) |path| slot.load(allocator, io, path) catch |err| {
-        log.err("can't load {s}: {s}", .{ path, whyNot(err) });
-        return 1;
-    };
+    if (options.rom) |path| {
+        slot.load(allocator, io, path) catch |err| {
+            log.err("can't load {s}: {s}", .{ path, whyNot(err) });
+            return 1;
+        };
+        files.remember(io, path, null);
+    }
 
     // it carries on without sound if there's no device to play it on
-    const sound = if (audio.init(allocator)) true else |err| no_sound: {
-        log.warn("no sound: {t}", .{err});
-        break :no_sound false;
+    const sound = switch (config.audio) {
+        .miniaudio => if (audio.init(allocator)) true else |err| no_sound: {
+            log.warn("no sound: {t}", .{err});
+            break :no_sound false;
+        },
     };
     defer if (sound) audio.deinit();
 
@@ -109,11 +142,97 @@ fn load(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.En
     var appearance: Appearance = .open(io, environ);
     defer appearance.close();
 
-    switch (args.renderer) {
-        .raylib => try runRaylib(allocator, io, sound, &slot, &appearance),
+    interface.settings = config.settings.toUi();
+    // unmuting goes back to the default if it was saved muted
+    if (interface.settings.volume != 0) interface.unmuted_volume = interface.settings.volume;
+    const map = config.inputMap();
+    interface.bindings = map.bindings;
+    interface.pad_bindings = map.pad_bindings;
+    interface.shortcuts = map.shortcuts;
+
+    switch (backend) {
+        .raylib => switch (config.input) {
+            .raylib => try runRaylib(allocator, io, sound, &slot, &appearance, &files),
+        },
     }
     return 0;
 }
+
+/// gez's config and state, and where they are
+const Files = struct {
+    gpa: std.mem.Allocator,
+    config_path: ?[]const u8,
+    /// what config.zon has, without the command line's options, as saving writes it back
+    config: Config = .{},
+    /// config.zon's there but can't be read, it isn't written over so what's in it isn't lost
+    config_unreadable: bool = false,
+    state_path: ?[]const u8,
+    state: State,
+
+    /// The paths go in `arena`, and so do the config's strings
+    fn open(gpa: std.mem.Allocator, arena: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !Files {
+        const config_path = try dirs.file(arena, environ, .config, "config.zon");
+        const state_path = try dirs.file(arena, environ, .state, "state.zon");
+        if (config_path == null) log.warn("there's no home directory for the config and state, gez goes with its defaults", .{});
+
+        var files: Files = .{
+            .gpa = gpa,
+            .config_path = config_path,
+            .state_path = state_path,
+            .state = if (state_path) |path| try .read(gpa, io, path) else .init(gpa),
+        };
+        if (config_path) |path| files.config = Config.read(gpa, arena, io, path) catch |err| switch (err) {
+            error.OutOfMemory => |e| return e,
+            error.Unreadable => unreadable: {
+                files.config_unreadable = true;
+                break :unreadable .{};
+            },
+        };
+        return files;
+    }
+
+    fn deinit(self: *Files) void {
+        self.state.deinit();
+    }
+
+    /// The rest of the config stays as it was
+    fn saveConfig(self: *Files, io: std.Io, settings: ui.Settings, map: InputMap) !void {
+        const path = self.config_path orelse return error.NoHome;
+        if (self.config_unreadable) return error.ConfigUnreadable;
+        self.config.settings = .fromUi(settings);
+        self.config.setInputMap(map);
+        try self.config.write(io, path);
+    }
+
+    /// The ROM that's gone in, and where the picker is
+    fn remember(self: *Files, io: std.Io, rom: []const u8, picker_directory: ?[]const u8) void {
+        // the path it was opened with might be from where gez was started
+        if (std.Io.Dir.cwd().realPathFileAlloc(io, rom, self.gpa)) |absolute| {
+            defer self.gpa.free(absolute);
+            self.state.opened(absolute) catch |err| log.warn("can't remember {s}: {t}", .{ rom, err });
+        } else |err| log.warn("can't remember {s}: {t}", .{ rom, err });
+        _ = self.movePicker(picker_directory);
+        self.writeState(io);
+    }
+
+    /// Writes it down only if it's moved
+    fn rememberPicker(self: *Files, io: std.Io, picker_directory: ?[]const u8) void {
+        if (self.movePicker(picker_directory)) self.writeState(io);
+    }
+
+    fn movePicker(self: *Files, picker_directory: ?[]const u8) bool {
+        const directory = picker_directory orelse return false;
+        return self.state.setPickerDirectory(directory) catch |err| {
+            log.warn("can't remember {s}: {t}", .{ directory, err });
+            return false;
+        };
+    }
+
+    fn writeState(self: *Files, io: std.Io) void {
+        const path = self.state_path orelse return;
+        self.state.write(io, path) catch |err| log.warn("can't write {s}: {t}", .{ path, err });
+    }
+};
 
 /// The cart in the console's slot. Loading a ROM swaps it for a new one. What a cart's battery
 /// keeps is saved next to its ROM, read when it goes in and kept up to date with the cart while
@@ -461,7 +580,7 @@ fn fastForward(console: *gb.Gameboy) void {
 }
 
 /// A window drawn by raylib, with clay's layout
-fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot, appearance: *Appearance) !void {
+fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot, appearance: *Appearance, files: *Files) !void {
     const windowWidth = 800;
     const windowHeight = 450;
 
@@ -482,12 +601,20 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot,
     defer renderer.deinit();
     rl.setTargetFPS(60);
     rl.setExitKey(.null);
+    if (files.config_unreadable) interface.notify(rl.getTime(), "config.zon has a mistake in it, gez goes with its defaults", .{});
 
     try loadScreenTexture(gb.getScreenWidth(), gb.getScreenHeight());
 
     // the ROM picker starts out next to gez itself, and its resources are there too
     const start_directory = std.process.executableDirPathAlloc(io, allocator) catch try allocator.dupe(u8, ".");
     defer allocator.free(start_directory);
+    defer interface.deinit(allocator);
+    // or where it was last time, if that's still there
+    if (files.state.picker_directory) |directory| if (std.Io.Dir.cwd().access(io, directory, .{})) {
+        interface.picker_directory = try allocator.dupe(u8, directory);
+    } else |err| log.debug("the picker was in {s}, but it can't be opened: {t}", .{ directory, err });
+    // before the UI lets go of it
+    defer files.rememberPicker(io, interface.pickerDirectory());
     var resources: Resources = try .find(allocator, start_directory);
     defer resources.deinit(allocator);
     const fonts = resources.fonts(allocator, io) catch |err| fonts: {
@@ -496,7 +623,6 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot,
     };
     defer Resources.freeFonts(allocator, fonts);
     interface.fonts = fonts;
-    defer interface.deinit(allocator);
 
     var font: LoadedFont = .{};
     defer if (font.data) |data| allocator.free(data);
@@ -638,6 +764,7 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot,
             .open_picker => openPicker(allocator, io, start_directory),
             .load => |path| if (openRom(allocator, io, slot, path)) {
                 paused = false;
+                files.remember(io, path, interface.pickerDirectory());
             },
             .reset => {
                 reset(slot);
@@ -645,8 +772,26 @@ fn runRaylib(allocator: std.mem.Allocator, io: std.Io, sound: bool, slot: *Slot,
             },
             .pause => paused = !paused,
             .fast_forward => fast_forward = !fast_forward,
+            .save_config => saveConfig(io, files),
         };
     }
+}
+
+/// Writes the settings and controls to the config, and says why not when it can't
+fn saveConfig(io: std.Io, files: *Files) void {
+    files.saveConfig(io, interface.settings, .{
+        .bindings = interface.bindings,
+        .pad_bindings = interface.pad_bindings,
+        .shortcuts = interface.shortcuts,
+    }) catch |err| {
+        const why = switch (err) {
+            error.NoHome => "there's no home directory to keep it in",
+            error.ConfigUnreadable => "config.zon has a mistake in it",
+            else => @errorName(err),
+        };
+        log.err("can't save the config: {s}", .{why});
+        interface.notify(rl.getTime(), "Can't save the config, {s}", .{why});
+    };
 }
 
 /// Opens the ROM picker, and says why not when it can't

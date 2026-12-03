@@ -57,6 +57,43 @@ fn code(key: rl.KeyboardKey) Key {
 const wheel_up: Key = 512;
 const wheel_down: Key = 513;
 
+/// A key by its name in the config, raylib's and the wheel's. Its value is the key's code.
+pub const NamedKey = named: {
+    const keys = @typeInfo(rl.KeyboardKey).@"enum";
+    var names: []const []const u8 = &.{};
+    var values: []const Key = &.{};
+    for (keys.field_names, keys.field_values) |name, value| {
+        if (value == @backingInt(rl.KeyboardKey.null)) continue;
+        names = names ++ .{name};
+        values = values ++ .{@as(Key, value)};
+    }
+    names = names ++ .{ "wheel_up", "wheel_down" };
+    values = values ++ .{ wheel_up, wheel_down };
+    break :named @Enum(Key, .exhaustive, names, values[0..values.len]);
+};
+
+/// Null for a key raylib passes on without naming it
+pub fn namedKey(key: Key) ?NamedKey {
+    return std.enums.fromInt(NamedKey, key);
+}
+
+/// The same for the gamepad's buttons
+pub const NamedPadButton = named: {
+    const buttons = @typeInfo(rl.GamepadButton).@"enum";
+    var names: []const []const u8 = &.{};
+    var values: []const PadButton = &.{};
+    for (buttons.field_names, buttons.field_values) |name, value| {
+        if (value == @backingInt(rl.GamepadButton.unknown)) continue;
+        names = names ++ .{name};
+        values = values ++ .{@as(PadButton, value)};
+    }
+    break :named @Enum(PadButton, .exhaustive, names, values[0..values.len]);
+};
+
+pub fn namedPadButton(button: PadButton) ?NamedPadButton {
+    return std.enums.fromInt(NamedPadButton, button);
+}
+
 /// How far the wheel's turned towards the next notch. A touchpad turns it a little at a time.
 var wheel_turned: f32 = 0;
 
@@ -329,6 +366,17 @@ test "every gamepad button has a name" {
         if (button == .unknown) continue;
         try std.testing.expect(!std.mem.eql(u8, "?", padButtonName(pad(button))));
     }
+}
+
+test "keys and gamepad buttons go by raylib's names in the config, and the wheel by its own" {
+    try std.testing.expectEqual(.x, namedKey(code(.x)));
+    try std.testing.expectEqual(.kp_enter, namedKey(code(.kp_enter)));
+    try std.testing.expectEqual(.wheel_down, namedKey(wheel_down));
+    try std.testing.expectEqual(null, namedKey(code(.null)));
+    try std.testing.expectEqual(null, namedKey(302)); // F13, GLFW has it but raylib doesn't
+    try std.testing.expectEqual(wheel_up, @backingInt(NamedKey.wheel_up));
+    try std.testing.expectEqual(.right_face_down, namedPadButton(pad(.right_face_down)));
+    try std.testing.expectEqual(null, namedPadButton(pad(.unknown)));
 }
 
 test "keys are named the way they're printed" {
