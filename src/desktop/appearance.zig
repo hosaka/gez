@@ -10,6 +10,8 @@ const builtin = @import("builtin");
 
 const dbus = @import("dbus.zig");
 
+const log = std.log.scoped(.desktop);
+
 pub const Appearance = switch (builtin.os.tag) {
     .linux, .freebsd, .netbsd, .openbsd, .dragonfly => Portal,
     else => Unasked,
@@ -18,6 +20,7 @@ pub const Appearance = switch (builtin.os.tag) {
 /// For the desktops that aren't asked, as if they've no preference
 const Unasked = struct {
     pub fn open(_: std.Io, _: *const std.process.Environ.Map) Unasked {
+        log.debug("{t}'s light or dark isn't asked for yet, the System theme is light", .{builtin.os.tag});
         return .{};
     }
 
@@ -44,7 +47,7 @@ const Portal = struct {
     connection: ?dbus.Connection = null,
     /// the call for the setting, until its answer's in
     asked: ?u32 = null,
-    /// the call was the old Read, for a portal that doesn't have ReadOne
+    /// the call was the old Read, for a portal that hasn't got ReadOne
     asked_old: bool = false,
     scheme: ColorScheme = .no_preference,
 
@@ -53,8 +56,12 @@ const Portal = struct {
     /// Never waits for the portal, it starts if it isn't running and answers in its own time. A
     /// desktop without a session bus has no preference.
     pub fn open(io: std.Io, environ: *const std.process.Environ.Map) Portal {
-        var connection = dbus.Connection.open(io, environ) catch return .{};
-        const asked = ask(&connection) catch {
+        var connection = dbus.Connection.open(io, environ) catch |err| {
+            log.debug("can't reach the session bus for the desktop's light or dark: {t}", .{err});
+            return .{};
+        };
+        const asked = ask(&connection) catch |err| {
+            log.debug("can't ask the portal for the desktop's light or dark: {t}", .{err});
             connection.close();
             return .{};
         };
@@ -75,12 +82,12 @@ const Portal = struct {
     pub fn prefersDark(self: *Portal) bool {
         if (self.connection) |*connection| {
             while (true) {
-                const message = connection.next() catch {
-                    self.close();
+                const message = connection.next() catch |err| {
+                    self.lost(err);
                     break;
                 } orelse break;
-                self.take(message) catch {
-                    self.close();
+                self.take(message) catch |err| {
+                    self.lost(err);
                     break;
                 };
             }
@@ -88,27 +95,57 @@ const Portal = struct {
         return self.scheme == .dark;
     }
 
+    fn lost(self: *Portal, err: anyerror) void {
+        log.debug("lost the session bus, the desktop {s} from now on: {t}", .{ describe(self.scheme), err });
+        self.close();
+    }
+
     fn take(self: *Portal, message: dbus.Message) !void {
         switch (message.type) {
             .method_return => if (self.asked != null and message.reply_serial == self.asked) {
                 self.asked = null;
                 var body = message.reader();
-                if (body.variantUint32()) |scheme| self.scheme = @fromBackingInt(@intCast(scheme)) else |_| {}
+                const scheme = body.variantUint32() catch |err| {
+                    log.debug("the portal's color-scheme doesn't read as a number ({s}): {t}", .{ message.signature, err });
+                    return;
+                };
+                self.scheme = @fromBackingInt(@intCast(scheme));
+                log.debug("the desktop {s}", .{describe(self.scheme)});
             },
             .@"error" => if (self.asked != null and message.reply_serial == self.asked) {
                 // an old portal, without ReadOne, or no portal at all
-                self.asked = if (self.asked_old) null else try self.connection.?.call(portal, portal_path, settings, "Read", &.{ namespace, key });
-                self.asked_old = true;
+                const name = message.error_name orelse "an error";
+                var body = message.reader();
+                const why = if (std.mem.startsWith(u8, message.signature, "s")) body.string() catch "" else "";
+                if (!self.asked_old and std.mem.eql(u8, name, "org.freedesktop.DBus.Error.UnknownMethod")) {
+                    log.debug("asking the portal with the old Read, it hasn't got ReadOne: {s}", .{why});
+                    self.asked = try self.connection.?.call(portal, portal_path, settings, "Read", &.{ namespace, key });
+                    self.asked_old = true;
+                } else {
+                    log.debug("the portal can't say whether the desktop prefers dark: {s}: {s}", .{ name, why });
+                    self.asked = null;
+                }
             },
             .signal => if (isChange(message)) {
                 var body = message.reader();
                 const changed_namespace = body.string() catch return;
                 const changed_key = body.string() catch return;
                 if (!std.mem.eql(u8, changed_namespace, namespace) or !std.mem.eql(u8, changed_key, key)) return;
-                if (body.variantUint32()) |scheme| self.scheme = @fromBackingInt(@intCast(scheme)) else |_| {}
+                const scheme = body.variantUint32() catch return;
+                self.scheme = @fromBackingInt(@intCast(scheme));
+                log.debug("the desktop now {s}", .{describe(self.scheme)});
             },
             else => {},
         }
+    }
+
+    fn describe(scheme: ColorScheme) []const u8 {
+        return switch (scheme) {
+            .no_preference => "has no preference",
+            .dark => "prefers dark",
+            .light => "prefers light",
+            _ => "says something new, light",
+        };
     }
 
     fn isChange(message: dbus.Message) bool {

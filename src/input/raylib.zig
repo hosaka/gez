@@ -5,6 +5,8 @@ const std = @import("std");
 const rl = @import("raylib");
 
 const Button = @import("../joypad.zig").Button;
+
+const log = std.log.scoped(.input);
 const Bindings = @import("bindings.zig").Bindings;
 const Command = @import("bindings.zig").Command;
 const InputMap = @import("bindings.zig").InputMap;
@@ -82,6 +84,13 @@ pub const max_pads = 4;
 // for, from SDL's database of them, are gamepads: raylib reads their buttons through it.
 extern fn glfwJoystickIsGamepad(jid: c_int) c_int;
 extern fn glfwGetGamepadName(jid: c_int) ?[*:0]const u8;
+extern fn glfwGetJoystickName(jid: c_int) ?[*:0]const u8;
+extern fn glfwGetJoystickGUID(jid: c_int) ?[*:0]const u8;
+
+/// What was in each of raylib's joystick slots last frame, to log what comes and goes
+var slots: [max_pads]Slot = @splat(.empty);
+
+const Slot = enum { empty, joystick, gamepad };
 
 fn isGamepad(jid: i32) bool {
     return rl.isGamepadAvailable(jid) and glfwJoystickIsGamepad(jid) != 0;
@@ -238,11 +247,31 @@ pub fn padNames(buffer: *[max_pads][]const u8) []const []const u8 {
     var count: usize = 0;
     for (0..max_pads) |i| {
         const jid: i32 = @intCast(i);
+        notice(jid);
         if (!isGamepad(jid)) continue;
         buffer[count] = if (glfwGetGamepadName(jid)) |name| std.mem.span(name) else "Gamepad";
         count += 1;
     }
     return buffer[0..count];
+}
+
+/// Logs a joystick that's come or gone. One that isn't a gamepad goes with its GUID, it'd want a
+/// mapping for it in SDL's database to be one.
+fn notice(jid: i32) void {
+    const slot: Slot = if (isGamepad(jid)) .gamepad else if (rl.isGamepadAvailable(jid)) .joystick else .empty;
+    const was = slots[@intCast(jid)];
+    if (slot == was) return;
+    slots[@intCast(jid)] = slot;
+    const name = cName(glfwGetJoystickName(jid));
+    switch (slot) {
+        .gamepad => log.debug("gamepad {d}: {s} ({s})", .{ jid, cName(glfwGetGamepadName(jid)), name }),
+        .joystick => log.debug("joystick {d}: {s} isn't a gamepad, there's no mapping for {s}", .{ jid, name, cName(glfwGetJoystickGUID(jid)) }),
+        .empty => log.debug("{t} {d} is gone", .{ was, jid }),
+    }
+}
+
+fn cName(name: ?[*:0]const u8) []const u8 {
+    return if (name) |n| std.mem.span(n) else "unnamed";
 }
 
 /// One of the gamepads' buttons that went down since the last frame, for a binding to take
