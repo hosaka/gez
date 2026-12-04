@@ -21,6 +21,14 @@ xbps-install -Su libglvnd-devel libX11-devel libXrandr-devel libXinerama-devel l
 
 When building with `-Dlinux-display=both` install all of the above.
 
+## Web
+
+`zig build -Dtarget=wasm32-emscripten` builds gez into a page in `zig-out/web`. The first build
+fetches and installs emscripten, which needs Python 3. `zig build run -Dtarget=wasm32-emscripten`
+serves the page on http://localhost:8080.
+
+ROMs opened in the page are kept in the browser, along with their saves and gez config/state.
+
 ## Configuration
 
 ### Config and state
