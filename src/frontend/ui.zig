@@ -60,6 +60,8 @@ pub const Action = union(enum) {
     open_picker,
     /// a ROM that was picked, or dropped on the window
     load: []const u8,
+    /// Add ROM was clicked in the picker, for the platform's file dialog
+    open_file_dialog,
     /// Reset was clicked, the console's switched off and on again
     reset,
     /// Play/Pause was clicked, the emulator stops or carries on
@@ -112,6 +114,8 @@ pub const Frame = struct {
 pub const Platform = struct {
     /// Quit's on the rail
     can_quit: bool = true,
+    /// the picker's, with Add ROM if it has a file dialog
+    picker: Picker.Options = .{},
 };
 
 pub const Output = struct {
@@ -298,7 +302,7 @@ pub fn openPicker(self: *Ui, gpa: std.mem.Allocator, io: std.Io, directory: []co
     self.draft = null;
     self.controls = null;
     self.cart_details = null;
-    self.picker = try .open(gpa, io, self.picker_directory orelse directory);
+    self.picker = try .open(gpa, io, self.picker_directory orelse directory, self.platform.picker);
 }
 
 /// Where the picker is, or was last
@@ -330,6 +334,51 @@ test "the picker's directory is where it is while it's open, and where it was on
 
     ui.closePicker();
     try std.testing.expectEqualStrings(there, ui.pickerDirectory().?);
+}
+
+test "the picker doesn't go up out of the platform's top directory" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(io, "roms", .default_dir);
+    const path = try std.fs.path.join(allocator, &.{ ".zig-cache", "tmp", &tmp.sub_path });
+    defer allocator.free(path);
+
+    var ui = testUi();
+    defer ui.deinit(allocator);
+    ui.platform.picker.top = path;
+    try ui.openPicker(allocator, io, path);
+
+    // it's showing the top, without a way up, so it starts on the folder in it
+    _ = ui.picker.?.update(.{ .enter = true }, &ui.rom_path);
+    try std.testing.expectEqualStrings("roms", std.fs.path.basename(ui.pickerDirectory().?));
+    _ = ui.picker.?.update(.{ .left = true }, &ui.rom_path);
+    try std.testing.expectEqualStrings(path, ui.pickerDirectory().?);
+    _ = ui.picker.?.update(.{ .left = true }, &ui.rom_path);
+    try std.testing.expectEqualStrings(path, ui.pickerDirectory().?);
+}
+
+test "Add ROM in the picker with a file dialog, and asks for it with the picker still open" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
+    var ui = testUi();
+    defer ui.deinit(allocator);
+
+    try ui.openPicker(allocator, io, ".");
+    try std.testing.expect(!drawsText(ui.layout(testFrame(null)).commands, "Add ROM"));
+    ui.closePicker();
+
+    ui.platform.picker.file_dialog = true;
+    try ui.openPicker(allocator, io, ".");
+    try std.testing.expect(drawsText(ui.layout(testFrame(null)).commands, "Add ROM"));
+    // the click's acted on at the start of the next frame, like the picker's others
+    _ = click(&ui, testFrame(null), Picker.fileDialogButtonId());
+    const action = ui.layout(testFrame(null)).action;
+    try std.testing.expect(action != null and action.? == .open_file_dialog);
+    try std.testing.expect(ui.picker != null);
 }
 
 /// Only between frames, the last one's render commands point into the picker's listing
@@ -386,6 +435,8 @@ pub fn layout(self: *Ui, frame: Frame) Output {
             action = .{ .load = path };
             self.closePicker();
         },
+        // it stays open for a ROM that's already there, should the file dialog be cancelled
+        .file_dialog => action = .open_file_dialog,
     };
 
     // the drop-downs close like Cancel with Esc or a click anywhere else, the cart's when it's

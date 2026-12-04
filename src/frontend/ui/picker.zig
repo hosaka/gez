@@ -23,6 +23,15 @@ pub const Outcome = union(enum) {
     close,
     /// the ROM's path, in the buffer `update` was given
     pick: []const u8,
+    /// Add ROM was clicked, for the platform's file dialog
+    file_dialog,
+};
+
+pub const Options = struct {
+    /// it doesn't go up out of this directory
+    top: ?[]const u8 = null,
+    /// it has Add ROM, for a ROM from the platform's file dialog
+    file_dialog: bool = false,
 };
 
 const Row = union(enum) {
@@ -40,21 +49,23 @@ const z_index = 200;
 
 gpa: std.mem.Allocator,
 io: std.Io,
+options: Options,
 listing: Listing,
 /// the highlighted row, the rows being the parent directory (where there is one) and then the
 /// listing's entries
 selected: usize,
 /// a click from the last frame, for `update`
-pending: ?union(enum) { row: usize, close } = null,
+pending: ?union(enum) { row: usize, close, file_dialog } = null,
 scroll: enum { keep, top, to_selected } = .top,
 /// where the pointer was, it only highlights the row it's over when it moves
 last_pointer: [2]f32 = .{ -1, -1 },
 /// the directory's path as it's shown, cut short at the start to fit
 path_label: [std.fs.max_path_bytes + "…".len]u8 = undefined,
 
-pub fn open(gpa: std.mem.Allocator, io: std.Io, path: []const u8) error{OutOfMemory}!Picker {
-    const listing: Listing = try .read(gpa, io, path);
-    return .{ .gpa = gpa, .io = io, .listing = listing, .selected = firstEntry(&listing) };
+pub fn open(gpa: std.mem.Allocator, io: std.Io, path: []const u8, options: Options) error{OutOfMemory}!Picker {
+    var picker: Picker = .{ .gpa = gpa, .io = io, .options = options, .listing = try .read(gpa, io, path), .selected = 0 };
+    picker.selected = picker.firstEntry();
+    return picker;
 }
 
 pub fn deinit(self: *Picker) void {
@@ -68,11 +79,12 @@ pub fn directory(self: *const Picker) []const u8 {
 
 /// Moves with the keys, and acts on them or on a click from the last frame
 pub fn update(self: *Picker, keys: Keys, picked: []u8) Outcome {
-    const count = rowCount(&self.listing);
+    const count = self.rowCount();
     if (self.pending) |pending| {
         self.pending = null;
         switch (pending) {
             .close => return .close,
+            .file_dialog => return .file_dialog,
             .row => |row| if (row < count) {
                 self.selected = row;
                 return self.activate(row, picked);
@@ -92,7 +104,7 @@ pub fn update(self: *Picker, keys: Keys, picked: []u8) Outcome {
     if (keys.left) self.goUp();
     if (keys.enter and count > 0) return self.activate(self.selected, picked);
     // Right goes into a folder, but doesn't pick a ROM
-    if (keys.right and count > 0) switch (rowAt(&self.listing, self.selected)) {
+    if (keys.right and count > 0) switch (self.rowAt(self.selected)) {
         .entry => |entry| if (entry.kind == .directory) self.goInto(entry.name),
         .parent => {},
     };
@@ -100,7 +112,7 @@ pub fn update(self: *Picker, keys: Keys, picked: []u8) Outcome {
 }
 
 fn activate(self: *Picker, row: usize, picked: []u8) Outcome {
-    switch (rowAt(&self.listing, row)) {
+    switch (self.rowAt(row)) {
         .parent => self.goUp(),
         .entry => |entry| switch (entry.kind) {
             .directory => self.goInto(entry.name),
@@ -122,41 +134,55 @@ fn goInto(self: *Picker, name: []const u8) void {
 
 /// Up a directory, with the one it came out of highlighted
 fn goUp(self: *Picker) void {
-    const parent = self.listing.parent() orelse return;
-    self.show(parent, std.fs.path.basename(self.listing.path));
+    const up = self.parent() orelse return;
+    self.show(up, std.fs.path.basename(self.listing.path));
 }
 
 /// Lists `path` in place of the listing, highlighting the row named `select`. Both can point into
 /// the listing it replaces.
 fn show(self: *Picker, path: []const u8, select: ?[]const u8) void {
     const listing = Listing.read(self.gpa, self.io, path) catch return;
-    var selected = firstEntry(&listing);
+    var entry_selected: ?usize = null;
     if (select) |name| for (listing.entries, 0..) |entry, i| {
-        if (std.mem.eql(u8, entry.name, name)) selected = i + @intFromBool(listing.parent() != null);
+        if (std.mem.eql(u8, entry.name, name)) entry_selected = i;
     };
     self.listing.deinit();
     self.listing = listing;
-    self.selected = selected;
+    self.selected = if (entry_selected) |i| i + @intFromBool(self.parent() != null) else self.firstEntry();
     self.scroll = if (select != null) .to_selected else .top;
 }
 
-fn rowCount(listing: *const Listing) usize {
-    return @intFromBool(listing.parent() != null) + listing.entries.len;
+/// The directory it'd go up to, null at the root or at its top
+fn parent(self: *const Picker) ?[]const u8 {
+    if (self.options.top) |top| if (std.mem.eql(u8, self.listing.path, top)) return null;
+    return self.listing.parent();
 }
 
-fn rowAt(listing: *const Listing, row: usize) Row {
-    if (listing.parent() == null) return .{ .entry = listing.entries[row] };
+fn rowCount(self: *const Picker) usize {
+    return @intFromBool(self.parent() != null) + self.listing.entries.len;
+}
+
+fn rowAt(self: *const Picker, row: usize) Row {
+    if (self.parent() == null) return .{ .entry = self.listing.entries[row] };
     if (row == 0) return .parent;
-    return .{ .entry = listing.entries[row - 1] };
+    return .{ .entry = self.listing.entries[row - 1] };
 }
 
 /// The first entry rather than the parent, so that Enter doesn't go up a directory
-fn firstEntry(listing: *const Listing) usize {
-    return if (listing.parent() != null and listing.entries.len > 0) 1 else 0;
+fn firstEntry(self: *const Picker) usize {
+    return if (self.parent() != null and self.listing.entries.len > 0) 1 else 0;
 }
 
 fn panelId() cl.ElementId {
     return .ID("PickerPanel");
+}
+
+fn footerButtonsId() cl.ElementId {
+    return .ID("PickerFooterButtons");
+}
+
+pub fn fileDialogButtonId() cl.ElementId {
+    return .ID("PickerFileDialog");
 }
 
 fn listId() cl.ElementId {
@@ -170,7 +196,7 @@ fn rowId(row: usize) cl.ElementId {
 /// Declares the picker over the whole window, `area` being the window's size
 pub fn panel(self: *Picker, ctx: Context, area: cl.Dimensions) void {
     const pointer = ctx.pointer.state;
-    const count = rowCount(&self.listing);
+    const count = self.rowCount();
 
     // a click outside the panel closes it, like the settings
     if (pointer.pressed and !cl.pointerOver(panelId())) self.pending = .close;
@@ -226,12 +252,27 @@ pub fn panel(self: *Picker, ctx: Context, area: cl.Dimensions) void {
             });
 
             cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_alignment = .{ .y = .center } } })({
-                cl.text("Enter opens, Esc closes", ctx.text(.small, colors.text));
+                const hint = "Enter opens, Esc closes";
+                if (fitsBesideButtons(ctx, hint, width - 2 * padding)) cl.text(hint, ctx.text(.small, colors.text));
                 cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow } } })({});
-                if (button(ctx, .ID("PickerClose"), "Close", .{ .looks = colors.secondary })) self.pending = .close;
+                cl.UI()(.{ .id = footerButtonsId(), .layout = .{ .child_gap = 8 } })({
+                    if (self.options.file_dialog) {
+                        if (button(ctx, fileDialogButtonId(), "Add ROM", .{ .looks = colors.secondary })) self.pending = .file_dialog;
+                    }
+                    if (button(ctx, .ID("PickerClose"), "Close", .{ .looks = colors.secondary })) self.pending = .close;
+                });
             });
         });
     });
+}
+
+/// Whether the text fits in the foot of a panel `width` wide, beside its buttons as wide as they
+/// were in the last frame
+fn fitsBesideButtons(ctx: Context, text: []const u8, width: f32) bool {
+    const buttons = cl.getElementData(footerButtonsId());
+    if (!buttons.found) return true;
+    var config = ctx.text(.small, ctx.theme.text);
+    return ctx.measure_text(text, &config, {}).w + 8 <= width - buttons.bounding_box.width;
 }
 
 fn declareRow(self: *Picker, ctx: Context, row: usize) void {
@@ -251,7 +292,7 @@ fn declareRow(self: *Picker, ctx: Context, row: usize) void {
         .corner_radius = .all(6),
         .border = .{ .color = look.edge, .width = .outside(1) },
     })({
-        switch (rowAt(&self.listing, row)) {
+        switch (self.rowAt(row)) {
             .parent => cl.text("..", text),
             .entry => |entry| {
                 cl.text(entry.name, text);

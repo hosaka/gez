@@ -44,6 +44,7 @@ fast_forward: bool = false,
 /// the gamepads' names, for the UI each frame
 pad_names: [input.max_pads][]const u8 = undefined,
 serial: SerialLog = .{},
+file_dialog: ?*const fn () void,
 
 pub const Options = struct {
     /// null when there's nowhere to keep it, gez goes with its defaults then
@@ -61,6 +62,11 @@ pub const Options = struct {
     fixed: std.EnumSet(gez.Bug) = .empty,
     log_level: ?std.log.Level = null,
     renderer: ?RenderBackend = null,
+    /// The platform's own file dialog, which the picker opens for a ROM out of its reach. What's
+    /// picked comes back in `Host.picked`.
+    file_dialog: ?*const fn () void = null,
+    /// the picker doesn't go up out of it
+    picker_top: ?[]const u8 = null,
     /// a page has nothing to quit
     can_quit: bool = true,
 };
@@ -69,6 +75,8 @@ pub const Options = struct {
 pub const Host = struct {
     /// for the System theme
     prefers_dark: bool = false,
+    /// a ROM from the platform's file dialog
+    picked: ?[]const u8 = null,
 };
 
 const window_width = 800;
@@ -97,6 +105,7 @@ pub fn init(self: *App, gpa: std.mem.Allocator, io: std.Io, options: Options) !v
         .start_directory = undefined,
         .resources = undefined,
         .fonts = &.{},
+        .file_dialog = options.file_dialog,
     };
     errdefer self.arena_state.deinit();
     const arena = self.arena_state.allocator();
@@ -175,7 +184,13 @@ pub fn init(self: *App, gpa: std.mem.Allocator, io: std.Io, options: Options) !v
     if (self.files.config_unreadable) self.interface.notify(rl.getTime(), "config.zon has a mistake in it, gez goes with its defaults", .{});
 
     self.start_directory = try arena.dupe(u8, options.start_directory);
-    self.interface.platform = .{ .can_quit = options.can_quit };
+    self.interface.platform = .{
+        .can_quit = options.can_quit,
+        .picker = .{
+            .top = if (options.picker_top) |top| try arena.dupe(u8, top) else null,
+            .file_dialog = options.file_dialog != null,
+        },
+    };
     errdefer self.interface.deinit(gpa);
     // or where it was last time, if that's still there
     if (self.files.state.picker_directory) |directory| if (std.Io.Dir.cwd().access(io, directory, .{})) {
@@ -253,6 +268,7 @@ pub fn frame(self: *App, host: Host) bool {
 
     if (self.sound) self.gameboy.setSampleRate(audio.sampleRate());
 
+    if (host.picked) |path| self.interface.drop(rl.getTime(), path);
     // a dropped ROM takes the place of the running one, picker open or not
     if (rl.isFileDropped()) {
         const dropped = rl.loadDroppedFiles();
@@ -332,6 +348,7 @@ pub fn frame(self: *App, host: Host) bool {
     if (output.action) |action| switch (action) {
         .quit => if (self.interface.platform.can_quit) return false,
         .open_picker => self.openPicker(),
+        .open_file_dialog => if (self.file_dialog) |open| open(),
         .load => |path| if (self.openRom(path)) {
             self.paused = false;
             self.files.remember(io, path, self.interface.pickerDirectory());
