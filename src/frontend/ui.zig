@@ -530,7 +530,7 @@ fn rail(self: *Ui, ctx: Context, frame: Frame) ?Action {
     var action: ?Action = null;
     const fit = self.railFit(ctx, frame);
     cl.UI()(.{
-        .id = .ID("Rail"),
+        .id = railId(),
         .layout = .{
             .sizing = .{ .w = .fixed(frame.width), .h = .fixed(rail_height) },
             .padding = .{ .left = rail_padding, .right = rail_padding },
@@ -542,12 +542,15 @@ fn rail(self: *Ui, ctx: Context, frame: Frame) ?Action {
     })({
         if (self.player(ctx, frame, fit.title_width)) |player_action| action = player_action;
 
-        // a notice in the room that's left
+        // a notice in the room that's left, or below the rail when there isn't enough
+        const notice: ?[]const u8 = if (frame.now < self.notice_until) self.notice[0..self.notice_len] else null;
+        const notice_fits = if (notice) |text| fitsOnRail(ctx, text) else true;
         cl.UI()(.{
+            .id = noticeRoomId(),
             .layout = .{ .sizing = .{ .w = .grow }, .child_alignment = .{ .y = .center } },
             .clip = .{ .horizontal = true },
         })({
-            if (frame.now < self.notice_until) railText(ctx, self.notice[0..self.notice_len]);
+            if (notice) |text| if (notice_fits) railText(ctx, text) else noticeBelowRail(ctx, text);
         });
 
         if (fit.menu) {
@@ -768,13 +771,50 @@ fn player(self: *Ui, ctx: Context, frame: Frame, width: f32) ?Action {
 
 /// Text on the rail where a button might be, lined up with the button's label
 fn railText(ctx: Context, text: []const u8) void {
-    cl.UI()(.{ .layout = .{ .padding = .{ .left = 12 } } })({
+    cl.UI()(.{ .layout = .{ .padding = .{ .left = button_padding } } })({
+        cl.text(text, ctx.text(.small, ctx.theme.text));
+    });
+}
+
+/// Whether there's room for the text on the rail, as there was in the last frame, so before the
+/// room's declared in this one
+fn fitsOnRail(ctx: Context, text: []const u8) bool {
+    const room = cl.getElementData(noticeRoomId());
+    if (!room.found) return true;
+    var config = ctx.text(.small, ctx.theme.text);
+    return ctx.measure_text(text, &config, {}).w + button_padding <= room.bounding_box.width;
+}
+
+fn noticeBelowRail(ctx: Context, text: []const u8) void {
+    cl.UI()(.{
+        .id = .ID("NoticeBelowRail"),
+        .layout = .{ .padding = .axes(6, button_padding) },
+        .background_color = ctx.theme.background,
+        .corner_radius = .all(8),
+        .border = .{ .color = ctx.theme.edge, .width = .outside(1) },
+        .floating = .{
+            .attach_to = .to_element_with_id,
+            .parentId = railId().id,
+            .attach_points = .{ .element = .left_top, .parent = .left_bottom },
+            .offset = .{ .x = rail_padding, .y = 0 },
+            // under the drop-downs
+            .z_index = dropdown.z_index - 1,
+        },
+    })({
         cl.text(text, ctx.text(.small, ctx.theme.text));
     });
 }
 
 fn cartButtonId() cl.ElementId {
     return .ID("CartButton");
+}
+
+fn railId() cl.ElementId {
+    return .ID("Rail");
+}
+
+fn noticeRoomId() cl.ElementId {
+    return .ID("NoticeRoom");
 }
 
 /// The menu's button, which Controls and Settings hang from when it's in place of theirs
@@ -965,6 +1005,20 @@ test "the menu closes with Esc, a click anywhere else, or room on the rail for w
     _ = click(&ui, frame, moreButtonId());
     _ = ui.layout(testFrame(null));
     try std.testing.expect(!ui.rail_menu_open);
+}
+
+test "a notice that doesn't fit on the rail is shown below it" {
+    const allocator = std.testing.allocator;
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
+    var ui = testUi();
+
+    ui.notify(0, "Saved", .{});
+    _ = ui.layout(testFrame(null));
+    try std.testing.expect(!drawsElement(ui.layout(testFrame(null)).commands, .ID("NoticeBelowRail")));
+
+    const frame = narrowFrame(&ui, null);
+    try std.testing.expect(drawsElement(ui.layout(frame).commands, .ID("NoticeBelowRail")));
 }
 
 test "Quit's on the rail, or in its menu, only when there's something to quit" {
