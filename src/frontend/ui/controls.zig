@@ -157,17 +157,8 @@ pub fn popover(self: *Controls, ctx: Context, anchor: cl.ElementId, names: Names
 
     const gamepad = self.padsName(pads);
     const side_by_side = self.sideBySide(ctx, names);
-    dropdown.open(ctx, popoverId(), anchor, "Controls", .{ .min_width = width, .side = .right, .fits_below = true })({
-        // in a window too short for them they scroll, between the title and the foot
-        cl.UI()(.{
-            .id = rowsId(),
-            .layout = .{
-                .direction = if (side_by_side) .left_to_right else .top_to_bottom,
-                .sizing = .grow,
-                .child_gap = column_gap,
-            },
-            .clip = .{ .vertical = true, .child_offset = cl.getScrollOffset() },
-        })({
+    dropdown.open(ctx, popoverId(), anchor, "Controls", width, .right)({
+        dropdown.body(bodyId(), if (side_by_side) .left_to_right else .top_to_bottom, column_gap)({
             column()({
                 self.devicePicker(ctx, gamepad);
                 for (buttons, 0..) |entry, i| {
@@ -209,8 +200,8 @@ pub fn resetId() cl.ElementId {
     return .ID("ControlsReset");
 }
 
-pub fn rowsId() cl.ElementId {
-    return .ID("ControlsRows");
+pub fn bodyId() cl.ElementId {
+    return .ID("ControlsBody");
 }
 
 /// What's on the Game Boy's button, on the device that's showing

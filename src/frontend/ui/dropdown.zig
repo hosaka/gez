@@ -22,13 +22,6 @@ pub const z_index = 100;
 /// The button's edge that it lines up with, the right for the buttons on the right of the rail
 pub const Side = enum { left, right };
 
-pub const Options = struct {
-    min_width: f32,
-    side: Side,
-    /// no taller than the room below the button, for one with rows that scroll to make up for it
-    fits_below: bool = false,
-};
-
 /// how close it comes to the edges of the window
 const window_margin = 8;
 /// between a regular button and the top of what hangs from it
@@ -36,31 +29,42 @@ const gap = 10;
 /// from the middle of the button to the top of what hangs from it
 const below_middle = @as(f32, @floatFromInt(ButtonSize.regular.height())) / 2 + gap;
 const padding = 16;
+/// between its title, its body and its foot
+pub const spacing = 14;
 
 /// Declares the drop-down with its title, hanging from `anchor`, what's in it goes in the block
-/// after: `dropdown.open(ctx, id, anchor, "Title", .{ .min_width = 280, .side = .right })({ ... })`.
-/// It's wider when what's in it needs it, with a bigger font, and its minimum is cut short to
-/// fit in a narrow window.
-pub inline fn open(ctx: Context, id: cl.ElementId, anchor: cl.ElementId, title: []const u8, options: Options) fn (void) void {
-    const min_width = @min(options.min_width, ctx.window.w - 2 * window_margin);
+/// after: `dropdown.open(ctx, id, anchor, "Title", min_width, .right)({ ... })`, in its `body`
+/// and then its foot. It's wider when what's in it needs it, with a bigger font, and its minimum
+/// is cut short to fit in a narrow window. In one too short for it, it's the body that's cut
+/// short, and it scrolls.
+pub inline fn open(ctx: Context, id: cl.ElementId, anchor: cl.ElementId, title: []const u8, min_width: f32, side: Side) fn (void) void {
+    const fitted_width = @min(min_width, ctx.window.w - 2 * window_margin);
     const close = cl.UI()(.{
         .id = id,
         .layout = .{
             .direction = .top_to_bottom,
-            .sizing = .{
-                .w = .fitMinMax(.{ .min = min_width }),
-                .h = if (options.fits_below) .fitMinMax(.{ .max = roomBelow(ctx, anchor) }) else .fit,
-            },
+            .sizing = .{ .w = .fitMinMax(.{ .min = fitted_width }), .h = .fitMinMax(.{ .max = roomBelow(ctx, anchor) }) },
             .padding = .all(padding),
-            .child_gap = 14,
+            .child_gap = spacing,
         },
         .background_color = ctx.theme.background,
         .corner_radius = .all(12),
         .border = .{ .color = ctx.theme.edge, .width = .outside(1) },
-        .floating = hanging(ctx, id, anchor, min_width, options.side),
+        .floating = hanging(ctx, id, anchor, fitted_width, side),
     });
     cl.text(title, ctx.text(.title, ctx.theme.text));
     return close;
+}
+
+/// Declares what's in a drop-down between its title and its foot, what goes in it in the block
+/// after. A floating element in it that should go out of sight with it as it scrolls is clipped
+/// to the parent it's attached to.
+pub inline fn body(id: cl.ElementId, direction: cl.LayoutDirection, child_gap: u16) fn (void) void {
+    return cl.UI()(.{
+        .id = id,
+        .layout = .{ .direction = direction, .sizing = .grow, .child_gap = child_gap },
+        .clip = .{ .vertical = true, .child_offset = cl.getScrollOffset() },
+    });
 }
 
 /// Declares a menu of what doesn't fit on the rail, hanging from `anchor` at the end of the rail.

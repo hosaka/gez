@@ -63,13 +63,15 @@ pub fn slider(ctx: Context, id: cl.ElementId, value: *u8, min: u8, max: u8, opti
     });
 }
 
-/// Floats centred on one end of the segment it's in. The pointer goes through to the slider.
+/// Floats centred on one end of the segment it's in, out of sight with it in a drop-down that's
+/// scrolled. The pointer goes through to the slider.
 fn floatAt(at: cl.FloatingAttachPointType, z_index: i16) cl.FloatingElementConfig {
     return .{
         .attach_to = .to_parent,
         .attach_points = .{ .element = .center_center, .parent = at },
         .z_index = z_index,
         .pointer_capture_mode = .passthrough,
+        .clip_to = .to_attached_parent,
     };
 }
 

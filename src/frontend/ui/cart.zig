@@ -32,8 +32,8 @@ pub const CartDetails = struct {
     pub fn popover(self: *CartDetails, ctx: Context, cart: *const Cart) void {
         self.used = 0;
         const header = cart.header;
-        dropdown.open(ctx, popoverId(), anchorId(), cart.title(), .{ .min_width = width, .side = .left })({
-            cl.UI()(.{ .layout = .{ .direction = .top_to_bottom, .sizing = .{ .w = .grow }, .child_gap = 6 } })({
+        dropdown.open(ctx, popoverId(), anchorId(), cart.title(), width, .left)({
+            dropdown.body(.ID("CartBody"), .top_to_bottom, 6)({
                 row(ctx, "Cartridge", header.cart_type.name() orelse self.print("Unknown (${X:0>2})", .{@backingInt(header.cart_type)}));
                 row(ctx, "ROM", if (header.romBytes()) |bytes| self.size(bytes, RomBankSize) else self.print("Unknown (${X:0>2})", .{header.rom_size}));
                 row(ctx, "RAM", if (cart.mbc == .Mbc2)

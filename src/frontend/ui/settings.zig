@@ -48,6 +48,10 @@ pub fn popoverId() cl.ElementId {
     return .ID("SettingsPopover");
 }
 
+pub fn bodyId() cl.ElementId {
+    return .ID("SettingsBody");
+}
+
 pub fn resetId() cl.ElementId {
     return .ID("SettingsReset");
 }
@@ -71,44 +75,46 @@ pub fn popover(self: *Settings, ctx: Context, anchor: cl.ElementId, fonts: []con
     if (list_open.* and ctx.pointer.state.pressed and
         !cl.pointerOver(fontListId()) and !cl.pointerOver(fontButtonId())) list_open.* = false;
 
-    dropdown.open(ctx, popoverId(), anchor, "Settings", .{ .min_width = width, .side = .right })({
-        group()({
-            labelRow(ctx, "Scaling", scale_labels[self.scale - min_scale]);
-            slider(ctx, .ID("ScalingSlider"), &self.scale, min_scale, fit, .{ .z_index = dropdown.z_index + 1, .ticks = true });
-        });
-
-        group()({
-            labelRow(ctx, "Volume", volume_labels[self.volume]);
-            slider(ctx, .ID("VolumeSlider"), &self.volume, 0, max_volume, .{ .z_index = dropdown.z_index + 1 });
-        });
-
-        cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 4, .child_alignment = .{ .y = .center } } })({
-            cl.text("Theme", ctx.text(.body, theme.text));
-            cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow } } })({});
-            segmented(ctx, .ID("SchemePicker"), Scheme, &self.scheme);
-        });
-
-        cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 4, .child_alignment = .{ .y = .center } } })({
-            cl.text("Palette", ctx.text(.body, theme.text));
-            cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow } } })({});
-            segmented(ctx, .ID("PalettePicker"), Palette, &self.palette);
-        });
-
-        cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 4, .child_alignment = .{ .y = .center } } })({
-            cl.text("Font", ctx.text(.body, theme.text));
-            cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow } } })({});
-            // the list hangs off this
-            cl.UI()(.{})({
-                if (pickerButton(ctx, fontButtonId(), fontName(self.font), .{ .looks = theme.secondary, .selected = list_open.* })) {
-                    list_open.* = !list_open.*;
-                }
-                if (list_open.*) self.fontList(ctx, fonts, list_open);
+    dropdown.open(ctx, popoverId(), anchor, "Settings", width, .right)({
+        dropdown.body(bodyId(), .top_to_bottom, dropdown.spacing)({
+            group()({
+                labelRow(ctx, "Scaling", scale_labels[self.scale - min_scale]);
+                slider(ctx, .ID("ScalingSlider"), &self.scale, min_scale, fit, .{ .z_index = dropdown.z_index + 1, .ticks = true });
             });
-        });
 
-        group()({
-            labelRow(ctx, "Font size", font_size_labels[self.font_size - min_font_size]);
-            slider(ctx, .ID("FontSizeSlider"), &self.font_size, min_font_size, max_font_size, .{ .z_index = dropdown.z_index + 1 });
+            group()({
+                labelRow(ctx, "Volume", volume_labels[self.volume]);
+                slider(ctx, .ID("VolumeSlider"), &self.volume, 0, max_volume, .{ .z_index = dropdown.z_index + 1 });
+            });
+
+            cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 4, .child_alignment = .{ .y = .center } } })({
+                cl.text("Theme", ctx.text(.body, theme.text));
+                cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow } } })({});
+                segmented(ctx, .ID("SchemePicker"), Scheme, &self.scheme);
+            });
+
+            cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 4, .child_alignment = .{ .y = .center } } })({
+                cl.text("Palette", ctx.text(.body, theme.text));
+                cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow } } })({});
+                segmented(ctx, .ID("PalettePicker"), Palette, &self.palette);
+            });
+
+            cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 4, .child_alignment = .{ .y = .center } } })({
+                cl.text("Font", ctx.text(.body, theme.text));
+                cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow } } })({});
+                // the list hangs off this
+                cl.UI()(.{})({
+                    if (pickerButton(ctx, fontButtonId(), fontName(self.font), .{ .looks = theme.secondary, .selected = list_open.* })) {
+                        list_open.* = !list_open.*;
+                    }
+                    if (list_open.*) self.fontList(ctx, fonts, list_open);
+                });
+            });
+
+            group()({
+                labelRow(ctx, "Font size", font_size_labels[self.font_size - min_font_size]);
+                slider(ctx, .ID("FontSizeSlider"), &self.font_size, min_font_size, max_font_size, .{ .z_index = dropdown.z_index + 1 });
+            });
         });
 
         choice = dropdown.footer(ctx, null, !std.meta.eql(self.*, Settings{}), .{

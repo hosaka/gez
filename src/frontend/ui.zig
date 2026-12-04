@@ -895,21 +895,35 @@ test "the Controls columns are side by side, or one above the other in a window 
     try std.testing.expect(popover.x >= 0 and popover.x + popover.width <= narrow.width);
 }
 
-test "in a window too short for the Controls drop-down, it stays inside and its rows scroll" {
+test "in a window too short for Controls or Settings, they stay inside it and their bodies scroll" {
     const allocator = std.testing.allocator;
     var clay: TestClay = try .init(allocator);
     defer clay.deinit(allocator);
-    var ui = testUi();
-    ui.controls = .{ .bindings = ui.bindings, .pad_bindings = ui.pad_bindings, .shortcuts = ui.shortcuts };
-    const frame = shortFrame(&ui);
+    const open = struct {
+        fn controls(ui: *Ui) void {
+            ui.controls = .{ .bindings = ui.bindings, .pad_bindings = ui.pad_bindings, .shortcuts = ui.shortcuts };
+        }
+        fn settings(ui: *Ui) void {
+            ui.draft = ui.settings;
+        }
+    };
+    const drop_downs = [_]struct { open: *const fn (*Ui) void, popover: cl.ElementId, body: cl.ElementId, save: cl.ElementId }{
+        .{ .open = open.controls, .popover = Controls.popoverId(), .body = Controls.bodyId(), .save = .ID("ControlsSave") },
+        .{ .open = open.settings, .popover = Settings.popoverId(), .body = Settings.bodyId(), .save = .ID("SettingsSave") },
+    };
+    for (drop_downs) |drop_down| {
+        var ui = testUi();
+        drop_down.open(&ui);
+        const frame = shortFrame(&ui);
 
-    _ = ui.layout(frame);
-    const popover = cl.getElementData(Controls.popoverId()).bounding_box;
-    try std.testing.expect(popover.y + popover.height <= frame.height);
-    const save = cl.getElementData(.ID("ControlsSave")).bounding_box;
-    try std.testing.expect(save.y + save.height <= popover.y + popover.height);
-    const rows = cl.getScrollContainerData(Controls.rowsId());
-    try std.testing.expect(rows.content_dimensions.h > rows.scroll_container_dimensions.h);
+        _ = ui.layout(frame);
+        const popover = cl.getElementData(drop_down.popover).bounding_box;
+        try std.testing.expect(popover.y + popover.height <= frame.height);
+        const save = cl.getElementData(drop_down.save).bounding_box;
+        try std.testing.expect(save.y + save.height <= popover.y + popover.height);
+        const body = cl.getScrollContainerData(drop_down.body);
+        try std.testing.expect(body.content_dimensions.h > body.scroll_container_dimensions.h);
+    }
 }
 
 test "a key that's dragged along by scrolling its rows isn't clicked" {
@@ -1405,8 +1419,8 @@ fn tallFrame() Frame {
     return frame;
 }
 
-/// A window too short for the Controls drop-down, laid out once for it to know how much room
-/// there is below its button
+/// A window too short for Controls and Settings, laid out once for them to know how much room
+/// there is below their buttons
 fn shortFrame(ui: *Ui) Frame {
     var frame = testFrame(null);
     frame.height = 360;
