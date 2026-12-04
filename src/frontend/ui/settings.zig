@@ -71,7 +71,7 @@ pub fn popover(self: *Settings, ctx: Context, anchor: cl.ElementId, fonts: []con
     if (list_open.* and ctx.pointer.state.pressed and
         !cl.pointerOver(fontListId()) and !cl.pointerOver(fontButtonId())) list_open.* = false;
 
-    dropdown.open(ctx, popoverId(), anchor, "Settings", width, .right)({
+    dropdown.open(ctx, popoverId(), anchor, "Settings", .{ .min_width = width, .side = .right })({
         group()({
             labelRow(ctx, "Scaling", scale_labels[self.scale - min_scale]);
             slider(ctx, .ID("ScalingSlider"), &self.scale, min_scale, fit, .{ .z_index = dropdown.z_index + 1, .ticks = true });

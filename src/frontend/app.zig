@@ -262,9 +262,10 @@ pub fn frame(self: *App, host: Host) bool {
     const mouse_pos = rl.getMousePosition();
     cl.setPointerState(.{ .x = mouse_pos.x, .y = mouse_pos.y }, rl.isMouseButtonDown(.left));
 
-    // Ctrl and the wheel are gez's, they don't scroll the picker
+    // Ctrl and the wheel are gez's, they don't scroll the picker. In the browser what scrolls can
+    // be dragged as well, raylib gives a finger on a phone as the mouse.
     const scroll_delta = if (input.ctrl(presses)) rl.Vector2.zero() else rl.getMouseWheelMoveV().multiply(.{ .x = 6, .y = 6 });
-    cl.updateScrollContainers(false, .{ .x = scroll_delta.x, .y = scroll_delta.y }, rl.getFrameTime());
+    cl.updateScrollContainers(web, .{ .x = scroll_delta.x, .y = scroll_delta.y }, rl.getFrameTime());
 
     const width: f32 = @floatFromInt(rl.getScreenWidth());
     const height: f32 = @floatFromInt(rl.getScreenHeight());

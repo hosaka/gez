@@ -875,6 +875,80 @@ test "the drop-downs hang as far below the rail, whichever size their button is"
     try std.testing.expectEqual(controls_top, cart_top);
 }
 
+test "the Controls columns are side by side, or one above the other in a window too narrow for that" {
+    const allocator = std.testing.allocator;
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
+    var ui = testUi();
+    ui.controls = .{ .bindings = ui.bindings, .pad_bindings = ui.pad_bindings, .shortcuts = ui.shortcuts };
+
+    _ = ui.layout(testFrame(null));
+    const button_key = cl.getElementData(.IDI("ControlsButtonKey", 0)).bounding_box;
+    try std.testing.expect(cl.getElementData(.IDI("ControlsCommandKey", 0)).bounding_box.x > button_key.x + button_key.width);
+
+    const narrow = sizedFrame(&ui, null, 390);
+    _ = ui.layout(narrow);
+    const start_key = cl.getElementData(.IDI("ControlsButtonKey", 7)).bounding_box;
+    try std.testing.expect(cl.getElementData(.IDI("ControlsCommandKey", 0)).bounding_box.y > start_key.y);
+    const popover = cl.getElementData(Controls.popoverId()).bounding_box;
+    try std.testing.expect(popover.x >= 0 and popover.x + popover.width <= narrow.width);
+}
+
+test "in a window too short for the Controls drop-down, it stays inside and its rows scroll" {
+    const allocator = std.testing.allocator;
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
+    var ui = testUi();
+    ui.controls = .{ .bindings = ui.bindings, .pad_bindings = ui.pad_bindings, .shortcuts = ui.shortcuts };
+    const frame = shortFrame(&ui);
+
+    _ = ui.layout(frame);
+    const popover = cl.getElementData(Controls.popoverId()).bounding_box;
+    try std.testing.expect(popover.y + popover.height <= frame.height);
+    const save = cl.getElementData(.ID("ControlsSave")).bounding_box;
+    try std.testing.expect(save.y + save.height <= popover.y + popover.height);
+    const rows = cl.getScrollContainerData(Controls.rowsId());
+    try std.testing.expect(rows.content_dimensions.h > rows.scroll_container_dimensions.h);
+}
+
+test "a key that's dragged along by scrolling its rows isn't clicked" {
+    const allocator = std.testing.allocator;
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
+    var ui = testUi();
+    ui.controls = .{ .bindings = ui.bindings, .pad_bindings = ui.pad_bindings, .shortcuts = ui.shortcuts };
+    const frame = shortFrame(&ui);
+    const key: cl.ElementId = .IDI("ControlsCommandKey", 1);
+
+    // held and let go where it is, it's clicked, and waits for a key
+    _ = click(&ui, frame, key);
+    try std.testing.expect(ui.controls.?.waiting != null);
+    _ = click(&ui, frame, key);
+    try std.testing.expect(ui.controls.?.waiting == null);
+
+    const box = cl.getElementData(key).bounding_box;
+    const x = box.x + box.width / 2;
+    cl.setPointerState(.{ .x = x, .y = box.y + box.height / 2 }, true);
+    var down = frame;
+    down.pointer = .{ .x = x, .y = box.y + box.height / 2, .down = true, .pressed = true };
+    _ = ui.layout(down);
+
+    cl.updateScrollContainers(false, .{ .x = 0, .y = -2 }, 0.016);
+    var held = down;
+    held.pointer.pressed = false;
+    _ = ui.layout(held);
+    const moved = cl.getElementData(key).bounding_box;
+    try std.testing.expect(moved.y < box.y);
+
+    // the pointer's gone with it, as a finger does
+    const y = moved.y + moved.height / 2;
+    cl.setPointerState(.{ .x = x, .y = y }, false);
+    var up = frame;
+    up.pointer = .{ .x = x, .y = y, .released = true };
+    _ = ui.layout(up);
+    try std.testing.expect(ui.controls.?.waiting == null);
+}
+
 test "Reset, Play/Pause and Fast Forward ask for what they do, but not with the slot empty" {
     const allocator = std.testing.allocator;
     var clay: TestClay = try .init(allocator);
@@ -1305,6 +1379,16 @@ fn tallFrame() Frame {
     var frame = testFrame(null);
     frame.height = 800;
     cl.setLayoutDimensions(.{ .w = frame.width, .h = frame.height });
+    return frame;
+}
+
+/// A window too short for the Controls drop-down, laid out once for it to know how much room
+/// there is below its button
+fn shortFrame(ui: *Ui) Frame {
+    var frame = testFrame(null);
+    frame.height = 360;
+    cl.setLayoutDimensions(.{ .w = frame.width, .h = frame.height });
+    _ = ui.layout(frame);
     return frame;
 }
 

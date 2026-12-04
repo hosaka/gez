@@ -18,6 +18,7 @@ const PadButtonName = @import("../input/bindings.zig").PadButtonName;
 const Shortcuts = @import("../input/bindings.zig").Shortcuts;
 const Context = @import("context.zig").Context;
 const button = @import("button.zig").button;
+const buttonWidth = @import("button.zig").buttonWidth;
 const pickerButton = @import("button.zig").pickerButton;
 const pickerLabelRoom = @import("button.zig").pickerLabelRoom;
 const dropdown = @import("dropdown.zig");
@@ -92,6 +93,9 @@ const key_width = 120;
 /// the Game Boy's buttons' and the Device button above them, wide enough for a gamepad's
 /// name like "Xbox Controller", so the drop-down doesn't change size with the device
 const button_key_width = 208;
+const command_prefix = "Ctrl +";
+const row_gap = 8;
+const column_gap = 24;
 
 pub fn popoverId() cl.ElementId {
     return .ID("ControlsPopover");
@@ -140,8 +144,9 @@ fn isDefault(self: *const Controls, defaults: InputMap) bool {
 }
 
 /// The drop-down, editing these controls as its draft. The Game Boy's buttons on the left,
-/// on the keyboard or the gamepad, and gez's own commands on the right. Reset puts back
-/// `defaults`. It hangs from `anchor`, round the button that opened it.
+/// on the keyboard or the gamepad, and gez's own commands on the right, or below them in a
+/// narrow window. Reset puts back `defaults`. It hangs from `anchor`, round the button that
+/// opened it.
 pub fn popover(self: *Controls, ctx: Context, anchor: cl.ElementId, names: Names, pads: []const []const u8, defaults: InputMap) dropdown.Choice {
     var choice: dropdown.Choice = .none;
     // a click anywhere else closes the list of devices
@@ -149,22 +154,33 @@ pub fn popover(self: *Controls, ctx: Context, anchor: cl.ElementId, names: Names
         !cl.pointerOver(deviceListId()) and !cl.pointerOver(deviceButtonId())) self.device_list_open = false;
 
     const gamepad = self.padsName(pads);
-    dropdown.open(ctx, popoverId(), anchor, "Controls", width, .right)({
-        cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 24 } })({
+    const side_by_side = self.sideBySide(ctx, names);
+    dropdown.open(ctx, popoverId(), anchor, "Controls", .{ .min_width = width, .side = .right, .fits_below = true })({
+        // in a window too short for them they scroll, between the title and the foot
+        cl.UI()(.{
+            .id = rowsId(),
+            .layout = .{
+                .direction = if (side_by_side) .left_to_right else .top_to_bottom,
+                .sizing = .grow,
+                .child_gap = column_gap,
+            },
+            .clip = .{ .vertical = true, .child_offset = cl.getScrollOffset() },
+        })({
             column()({
                 self.devicePicker(ctx, gamepad);
                 for (buttons, 0..) |entry, i| {
                     const which, const name = entry;
+                    const key = self.buttonKey(names, which);
                     switch (self.device) {
-                        .keyboard => self.row(ctx, .IDI("ControlsButtonKey", @intCast(i)), name, null, .{ .button = which }, names.key(self.bindings.get(which)), button_key_width),
-                        .gamepad => self.row(ctx, .IDI("ControlsPadButton", @intCast(i)), name, null, .{ .pad_button = which }, names.pad_button(self.pad_bindings.get(which)), button_key_width),
+                        .keyboard => self.row(ctx, .IDI("ControlsButtonKey", @intCast(i)), name, null, .{ .button = which }, key, button_key_width),
+                        .gamepad => self.row(ctx, .IDI("ControlsPadButton", @intCast(i)), name, null, .{ .pad_button = which }, key, button_key_width),
                     }
                 }
             });
             column()({
                 for (commands, 0..) |entry, i| {
                     const which, const name = entry;
-                    self.row(ctx, .IDI("ControlsCommandKey", @intCast(i)), name, "Ctrl +", .{ .command = which }, names.key(self.shortcuts.get(which)), key_width);
+                    self.row(ctx, .IDI("ControlsCommandKey", @intCast(i)), name, command_prefix, .{ .command = which }, names.key(self.shortcuts.get(which)), key_width);
                 }
             });
         });
@@ -188,6 +204,34 @@ pub const Names = struct {
 
 pub fn resetId() cl.ElementId {
     return .ID("ControlsReset");
+}
+
+pub fn rowsId() cl.ElementId {
+    return .ID("ControlsRows");
+}
+
+/// What's on the Game Boy's button, on the device that's showing
+fn buttonKey(self: *const Controls, names: Names, which: Button) []const u8 {
+    return switch (self.device) {
+        .keyboard => names.key(self.bindings.get(which)),
+        .gamepad => names.pad_button(self.pad_bindings.get(which)),
+    };
+}
+
+/// Whether the window's wide enough for the columns side by side, from how wide their rows are
+/// before they're laid out
+fn sideBySide(self: *const Controls, ctx: Context, names: Names) bool {
+    var buttons_column = rowWidth(ctx, "Device", null, "", button_key_width);
+    for (buttons) |entry| {
+        const which, const name = entry;
+        buttons_column = @max(buttons_column, rowWidth(ctx, name, null, self.buttonKey(names, which), button_key_width));
+    }
+    var commands_column: f32 = 0;
+    for (commands) |entry| {
+        const which, const name = entry;
+        commands_column = @max(commands_column, rowWidth(ctx, name, command_prefix, names.key(self.shortcuts.get(which)), key_width));
+    }
+    return dropdown.fits(ctx, buttons_column + column_gap + commands_column);
 }
 
 pub fn deviceButtonId() cl.ElementId {
@@ -218,7 +262,7 @@ fn padsName(self: *Controls, pads: []const []const u8) []const u8 {
 /// them. `gamepad` is what the gamepad's called.
 fn devicePicker(self: *Controls, ctx: Context, gamepad: []const u8) void {
     const shown = self.device;
-    cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 8, .child_alignment = .{ .y = .center } } })({
+    cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = row_gap, .child_alignment = .{ .y = .center } } })({
         cl.text("Device", ctx.text(.body, ctx.theme.text));
         cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow } } })({});
         // the list hangs off this
@@ -283,7 +327,7 @@ fn deviceName(device: Device, gamepad: []const u8) []const u8 {
 /// A name, and the key it's on in a button that waits for a new one when it's clicked
 fn row(self: *Controls, ctx: Context, id: cl.ElementId, name: []const u8, prefix: ?[]const u8, what: Waiting, key: []const u8, min_width: f32) void {
     const waiting = if (self.waiting) |waiting| std.meta.eql(waiting, what) else false;
-    cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 8, .child_alignment = .{ .y = .center } } })({
+    cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = row_gap, .child_alignment = .{ .y = .center } } })({
         cl.text(name, ctx.text(.body, ctx.theme.text));
         cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow } } })({});
         if (prefix) |text| cl.text(text, ctx.text(.small, ctx.theme.text));
@@ -295,7 +339,19 @@ fn row(self: *Controls, ctx: Context, id: cl.ElementId, name: []const u8, prefix
     });
 }
 
-/// The rows of one column, side by side with the other
+/// How wide `row` lays a row out
+fn rowWidth(ctx: Context, name: []const u8, prefix: ?[]const u8, key: []const u8, min_width: f32) f32 {
+    var body = ctx.text(.body, ctx.theme.text);
+    // a gap either side of the space between the name and the key
+    var row_width = ctx.measure_text(name, &body, {}).w + 2 * row_gap;
+    if (prefix) |text| {
+        var small = ctx.text(.small, ctx.theme.text);
+        row_width += ctx.measure_text(text, &small, {}).w + row_gap;
+    }
+    return row_width + @max(ctx.scaled(min_width), buttonWidth(ctx, key, .regular));
+}
+
+/// The rows of one column, side by side with the other or above it
 inline fn column() fn (void) void {
     return cl.UI()(.{ .layout = .{ .direction = .top_to_bottom, .sizing = .{ .w = .grow }, .child_gap = 4 } });
 }

@@ -22,27 +22,42 @@ pub const z_index = 100;
 /// The button's edge that it lines up with, the right for the buttons on the right of the rail
 pub const Side = enum { left, right };
 
+pub const Options = struct {
+    min_width: f32,
+    side: Side,
+    /// no taller than the room below the button, for one with rows that scroll to make up for it
+    fits_below: bool = false,
+};
+
 /// how close it comes to the edges of the window
 const window_margin = 8;
 /// between a regular button and the top of what hangs from it
 const gap = 10;
+/// from the middle of the button to the top of what hangs from it
+const below_middle = @as(f32, @floatFromInt(ButtonSize.regular.height())) / 2 + gap;
+const padding = 16;
 
 /// Declares the drop-down with its title, hanging from `anchor`, what's in it goes in the block
-/// after: `dropdown.open(ctx, id, anchor, "Title", min_width, .right)({ ... })`. It's wider when
-/// what's in it needs it, with a bigger font.
-pub inline fn open(ctx: Context, id: cl.ElementId, anchor: cl.ElementId, title: []const u8, min_width: f32, side: Side) fn (void) void {
+/// after: `dropdown.open(ctx, id, anchor, "Title", .{ .min_width = 280, .side = .right })({ ... })`.
+/// It's wider when what's in it needs it, with a bigger font, and its minimum is cut short to
+/// fit in a narrow window.
+pub inline fn open(ctx: Context, id: cl.ElementId, anchor: cl.ElementId, title: []const u8, options: Options) fn (void) void {
+    const min_width = @min(options.min_width, ctx.window.w - 2 * window_margin);
     const close = cl.UI()(.{
         .id = id,
         .layout = .{
             .direction = .top_to_bottom,
-            .sizing = .{ .w = .fitMinMax(.{ .min = min_width }) },
-            .padding = .all(16),
+            .sizing = .{
+                .w = .fitMinMax(.{ .min = min_width }),
+                .h = if (options.fits_below) .fitMinMax(.{ .max = roomBelow(ctx, anchor) }) else .fit,
+            },
+            .padding = .all(padding),
             .child_gap = 14,
         },
         .background_color = ctx.theme.background,
         .corner_radius = .all(12),
         .border = .{ .color = ctx.theme.edge, .width = .outside(1) },
-        .floating = hanging(ctx, id, anchor, min_width, side),
+        .floating = hanging(ctx, id, anchor, min_width, options.side),
     });
     cl.text(title, ctx.text(.title, ctx.theme.text));
     return close;
@@ -70,12 +85,22 @@ fn hanging(ctx: Context, id: cl.ElementId, anchor: cl.ElementId, min_width: f32,
             .left => .{ .element = .left_top, .parent = .left_center },
             .right => .{ .element = .right_top, .parent = .right_center },
         },
-        .offset = .{
-            .x = inside(ctx, id, anchor, min_width, side),
-            .y = @as(f32, @floatFromInt(ButtonSize.regular.height())) / 2 + gap,
-        },
+        .offset = .{ .x = inside(ctx, id, anchor, min_width, side), .y = below_middle },
         .z_index = z_index,
     };
+}
+
+/// Whether what's in a drop-down fits in the window, `width` wide
+pub fn fits(ctx: Context, width: f32) bool {
+    return width + 2 * padding <= ctx.window.w - 2 * window_margin;
+}
+
+/// How tall it can be to stay inside the window, below `anchor` as it was in the last frame
+fn roomBelow(ctx: Context, anchor: cl.ElementId) f32 {
+    const anchor_data = cl.getElementData(anchor);
+    if (!anchor_data.found) return std.math.floatMax(f32);
+    const box = anchor_data.bounding_box;
+    return ctx.window.h - window_margin - (box.y + box.height / 2 + below_middle);
 }
 
 /// How far across it goes to stay inside the window, from where it'd be lined up with `anchor`.
