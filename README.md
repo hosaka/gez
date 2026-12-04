@@ -35,16 +35,13 @@ Run `zig build` to builds gez, and `zig build run` to run it.
 
 On Linux gez is built for Wayland by default. `-Dlinux-display=x11` builds it for X11 instead, and `-Dlinux-display=both` builds in both, with the window defaulting to Wayland when the session has it and on X11 otherwise. You need the following dependencies, as well as OpenGL.
 
-- Void Linux:
+#### Void Linux:
 ```sh
 # Wayland
 xbps-install -Su libglvnd-devel wayland-devel libxkbcommon-devel
-
-# X11, with -Dlinux-display=x11
+# X11
 xbps-install -Su libglvnd-devel libXrandr-devel libXinerama-devel libXi-devel libXcursor-devel
 ```
-
-When building with `-Dlinux-display=both` install all of the above.
 
 ### MacOS
 
@@ -96,6 +93,30 @@ Config file is read from `config.zon` in gez config directory. When a config is 
 
 ### Fonts
 Roboto Mono is built in. Additional fonts can be added to the `share/gez/resources/fonts` directory next to `bin/gez`. Any other `.ttf` or `.otf` font in the this dir can be picked in Settings.
+
+### Themes
+Gez supports custom themes. They go in the `themes` directory in the config directory and can be picked under Theme in Settings. Variant then picks the theme Light or Dark variant while System following the desktop. In `config.zon` a theme is set by its file name, for example `.settings = .{ .theme = "noctalia" }` will pick `themes/noctalia.zon`.
+
+A theme uses raygui style colours as `0xRRGGBBAA` for its `.light` and `.dark` variants, when only one variant is specified, it is used in both modes. This is the Default theme light variant on its own:
+
+```zig
+.{
+    .light = .{
+        .background = 0xf5f5f5ff, // the window, rail and drop-downs
+        .base_normal = 0xc9c9c9ff, // the bezel around the screen
+        .border_normal = 0x838383ff, // outlines and slider tracks
+        .text_normal = 0x686868ff,
+        .base_focused = 0xc9effeff, // a button under the pointer, and Save
+        .border_focused = 0x5bb2d9ff,
+        .text_focused = 0x6c9bbcff,
+        .base_pressed = 0x97e8ffff, // a button held down or picked
+        .border_pressed = 0x0492c7ff,
+        .text_pressed = 0x368bafff,
+        .led = 0xe62937ff, // the power LED, optional
+        .text_error = 0xe62937ff, // optional
+    },
+}
+```
 
 # AI Use
 

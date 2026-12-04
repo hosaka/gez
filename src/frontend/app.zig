@@ -12,6 +12,7 @@ const Renderer = @import("render/raylib.zig").Renderer;
 const audio = @import("audio/miniaudio.zig");
 const input = @import("input/raylib.zig");
 const Resources = @import("resources.zig");
+const themes = @import("themes.zig");
 const Config = @import("config.zig");
 const State = @import("state.zig");
 const InputMap = @import("input/bindings.zig").InputMap;
@@ -206,6 +207,19 @@ pub fn init(self: *App, gpa: std.mem.Allocator, io: std.Io, options: Options) !v
     };
     self.interface.fonts = self.fonts;
     self.font.use(gpa, io, self.resources, &self.interface);
+
+    if (self.files.config_path) |path| {
+        const dir = try std.fs.path.join(arena, &.{ std.fs.path.dirname(path) orelse ".", "themes" });
+        self.interface.themes = themes.read(gpa, arena, io, dir, log) catch |err| listed: {
+            log.warn("can't list the themes in {s}: {t}", .{ dir, err });
+            break :listed .{};
+        };
+    }
+    // its name is kept, so saving the settings doesn't lose it while it's away
+    if (self.interface.settings.theme) |name| if (self.interface.themes.find(name) == null) {
+        log.warn("there's no theme {s} to load, gez goes with the default", .{name});
+        self.interface.notify(rl.getTime(), "Can't load the theme {s}, using Default", .{name});
+    };
 }
 
 /// Closes the window, saving the cart in the slot as it goes

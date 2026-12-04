@@ -6,7 +6,6 @@ const cl = @import("zclay");
 
 const Context = @import("context.zig").Context;
 const mascot = @import("mascot.zig");
-const theme = @import("theme.zig");
 
 pub const Screen = struct {
     /// what the renderer draws the picture from, its screen texture
@@ -63,7 +62,7 @@ pub fn screen(ctx: Context, s: Screen) bool {
             cl.UI()(.{
                 .id = .ID("PowerLed"),
                 .layout = .{ .sizing = .{ .w = .fixed(led_size), .h = .fixed(led_size) } },
-                .background_color = if (s.powered) theme.led_on else ctx.theme.edge,
+                .background_color = if (s.powered) ctx.theme.led else ctx.theme.edge,
                 .corner_radius = .all(led_size / 2),
             })({});
         });

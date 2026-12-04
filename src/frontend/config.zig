@@ -34,6 +34,7 @@ shortcuts: Named(Command, keys.NamedKey) = names(Command, keys.NamedKey, keys.de
 pub const Settings = struct {
     scale: Scale = .fromUi(ui_defaults.scale),
     volume: u8 = ui_defaults.volume,
+    theme: ?[]const u8 = ui_defaults.theme,
     scheme: Scheme = ui_defaults.scheme,
     palette: Palette = ui_defaults.palette,
     font: ?[]const u8 = ui_defaults.font,
@@ -205,7 +206,7 @@ test "the defaults are gez's own, the UI's settings and the input backend's keys
 }
 
 test "the settings go back and forth with the UI's, fitting the window spelled out" {
-    var ui: UiSettings = .{ .scale = 3, .volume = 0, .scheme = .dark, .palette = .grey, .font = "Mono.ttf", .font_size = 18 };
+    var ui: UiSettings = .{ .scale = 3, .volume = 0, .theme = "noctalia", .scheme = .dark, .palette = .grey, .font = "Mono.ttf", .font_size = 18 };
     const settings: Settings = .fromUi(ui);
     try testing.expectEqual(Settings.Scale{ .times = 3 }, settings.scale);
     try testing.expectEqualDeep(ui, settings.toUi());
@@ -246,7 +247,7 @@ test "a config's read over the defaults, and what's out of range is put back in 
         \\.{
         \\    .log_level = .debug,
         \\    .bootrom = "dmg_boot.bin",
-        \\    .settings = .{ .scale = .{ .times = 9 }, .volume = 150, .palette = .pocket },
+        \\    .settings = .{ .scale = .{ .times = 9 }, .volume = 150, .theme = "noctalia", .palette = .pocket },
         \\    .bindings = .{ .a = .s, .b = .a },
         \\    .shortcuts = .{ .scale_up = .equal },
         \\}
@@ -261,6 +262,7 @@ test "a config's read over the defaults, and what's out of range is put back in 
     try testing.expectEqual(Settings.Scale{ .times = UiSettings.max_scale }, config.settings.scale);
     try testing.expectEqual(UiSettings.max_volume, config.settings.volume);
     try testing.expectEqual(.pocket, config.settings.palette);
+    try testing.expectEqualStrings("noctalia", config.settings.theme.?);
     try testing.expectEqual((UiSettings{}).font_size, config.settings.font_size);
     try testing.expectEqual(.s, config.bindings.a);
     try testing.expectEqual(.enter, config.bindings.start);

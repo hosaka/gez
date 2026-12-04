@@ -19,6 +19,7 @@ test {
     _ = @import("ui.zig");
     _ = @import("input/raylib.zig");
     _ = @import("resources.zig");
+    _ = @import("themes.zig");
     _ = @import("render/nanosvg.zig");
     _ = @import("config.zig");
     _ = @import("state.zig");

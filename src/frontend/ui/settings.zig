@@ -20,6 +20,8 @@ pub const Settings = @This();
 scale: u8 = fit,
 /// percent, of the sound's full swing, 0 is muted
 volume: u8 = 50,
+/// one of the themes' names, null for the default
+theme: ?[]const u8 = null,
 scheme: Scheme = .system,
 palette: Palette = .dmg,
 /// a font file from the resources' fonts, null for the built-in one
@@ -40,9 +42,37 @@ pub fn fitsWindow(self: Settings) bool {
 }
 
 const width = 280;
-/// the list of fonts is above the drop-down, and the sliders' ticks (one above it) and
-/// thumbs (two above)
+/// the lists are above the drop-down, and the sliders' ticks (one above it) and thumbs (two
+/// above)
 const list_z_index = dropdown.z_index + 3;
+
+/// The settings that are picked from a list hanging below their button, as well as the built-in
+/// one
+pub const List = enum {
+    theme,
+    font,
+
+    /// What's shown for one of its items, null being the built-in one
+    fn label(self: List, item: ?[]const u8) []const u8 {
+        return switch (self) {
+            .theme => item orelse "Default",
+            .font => if (item) |file| std.fs.path.stem(file) else "Roboto Mono",
+        };
+    }
+
+    fn buttonId(self: List) cl.ElementId {
+        return switch (self) {
+            .theme => .ID("SettingsThemeButton"),
+            .font => .ID("SettingsFontButton"),
+        };
+    }
+};
+
+/// What the lists have to pick from
+pub const ListItems = struct {
+    themes: []const []const u8,
+    fonts: []const []const u8,
+};
 
 pub fn popoverId() cl.ElementId {
     return .ID("SettingsPopover");
@@ -56,24 +86,21 @@ pub fn resetId() cl.ElementId {
     return .ID("SettingsReset");
 }
 
-/// The list of fonts, hanging over the drop-down below its button
-pub fn fontListId() cl.ElementId {
-    return .ID("SettingsFontList");
+/// The list that's open, hanging over the drop-down below its button
+pub fn listId() cl.ElementId {
+    return .ID("SettingsList");
 }
 
-fn fontButtonId() cl.ElementId {
-    return .ID("SettingsFontButton");
-}
-
-/// The drop-down, editing these settings as its draft. `fonts` are the ones to pick from as
-/// well as the built-in one, and `list_open` whether their list is showing. It hangs from
+/// The drop-down, editing these settings as its draft, with `open_list` showing. It hangs from
 /// `anchor`, round the button that opened it.
-pub fn popover(self: *Settings, ctx: Context, anchor: cl.ElementId, fonts: []const []const u8, list_open: *bool) dropdown.Choice {
-    const theme = ctx.theme;
+pub fn popover(self: *Settings, ctx: Context, anchor: cl.ElementId, items: ListItems, open_list: *?List) dropdown.Choice {
     var choice: dropdown.Choice = .none;
-    // a click anywhere else closes the list of fonts
-    if (list_open.* and ctx.pointer.state.pressed and
-        !cl.pointerOver(fontListId()) and !cl.pointerOver(fontButtonId())) list_open.* = false;
+    // a click anywhere else closes the list
+    if (open_list.*) |which| if (ctx.pointer.state.pressed and
+        !cl.pointerOver(listId()) and !cl.pointerOver(which.buttonId()))
+    {
+        open_list.* = null;
+    };
 
     dropdown.open(ctx, popoverId(), anchor, "Settings", width, .right)({
         dropdown.body(bodyId(), .top_to_bottom, dropdown.spacing)({
@@ -87,28 +114,20 @@ pub fn popover(self: *Settings, ctx: Context, anchor: cl.ElementId, fonts: []con
                 slider(ctx, .ID("VolumeSlider"), &self.volume, 0, max_volume, .{ .z_index = dropdown.z_index + 1 });
             });
 
-            cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 4, .child_alignment = .{ .y = .center } } })({
-                cl.text("Theme", ctx.text(.body, theme.text));
-                cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow } } })({});
+            row(ctx, "Theme")({
+                self.listPicker(ctx, .theme, items.themes, open_list);
+            });
+
+            row(ctx, "Variant")({
                 segmented(ctx, .ID("SchemePicker"), Scheme, &self.scheme);
             });
 
-            cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 4, .child_alignment = .{ .y = .center } } })({
-                cl.text("Palette", ctx.text(.body, theme.text));
-                cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow } } })({});
+            row(ctx, "Palette")({
                 segmented(ctx, .ID("PalettePicker"), Palette, &self.palette);
             });
 
-            cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 4, .child_alignment = .{ .y = .center } } })({
-                cl.text("Font", ctx.text(.body, theme.text));
-                cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow } } })({});
-                // the list hangs off this
-                cl.UI()(.{})({
-                    if (pickerButton(ctx, fontButtonId(), fontName(self.font), .{ .looks = theme.secondary, .selected = list_open.* })) {
-                        list_open.* = !list_open.*;
-                    }
-                    if (list_open.*) self.fontList(ctx, fonts, list_open);
-                });
+            row(ctx, "Font")({
+                self.listPicker(ctx, .font, items.fonts, open_list);
             });
 
             group()({
@@ -125,17 +144,34 @@ pub fn popover(self: *Settings, ctx: Context, anchor: cl.ElementId, fonts: []con
         // back as they start, in the draft
         if (choice == .reset) {
             self.* = .{};
-            list_open.* = false;
+            open_list.* = null;
         }
     });
     return choice;
 }
 
-/// The built-in font and the ones in the resources, the one in use picked
-fn fontList(self: *Settings, ctx: Context, fonts: []const []const u8, list_open: *bool) void {
+/// The button showing what's picked in `which`, with its list hanging from it while it's open
+fn listPicker(self: *Settings, ctx: Context, which: List, names: []const []const u8, open_list: *?List) void {
+    const value = switch (which) {
+        .theme => &self.theme,
+        .font => &self.font,
+    };
+    // the list hangs off this
+    cl.UI()(.{})({
+        if (pickerButton(ctx, which.buttonId(), which.label(value.*), .{ .looks = ctx.theme.secondary, .selected = open_list.* == which })) {
+            open_list.* = if (open_list.* == which) null else which;
+        }
+        if (open_list.* == which and list(ctx, which, names, value)) open_list.* = null;
+    });
+}
+
+/// The built-in one and `names`, the one in `value` picked. True once one's clicked, it's in
+/// `value` then.
+fn list(ctx: Context, which: List, names: []const []const u8, value: *?[]const u8) bool {
     const inner = width - 2 * 16;
+    var clicked = false;
     cl.UI()(.{
-        .id = fontListId(),
+        .id = listId(),
         .layout = .{
             .direction = .top_to_bottom,
             .sizing = .{ .w = .fitMinMax(.{ .min = inner }), .h = .fitMinMax(.{ .max = 6 * 30 + 8 }) },
@@ -154,24 +190,20 @@ fn fontList(self: *Settings, ctx: Context, fonts: []const []const u8, list_open:
             .z_index = list_z_index,
         },
     })({
-        for (0..fonts.len + 1) |i| {
-            const font: ?[]const u8 = if (i == 0) null else fonts[i - 1];
-            const picked = if (font) |name| if (self.font) |current| std.mem.eql(u8, name, current) else false else self.font == null;
-            if (button(ctx, .IDI("SettingsFontOption", @intCast(i)), fontName(font), .{
+        for (0..names.len + 1) |i| {
+            const item: ?[]const u8 = if (i == 0) null else names[i - 1];
+            const picked = if (item) |name| if (value.*) |current| std.mem.eql(u8, name, current) else false else value.* == null;
+            if (button(ctx, .IDI("SettingsListOption", @intCast(i)), which.label(item), .{
                 .looks = ctx.theme.ghost,
                 .selected = picked,
                 .width = inner - 8,
             })) {
-                self.font = font;
-                list_open.* = false;
+                value.* = item;
+                clicked = true;
             }
         }
     });
-}
-
-/// The font's name, its file's without the extension
-fn fontName(font: ?[]const u8) []const u8 {
-    return if (font) |file| std.fs.path.stem(file) else "Roboto Mono";
+    return clicked;
 }
 
 const scale_labels = [_][]const u8{ "1×", "2×", "3×", "4×", "5×", "Fit" };
@@ -195,6 +227,15 @@ const volume_labels = blk: {
 /// A setting's label and its control, closer together than the settings are to each other
 inline fn group() fn (void) void {
     return cl.UI()(.{ .layout = .{ .direction = .top_to_bottom, .sizing = .{ .w = .grow }, .child_gap = 10 } });
+}
+
+/// A setting's name with its control on the right, which goes in the block after:
+/// `row(ctx, "Name")({ ... })`
+inline fn row(ctx: Context, name: []const u8) fn (void) void {
+    const close = cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 4, .child_alignment = .{ .y = .center } } });
+    cl.text(name, ctx.text(.body, ctx.theme.text));
+    cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow } } })({});
+    return close;
 }
 
 /// A setting's name, with what it's set to on the right

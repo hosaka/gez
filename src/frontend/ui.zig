@@ -37,6 +37,8 @@ const PadButton = @import("input/bindings.zig").PadButton;
 const PadButtonName = @import("input/bindings.zig").PadButtonName;
 const Shortcuts = @import("input/bindings.zig").Shortcuts;
 const Color = @import("ui/theme.zig").Color;
+const Themes = @import("ui/theme.zig").Themes;
+const Variants = @import("ui/theme.zig").Variants;
 
 pub const Ui = @This();
 
@@ -148,10 +150,12 @@ settings: Settings = .{},
 draft: ?Settings = null,
 /// what unmuting goes back to, the volume from before it was muted
 unmuted_volume: u8 = (Settings{}).volume,
+/// the themes next to the config, to pick from as well as the default one
+themes: Themes = .{},
 /// the font files in the resources, to pick from as well as the built-in one
 fonts: []const []const u8 = &.{},
-/// whether the settings' list of fonts is showing
-font_list_open: bool = false,
+/// the settings' list that's showing, of themes or fonts
+open_list: ?Settings.List = null,
 /// which key plays each of the Game Boy's buttons
 bindings: Bindings,
 /// which of the gamepad's buttons plays each of the Game Boy's
@@ -495,10 +499,10 @@ pub fn layout(self: *Ui, frame: Frame) Output {
         if (frame.keys.escape or clickedOutside(frame, railMenuId(), moreButtonId())) self.rail_menu_open = false;
     }
     if (self.draft != null) {
-        // the list of fonts hangs out of it, and the volume button mutes what's being picked
+        // its lists hang out of it, and the volume button mutes what's being picked
         const outside = clickedOutside(frame, Settings.popoverId(), settingsButtonId()) and
             !cl.pointerOver(moreButtonId()) and
-            !cl.pointerOver(Settings.fontListId()) and !cl.pointerOver(volumeButtonId());
+            !cl.pointerOver(Settings.listId()) and !cl.pointerOver(volumeButtonId());
         if (frame.keys.escape or outside) self.draft = null;
     }
     if (self.controls) |*controls| {
@@ -520,13 +524,14 @@ pub fn layout(self: *Ui, frame: Frame) Output {
     }
 
     const current = self.shown();
+    const variants = self.themes.find(current.theme) orelse &Variants.default;
     self.screen_scale = if (current.fitsWindow())
         screen.fit(.{ .w = frame.width, .h = frame.height - rail_height }, frame.screen_width, frame.screen_height)
     else
         current.scale;
     const ctx: Context = .{
         .window = .{ .w = frame.width, .h = frame.height },
-        .theme = current.scheme.theme(frame.prefers_dark),
+        .theme = variants.get(current.scheme.isDark(frame.prefers_dark)),
         .lcd = current.palette.shades(),
         .font_size = current.font_size,
         .pointer = &self.pointer,
@@ -712,7 +717,7 @@ fn toggleControls(self: *Ui, frame: Frame) void {
 
 fn toggleSettings(self: *Ui) void {
     self.draft = if (self.draft == null) self.settings else null;
-    self.font_list_open = false;
+    self.open_list = null;
 }
 
 fn controlsPopover(self: *Ui, ctx: Context, frame: Frame, anchor: cl.ElementId) ?Action {
@@ -734,7 +739,7 @@ fn controlsPopover(self: *Ui, ctx: Context, frame: Frame, anchor: cl.ElementId) 
 
 fn settingsPopover(self: *Ui, ctx: Context, anchor: cl.ElementId) ?Action {
     const draft = if (self.draft) |*draft| draft else return null;
-    switch (draft.popover(ctx, anchor, self.fonts, &self.font_list_open)) {
+    switch (draft.popover(ctx, anchor, .{ .themes = self.themes.names, .fonts = self.fonts }, &self.open_list)) {
         // Reset's put them back in the draft
         .none, .reset => {},
         .cancel => self.draft = null,
@@ -1418,6 +1423,69 @@ test "Reset in the settings puts them back as they start in the draft" {
     try std.testing.expect(std.meta.eql(Settings{}, ui.draft.?));
 }
 
+test "a theme picked from its list shows straight away, and Variant picks which of its own" {
+    const allocator = std.testing.allocator;
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
+    const frame = tallFrame();
+    const theme = @import("ui/theme.zig");
+    var ui = testUi();
+    ui.themes = .{ .names = &.{ "day", "night" }, .variants = &.{
+        Variants.fromStyles(theme.raygui_default, null).?,
+        Variants.fromStyles(null, theme.raygui_dark).?,
+    } };
+    ui.draft = .{ .scheme = .light };
+
+    _ = ui.layout(frame);
+    _ = click(&ui, frame, .ID("SettingsThemeButton"));
+    try std.testing.expectEqual(.theme, ui.open_list);
+    _ = click(&ui, frame, .IDI("SettingsListOption", 2));
+    try std.testing.expectEqualStrings("night", ui.draft.?.theme.?);
+    try std.testing.expectEqual(null, ui.open_list);
+    // night has only its dark variant, for light mode too
+    try std.testing.expectEqual(theme.Theme.dark.background, backgroundOf(ui.layout(frame).commands, .ID("Root")));
+
+    ui.draft.?.theme = "day";
+    ui.draft.?.scheme = .dark;
+    try std.testing.expectEqual(theme.Theme.light.background, backgroundOf(ui.layout(frame).commands, .ID("Root")));
+}
+
+test "the power LED and Reset are in the theme's colours for them" {
+    const allocator = std.testing.allocator;
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
+    const rom: [0x8000]u8 = @splat(0);
+    var cart = try Cart.init(allocator, &rom);
+    defer cart.deinit();
+    const theme = @import("ui/theme.zig");
+    var style = theme.raygui_dark;
+    style.led = 0x7aa2f7ff;
+    style.text_error = 0xffb4abff;
+    const themed = theme.Theme.fromStyle(style);
+    var ui = testUi();
+    ui.themes = .{ .names = &.{"pink"}, .variants = &.{Variants.fromStyles(null, style).?} };
+    ui.settings = .{ .theme = "pink" };
+    ui.draft = ui.settings;
+
+    const frame = testFrame(&cart);
+    _ = ui.layout(frame);
+    const commands = ui.layout(frame).commands;
+    try std.testing.expectEqual(themed.led, backgroundOf(commands, .ID("PowerLed")));
+    try std.testing.expectEqual(themed.caution.rest.text, textColorOf(commands, "Reset"));
+    try std.testing.expect(!std.meta.eql(themed.led, themed.caution.rest.text));
+}
+
+test "a theme that isn't there looks like the default, and keeps its name to be saved" {
+    const allocator = std.testing.allocator;
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
+    var ui = testUi();
+    ui.settings = .{ .theme = "gone", .scheme = .dark };
+    const commands = ui.layout(testFrame(null)).commands;
+    try std.testing.expectEqual(Variants.default.dark.background, backgroundOf(commands, .ID("Root")));
+    try std.testing.expectEqualStrings("gone", ui.settings.theme.?);
+}
+
 test "the device and font pickers have a triangle, to tell them from buttons" {
     const allocator = std.testing.allocator;
     var clay: TestClay = try .init(allocator);
@@ -1468,6 +1536,23 @@ fn shortFrame(ui: *Ui) Frame {
 fn drawsElement(commands: []const cl.RenderCommand, id: cl.ElementId) bool {
     for (commands) |command| if (command.id == id.id) return true;
     return false;
+}
+
+fn backgroundOf(commands: []const cl.RenderCommand, id: cl.ElementId) ?Color {
+    for (commands) |command| {
+        if (command.id == id.id and command.command_type == .rectangle) return command.render_data.rectangle.background_color;
+    }
+    return null;
+}
+
+/// The colour of the first `text` in a layout
+fn textColorOf(commands: []const cl.RenderCommand, text: []const u8) ?Color {
+    for (commands) |command| {
+        if (command.command_type != .text) continue;
+        const drawn = command.render_data.text.string_contents;
+        if (std.mem.eql(u8, drawn.chars[0..@intCast(drawn.length)], text)) return command.render_data.text.text_color;
+    }
+    return null;
 }
 
 /// Whether `text` is drawn anywhere in a layout
