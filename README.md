@@ -1,53 +1,62 @@
-# gez
+<div align="center">
+  <h1>gez</h1>
+  <img src="assets/gezuana-icon.svg" alt="Gez Icon" width="140">
+</div>
 
-Gameboy Emulator in Zig!
+[![AI:W WRITE](https://img.shields.io/badge/AI-WRITE-grey?style=flat&logoSize=auto&labelColor=13171f)](https://0rwx.com)
+
+A Game Boy emulator in Zig! Play original Game Boy games on Linux, macOS, Windows and in the browser. Supports save states, gamepads and has a cute mascot called Gezuana (aka Gezzy).
+
+> [!NOTE]
+>
+> Mobile support incoming!
 
 # Build
 
 ## Dependencies
 
-On Linux gez opens a Wayland window by default. `-Dlinux-display=x11` builds it for X11 instead,
-and `-Dlinux-display=both` builds in both, with the window opening on Wayland when the session has
-it and on X11 otherwise. Each needs only its own libraries, as well as OpenGL.
+gez builds with [Zig](https://ziglang.org/download/) 0.17 but there are platform specific dependencies as well.
 
-On Void Linux:
-```bash
-# Wayland, the default
+## Desktop
+
+Run `zig build` to builds gez, and `zig build run` to run it.
+
+### Linux
+
+On Linux gez is built for Wayland by default. `-Dlinux-display=x11` builds it for X11 instead, and `-Dlinux-display=both` builds in both, with the window defaulting to Wayland when the session has it and on X11 otherwise. You need the following dependencies, as well as OpenGL.
+
+- Void Linux:
+```sh
+# Wayland
 xbps-install -Su libglvnd-devel wayland-devel libxkbcommon-devel
 
 # X11, with -Dlinux-display=x11
-xbps-install -Su libglvnd-devel libX11-devel libXrandr-devel libXinerama-devel libXi-devel libXcursor-devel
+xbps-install -Su libglvnd-devel libXrandr-devel libXinerama-devel libXi-devel libXcursor-devel
 ```
 
 When building with `-Dlinux-display=both` install all of the above.
 
+### MacOS
+
+The Xcode Command Line Tools, for the system frameworks gez links against:
+```bash
+xcode-select --install
+```
+
+### Windows
+
+Needs nothing besides Zig. gez can be cross-compiled for Windows from another platform as well, with `-Dtarget=x86_64-windows`.
+
 ## Web
 
-`zig build -Dtarget=wasm32-emscripten` builds gez into a page in `zig-out/web`. The first build
-fetches and installs emscripten, which needs Python 3. `zig build run -Dtarget=wasm32-emscripten`
-serves the page on http://localhost:8080.
+Build with `-Dtarget=wasm32-emscripten`. This produces a runnable web page in `zig-out/web`. The first build fetches and installs emscripten, which needs Python 3. Running with `-Dtarget=wasm32-emscripten` serves the page locally.
 
 ROMs opened in the page are kept in the browser, along with their saves and gez config/state.
-
-## Configuration
-
-### Config and state
-
-Config file is read from `config.zon` in gez config directory. When a config is not given a default is applied. Settings passed with the CLI args will take precedence. What gez remembers between runs is kept in `state.zon` in its state directory.
-
-| | Config | State |
-|-|-|-|
-| Linux, BSDs | `$XDG_CONFIG_HOME/gez` or `~/.config/gez` | `$XDG_STATE_HOME/gez` or `~/.local/state/gez` |
-| Windows | `%APPDATA%\gez` | `%LOCALAPPDATA%\gez` |
-| macOS | `~/Library/Application Support/gez` | `~/Library/Application Support/gez` |
-
-### Fonts
-Roboto Mono is built in. Additional fonts can be added to the `share/gez/resources/fonts` directory next to `bin/gez`. Any other `.ttf` or `.otf` font in the this dir can be picked in Settings.
 
 ## As a library
 
 The emulator itself is the `gez` module, without any of the frontend dependencies:
-```bash
+```sh
 zig fetch --save git+https://code.hosaka.cc/hosaka/gez
 ```
 ```zig
@@ -58,10 +67,31 @@ exe.root_module.addImport("gez", gez.module("gez"));
 ## Tests
 
 A bunch of test ROMs are included in [roms/test/](roms/test/README.md):
-```bash
+```sh
 zig build test-roms # full test suite
 zig build headless -- roms/test/blargg/halt_bug.gb # single ROM results
 ```
+
+# Configuration
+
+## Files
+
+Config file is read from `config.zon` in gez config directory. When a config is not given a default is applied. Settings passed with the CLI args will take precedence. What gez remembers between runs is kept in `state.zon` in its state directory.
+
+| | Directory | State |
+|-|-|-|
+| Linux | `$XDG_CONFIG_HOME/gez` or `~/.config/gez` | `$XDG_STATE_HOME/gez` or `~/.local/state/gez` |
+| Windows | `%APPDATA%\gez` | `%LOCALAPPDATA%\gez` |
+| macOS | `~/Library/Application Support/gez` | `~/Library/Application Support/gez` |
+
+### Fonts
+Roboto Mono is built in. Additional fonts can be added to the `share/gez/resources/fonts` directory next to `bin/gez`. Any other `.ttf` or `.otf` font in the this dir can be picked in Settings.
+
+# AI Use
+
+> | How | Why |
+> | :--- | :--- |
+> | ![AI:W](https://github.com/jdonszelmann/0rwx.com/blob/main/static/50x50/AI-W-50x50.png?raw=true) | [AI:W](http://0rwx.com) **As of commit `4d3f923f51` gez is written with LLM assistance. I read/modify the code when necessary and steer the agent.** |
 
 # Credits
 
@@ -71,3 +101,8 @@ zig build headless -- roms/test/blargg/halt_bug.gb # single ROM results
 - [nanosvg](https://github.com/memononen/nanosvg) SVG parser and rasterizer by Mikko Mononen, [zlib](https://github.com/memononen/nanosvg/blob/master/LICENSE.txt)
 - [raylib](https://github.com/raysan5/raylib) windowing, input and drawing by Ramon Santamaria, [zlib](https://github.com/raysan5/raylib/blob/master/LICENSE)
 - [zig-clap](https://github.com/Hejsil/zig-clap) command line parsing by Jimmi Holst Christensen, [MIT](https://github.com/Hejsil/zig-clap/blob/master/LICENSE)
+
+# Mirrors
+This repository is hosted on <img src="https://codeberg.org/delightful-commons/delightful-humane-design/raw/branch/main/logo/forgejo.svg" width="16"/>[Forgejo](https://code.hosaka.cc/hosaka/gez) which mirrors to the following git forges:
+- [<img src="https://codeberg.org/delightful-commons/delightful-humane-design/raw/branch/main/logo/github.svg" width="16"/>](https://github.com/hosaka/gez) - https://github.com/hosaka/gez
+
