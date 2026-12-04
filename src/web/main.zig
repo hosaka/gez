@@ -48,10 +48,17 @@ extern fn gez_keep_storage() void;
 extern fn gez_pick_rom() void;
 extern fn gez_take_picked(buffer: [*]u8, size: usize) usize;
 extern fn gez_prefers_dark() bool;
+extern fn gez_share_shortcuts() void;
 
 pub fn main() void {
     gez_mount_storage(home, roms);
+    gez_share_shortcuts();
     emscripten_set_main_loop(frame, 0, false);
+}
+
+/// For the page, which leaves the browser the keys with Ctrl that gez doesn't take
+export fn gez_takes_shortcut(key: c_int) bool {
+    return started and app.takesShortcut(std.math.cast(u16, key) orelse return false);
 }
 
 fn frame() callconv(.c) void {

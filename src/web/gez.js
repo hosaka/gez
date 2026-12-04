@@ -73,4 +73,16 @@ addToLibrary({
   },
 
   gez_prefers_dark: () => matchMedia('(prefers-color-scheme: dark)').matches,
+
+  // A key with Ctrl that's gez's shortcut is kept from the browser, which would take it for its
+  // own, and gez says which it takes. Ctrl and Shift is always the browser's, for its developer
+  // tools.
+  gez_share_shortcuts__deps: ['$GLFW', 'gez_takes_shortcut'],
+  gez_share_shortcuts: () => {
+    addEventListener('keydown', (event) => {
+      if (!event.ctrlKey || event.shiftKey || event.altKey || event.metaKey) return;
+      const key = GLFW.DOMToGLFWKeyCode(event.keyCode);
+      if (key >= 0 && _gez_takes_shortcut(key)) event.preventDefault();
+    });
+  },
 });

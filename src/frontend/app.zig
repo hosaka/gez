@@ -227,6 +227,12 @@ pub fn deinit(self: *App) void {
     self.arena_state.deinit();
 }
 
+/// Whether gez takes the key, raylib's code for it, when it's pressed with Ctrl. A platform with
+/// shortcuts of its own leaves it to gez then, and has the rest itself.
+pub fn takesShortcut(self: *const App, key: u16) bool {
+    return self.interface.takesShortcut(key);
+}
+
 /// Fast forward runs this many of the Game Boy's frames, at most
 const fast_forward_speed = 8;
 /// seconds of the window's frame that fast forward can take, the rest is for drawing it
@@ -245,7 +251,7 @@ pub fn frame(self: *App, host: Host) bool {
     const presses: input.Presses = .take();
 
     // gez's own keys, but not while a control's waiting to take whatever key comes next
-    if (!self.interface.waitingForKey()) if (input.command(presses, self.interface.shortcuts)) |command| switch (command) {
+    if (!self.interface.waitingForKey()) if (input.command(presses, self.interface.shortcuts)) |command| if (self.interface.platform.commands().contains(command)) switch (command) {
         .open_rom => self.openPicker(),
         .pause => self.paused = !self.paused,
         .fast_forward => self.fast_forward = !self.fast_forward,
@@ -253,10 +259,10 @@ pub fn frame(self: *App, host: Host) bool {
         .reset => self.reset(),
         .save_state => self.saveState(),
         .load_state => self.loadState(),
-        .quit => if (self.interface.platform.can_quit) return false,
+        .quit => return false,
         .scale_up => self.interface.rescale(.up),
         .scale_down => self.interface.rescale(.down),
-        .debug => if (builtin.mode == .debug) cl.setDebugModeEnabled(!cl.isDebugModeEnabled()),
+        .debug => cl.setDebugModeEnabled(!cl.isDebugModeEnabled()),
     };
 
     const mouse_pos = rl.getMousePosition();

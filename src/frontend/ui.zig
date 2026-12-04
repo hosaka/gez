@@ -3,6 +3,7 @@
 //! the emulator's own controls. Its components are in ui/.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const cl = @import("zclay");
 
 const Context = @import("ui/context.zig").Context;
@@ -28,6 +29,7 @@ const CartDetails = @import("ui/cart.zig").CartDetails;
 const Cart = @import("gez").Cart;
 const Bindings = @import("input/bindings.zig").Bindings;
 const Key = @import("input/bindings.zig").Key;
+const Command = @import("input/bindings.zig").Command;
 const InputMap = @import("input/bindings.zig").InputMap;
 const KeyName = @import("input/bindings.zig").KeyName;
 const PadBindings = @import("input/bindings.zig").PadBindings;
@@ -123,6 +125,14 @@ pub const Platform = struct {
     can_quit: bool = true,
     /// the picker's, with Add ROM if it has a file dialog
     picker: Picker.Options = .{},
+
+    /// Quit's only there with something to quit, and the debug view only in debug builds
+    pub fn commands(self: Platform) std.EnumSet(Command) {
+        var all: std.EnumSet(Command) = .full;
+        all.setPresent(.quit, self.can_quit);
+        all.setPresent(.debug, builtin.mode == .debug);
+        return all;
+    }
 };
 
 pub const Output = struct {
@@ -187,6 +197,32 @@ pub fn capturesKeys(self: *const Ui) bool {
 pub fn waitingForKey(self: *const Ui) bool {
     const controls = self.controls orelse return false;
     return controls.waiting != null;
+}
+
+/// Whether gez takes `key` pressed with Ctrl, for a platform with shortcuts of its own on the
+/// others
+pub fn takesShortcut(self: *const Ui, key: Key) bool {
+    if (self.waitingForKey()) return true;
+    var commands = self.platform.commands().iterator();
+    while (commands.next()) |which| if (self.shortcuts.get(which) == key) return true;
+    return false;
+}
+
+test "gez takes the shortcuts the platform has commands for, and any while a key's waiting for one" {
+    var ui = testUi();
+    const quit = 'Q';
+    const pause = 'P';
+    ui.shortcuts.set(.quit, quit);
+    ui.shortcuts.set(.pause, pause);
+    try std.testing.expect(ui.takesShortcut(quit));
+    try std.testing.expect(!ui.takesShortcut('K'));
+
+    ui.platform.can_quit = false;
+    try std.testing.expect(!ui.takesShortcut(quit));
+    try std.testing.expect(ui.takesShortcut(pause));
+
+    ui.controls = .{ .bindings = ui.bindings, .pad_bindings = ui.pad_bindings, .shortcuts = ui.shortcuts, .waiting = .{ .command = .pause } };
+    try std.testing.expect(ui.takesShortcut(quit));
 }
 
 /// How loud to play, from 0 for silent to 1 for full. While the settings are open it's the one
@@ -670,7 +706,7 @@ fn toggleControls(self: *Ui, frame: Frame) void {
         .shortcuts = self.shortcuts,
         // whichever's being played with
         .device = if (frame.pads.len > 0) .gamepad else .keyboard,
-        .can_quit = self.platform.can_quit,
+        .has = self.platform.commands(),
     } else null;
 }
 

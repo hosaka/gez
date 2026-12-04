@@ -3,7 +3,6 @@
 //! has it wait for a new one, and Esc stops it waiting.
 
 const std = @import("std");
-const builtin = @import("builtin");
 const cl = @import("zclay");
 
 const Button = @import("gez").Button;
@@ -32,8 +31,8 @@ pad_bindings: PadBindings,
 shortcuts: Shortcuts,
 /// whose buttons play the Game Boy's in the drop-down, gez's commands are only on keys
 device: Device = .keyboard,
-/// Quit's shortcut is only listed where there's something to quit
-can_quit: bool = true,
+/// the ones the platform has, the others' shortcuts aren't listed
+has: std.EnumSet(Command) = .full,
 /// whether the list of devices is showing, under the Device button
 device_list_open: bool = false,
 /// what's waiting for its new key, it shows … until one's pressed
@@ -75,7 +74,6 @@ const buttons = [_]struct { Button, []const u8 }{
     .{ .select, "Select" },
     .{ .start, "Start" },
 };
-/// clay's debug view is only there in debug builds
 const commands = [_]struct { Command, []const u8 }{
     .{ .open_rom, "Open ROM" },
     .{ .pause, "Pause" },
@@ -87,7 +85,8 @@ const commands = [_]struct { Command, []const u8 }{
     .{ .quit, "Quit" },
     .{ .scale_up, "Scale up" },
     .{ .scale_down, "Scale down" },
-} ++ if (builtin.mode == .debug) .{.{ Command.debug, "Debug" }} else .{};
+    .{ .debug, "Debug" },
+};
 
 const width = 512;
 /// at the default font size, it's wider with a bigger one so a long key's name fits
@@ -173,7 +172,7 @@ pub fn popover(self: *Controls, ctx: Context, anchor: cl.ElementId, names: Names
             column()({
                 for (commands, 0..) |entry, i| {
                     const which, const name = entry;
-                    if (!self.lists(which)) continue;
+                    if (!self.has.contains(which)) continue;
                     self.row(ctx, .IDI("ControlsCommandKey", @intCast(i)), name, command_prefix, .{ .command = which }, names.key(self.shortcuts.get(which)), key_width);
                 }
             });
@@ -212,10 +211,6 @@ fn buttonKey(self: *const Controls, names: Names, which: Button) []const u8 {
     };
 }
 
-fn lists(self: *const Controls, which: Command) bool {
-    return which != .quit or self.can_quit;
-}
-
 /// Whether the window's wide enough for the columns side by side, from how wide their rows are
 /// before they're laid out
 fn sideBySide(self: *const Controls, ctx: Context, names: Names) bool {
@@ -227,7 +222,7 @@ fn sideBySide(self: *const Controls, ctx: Context, names: Names) bool {
     var commands_column: f32 = 0;
     for (commands) |entry| {
         const which, const name = entry;
-        if (!self.lists(which)) continue;
+        if (!self.has.contains(which)) continue;
         commands_column = @max(commands_column, rowWidth(ctx, name, command_prefix, names.key(self.shortcuts.get(which)), key_width));
     }
     return dropdown.fits(ctx, buttons_column + column_gap + commands_column);

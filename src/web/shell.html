@@ -22,11 +22,7 @@
       preinitializedWebGLContext: canvas.getContext('webgl', { alpha: false, antialias: true, depth: true, stencil: true }),
     };
 
-    // gez's shortcuts are Ctrl and a key, and Ctrl with the wheel scales the screen, which the
-    // browser would otherwise take for its own. It keeps Ctrl and Shift, for its developer tools.
-    addEventListener('keydown', (event) => {
-      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.length === 1) event.preventDefault();
-    });
+    // Ctrl with the wheel scales the screen, which the browser would otherwise take for its own
     addEventListener('wheel', (event) => {
       if (event.ctrlKey) event.preventDefault();
     }, { passive: false });
