@@ -24,6 +24,8 @@ pub const Icon = enum {
     play,
     pause,
     fast_forward,
+    /// for a menu with what doesn't fit beside it
+    more,
 
     /// The SVG, which the renderer draws, it's built into gez
     pub fn source(self: Icon) [:0]const u8 {
@@ -37,6 +39,7 @@ pub const Icon = enum {
             .play => @embedFile("../resources/icons/play.svg"),
             .pause => @embedFile("../resources/icons/pause.svg"),
             .fast_forward => @embedFile("../resources/icons/fast-forward.svg"),
+            .more => @embedFile("../resources/icons/more.svg"),
         };
     }
 

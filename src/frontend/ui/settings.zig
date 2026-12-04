@@ -48,11 +48,6 @@ pub fn popoverId() cl.ElementId {
     return .ID("SettingsPopover");
 }
 
-/// What the drop-down hangs from, round the rail's Settings button
-pub fn anchorId() cl.ElementId {
-    return .ID("SettingsAnchor");
-}
-
 pub fn resetId() cl.ElementId {
     return .ID("SettingsReset");
 }
@@ -67,15 +62,16 @@ fn fontButtonId() cl.ElementId {
 }
 
 /// The drop-down, editing these settings as its draft. `fonts` are the ones to pick from as
-/// well as the built-in one, and `list_open` whether their list is showing.
-pub fn popover(self: *Settings, ctx: Context, fonts: []const []const u8, list_open: *bool) dropdown.Choice {
+/// well as the built-in one, and `list_open` whether their list is showing. It hangs from
+/// `anchor`, round the button that opened it.
+pub fn popover(self: *Settings, ctx: Context, anchor: cl.ElementId, fonts: []const []const u8, list_open: *bool) dropdown.Choice {
     const theme = ctx.theme;
     var choice: dropdown.Choice = .none;
     // a click anywhere else closes the list of fonts
     if (list_open.* and ctx.pointer.state.pressed and
         !cl.pointerOver(fontListId()) and !cl.pointerOver(fontButtonId())) list_open.* = false;
 
-    dropdown.open(ctx, popoverId(), anchorId(), "Settings", width, .right)({
+    dropdown.open(ctx, popoverId(), anchor, "Settings", width, .right)({
         group()({
             labelRow(ctx, "Scaling", scale_labels[self.scale - min_scale]);
             slider(ctx, .ID("ScalingSlider"), &self.scale, min_scale, fit, .{ .z_index = dropdown.z_index + 1, .ticks = true });

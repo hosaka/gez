@@ -12,7 +12,11 @@ const Picker = @import("ui/picker.zig");
 const Pointer = @import("ui/pointer.zig");
 const button = @import("ui/button.zig").button;
 const button_padding = @import("ui/button.zig").padding;
+const ButtonSize = @import("ui/button.zig").Size;
 const iconButton = @import("ui/button.zig").iconButton;
+const menuItem = @import("ui/button.zig").menuItem;
+const buttonWidth = @import("ui/button.zig").buttonWidth;
+const dropdown = @import("ui/dropdown.zig");
 const Icon = @import("ui/icon.zig").Icon;
 const ellipsis = @import("ui/ellipsis.zig");
 const isRomName = @import("ui/listing.zig").isRomName;
@@ -50,6 +54,9 @@ test {
 }
 
 const rail_height = 44;
+const rail_padding = 8;
+const rail_gap = 2;
+const player_gap = 4;
 /// the cart's title's, wide enough for all 16 of a title's characters at the default font size
 const title_width = 190;
 /// how long a notice stays in place of the cart's title
@@ -147,6 +154,8 @@ defaults: InputMap,
 controls: ?Controls = null,
 /// the cart's header in the drop-down from its title, null while it's closed
 cart_details: ?CartDetails = null,
+/// the menu with what's at the end of the rail, when there isn't room for it, is open
+rail_menu_open: bool = false,
 picker: ?Picker = null,
 /// where the picker was when it was closed, it opens there again
 picker_directory: ?[]u8 = null,
@@ -302,6 +311,7 @@ pub fn openPicker(self: *Ui, gpa: std.mem.Allocator, io: std.Io, directory: []co
     self.draft = null;
     self.controls = null;
     self.cart_details = null;
+    self.rail_menu_open = false;
     self.picker = try .open(gpa, io, self.picker_directory orelse directory, self.platform.picker);
 }
 
@@ -445,16 +455,20 @@ pub fn layout(self: *Ui, frame: Frame) Output {
         const outside = clickedOutside(frame, CartDetails.popoverId(), cartButtonId());
         if (frame.keys.escape or outside or frame.cart == null) self.cart_details = null;
     }
+    if (self.rail_menu_open) {
+        if (frame.keys.escape or clickedOutside(frame, railMenuId(), moreButtonId())) self.rail_menu_open = false;
+    }
     if (self.draft != null) {
         // the list of fonts hangs out of it, and the volume button mutes what's being picked
         const outside = clickedOutside(frame, Settings.popoverId(), settingsButtonId()) and
+            !cl.pointerOver(moreButtonId()) and
             !cl.pointerOver(Settings.fontListId()) and !cl.pointerOver(volumeButtonId());
         if (frame.keys.escape or outside) self.draft = null;
     }
     if (self.controls) |*controls| {
         // the list of devices can hang out of it
         const outside = clickedOutside(frame, Controls.popoverId(), controlsButtonId()) and
-            !cl.pointerOver(Controls.deviceListId());
+            !cl.pointerOver(moreButtonId()) and !cl.pointerOver(Controls.deviceListId());
         if (controls.waiting != null and !outside) {
             // what's waiting for its key gets the next one, Esc stops it waiting
             if (frame.keys.escape) {
@@ -514,18 +528,19 @@ pub fn layout(self: *Ui, frame: Frame) Output {
 /// Floats over the top of the window, so that a screen too big for it goes under the rail
 fn rail(self: *Ui, ctx: Context, frame: Frame) ?Action {
     var action: ?Action = null;
+    const fit = self.railFit(ctx, frame);
     cl.UI()(.{
         .id = .ID("Rail"),
         .layout = .{
             .sizing = .{ .w = .fixed(frame.width), .h = .fixed(rail_height) },
-            .padding = .{ .left = 8, .right = 8 },
-            .child_gap = 2,
+            .padding = .{ .left = rail_padding, .right = rail_padding },
+            .child_gap = rail_gap,
             .child_alignment = .{ .y = .center },
         },
         .background_color = ctx.theme.background,
         .floating = .{ .attach_to = .to_parent, .z_index = 10 },
     })({
-        if (self.player(ctx, frame)) |player_action| action = player_action;
+        if (self.player(ctx, frame, fit.title_width)) |player_action| action = player_action;
 
         // a notice in the room that's left
         cl.UI()(.{
@@ -535,64 +550,172 @@ fn rail(self: *Ui, ctx: Context, frame: Frame) ?Action {
             if (frame.now < self.notice_until) railText(ctx, self.notice[0..self.notice_len]);
         });
 
-        // the drop-downs hang off these
-        cl.UI()(.{ .id = Controls.anchorId() })({
-            if (button(ctx, controlsButtonId(), "Controls", .{ .looks = ctx.theme.ghost, .selected = self.controls != null })) {
-                self.controls = if (self.controls == null) .{
-                    .bindings = self.bindings,
-                    .pad_bindings = self.pad_bindings,
-                    .shortcuts = self.shortcuts,
-                    // whichever's being played with
-                    .device = if (frame.pads.len > 0) .gamepad else .keyboard,
-                } else null;
-            }
-            if (self.controls) |*controls| switch (controls.popover(ctx, .{ .key = frame.key_name, .pad_button = frame.pad_button_name }, frame.pads, self.defaults)) {
-                // Reset's put them back in the draft
-                .none, .reset => {},
-                .cancel => self.controls = null,
-                .save => {
-                    self.bindings = controls.bindings;
-                    self.pad_bindings = controls.pad_bindings;
-                    self.shortcuts = controls.shortcuts;
-                    self.controls = null;
-                    action = .save_config;
-                },
-            };
-        });
-
-        cl.UI()(.{ .id = Settings.anchorId() })({
-            if (button(ctx, settingsButtonId(), "Settings", .{ .looks = ctx.theme.ghost, .selected = self.draft != null })) {
-                self.draft = if (self.draft == null) self.settings else null;
-                self.font_list_open = false;
-            }
-            if (self.draft) |*draft| switch (draft.popover(ctx, self.fonts, &self.font_list_open)) {
-                // Reset's put them back in the draft
-                .none, .reset => {},
-                .cancel => self.draft = null,
-                .save => {
-                    // muted with the slider, unmuting goes back to the volume that was saved
-                    if (draft.volume != 0) self.unmuted_volume = draft.volume;
-                    self.settings = draft.*;
-                    self.draft = null;
-                    action = .save_config;
-                },
-            };
-        });
-
-        if (self.platform.can_quit) if (button(ctx, .ID("Quit"), "Quit", .{ .looks = ctx.theme.ghost })) {
-            action = .quit;
-        };
+        if (fit.menu) {
+            if (self.railMenu(ctx, frame)) |menu_action| action = menu_action;
+        } else {
+            self.rail_menu_open = false;
+            if (self.railEnd(ctx, frame)) |end_action| action = end_action;
+        }
     });
     return action;
+}
+
+/// What's at the end of the rail, as buttons or in the menu when there isn't room for them
+const EndItem = enum {
+    controls,
+    settings,
+    quit,
+
+    fn label(self: EndItem) []const u8 {
+        return switch (self) {
+            .controls => "Controls",
+            .settings => "Settings",
+            .quit => "Quit",
+        };
+    }
+
+    fn menuItemId(self: EndItem) cl.ElementId {
+        return .IDI("RailMenuItem", @backingInt(self));
+    }
+};
+
+fn endItems(self: *const Ui) []const EndItem {
+    return if (self.platform.can_quit) &.{ .controls, .settings, .quit } else &.{ .controls, .settings };
+}
+
+const RailFit = struct {
+    title_width: f32,
+    /// what's at the end of the rail is in a menu, there isn't room for it
+    menu: bool,
+};
+
+/// The player's buttons stay on the rail, as they're what's used most. What's at its end goes in
+/// the menu before the title's cut short, and the title's as wide as it can be, up to
+/// `title_width`.
+fn railFit(self: *const Ui, ctx: Context, frame: Frame) RailFit {
+    // the notice can be left without any
+    const room = frame.width - 2 * rail_padding - 2 * rail_gap;
+    const icon: f32 = @floatFromInt(ButtonSize.small.iconWidth());
+    // Open ROM, and the four buttons after the title
+    const player_buttons = 5 * (icon + player_gap);
+    const title = ctx.scaled(title_width);
+    var end: f32 = 0;
+    for (self.endItems()) |item| end += buttonWidth(ctx, item.label(), .regular) + rail_gap;
+    if (room >= player_buttons + title + end - rail_gap) return .{ .title_width = title, .menu = false };
+    const menu_button: f32 = @floatFromInt(ButtonSize.regular.iconWidth());
+    return .{ .title_width = std.math.clamp(room - player_buttons - menu_button, icon, title), .menu = true };
+}
+
+/// gez's own buttons, at the end of the rail. The drop-downs hang off them.
+fn railEnd(self: *Ui, ctx: Context, frame: Frame) ?Action {
+    var action: ?Action = null;
+    cl.UI()(.{ .id = controlsAnchorId() })({
+        if (button(ctx, controlsButtonId(), EndItem.controls.label(), .{ .looks = ctx.theme.ghost, .selected = self.controls != null })) {
+            self.toggleControls(frame);
+        }
+        if (self.controlsPopover(ctx, frame, controlsAnchorId())) |popover_action| action = popover_action;
+    });
+
+    cl.UI()(.{ .id = settingsAnchorId() })({
+        if (button(ctx, settingsButtonId(), EndItem.settings.label(), .{ .looks = ctx.theme.ghost, .selected = self.draft != null })) {
+            self.toggleSettings();
+        }
+        if (self.settingsPopover(ctx, settingsAnchorId())) |popover_action| action = popover_action;
+    });
+
+    if (self.platform.can_quit) if (button(ctx, .ID("Quit"), EndItem.quit.label(), .{ .looks = ctx.theme.ghost })) {
+        action = .quit;
+    };
+    return action;
+}
+
+/// In place of the end of the rail when there isn't room for it, with the drop-downs hanging off
+/// the menu's button. The menu closes once something's picked.
+fn railMenu(self: *Ui, ctx: Context, frame: Frame) ?Action {
+    var action: ?Action = null;
+    cl.UI()(.{ .id = railMenuAnchorId() })({
+        const dropped = self.controls != null or self.draft != null;
+        if (iconButton(ctx, moreButtonId(), .more, .{ .looks = ctx.theme.ghost, .selected = self.rail_menu_open or dropped })) {
+            // like the button it's in place of, it closes the drop-down that's open
+            if (dropped) {
+                self.controls = null;
+                self.draft = null;
+            } else self.rail_menu_open = !self.rail_menu_open;
+        }
+
+        if (self.rail_menu_open) dropdown.menu(ctx, railMenuId(), railMenuAnchorId())({
+            for (self.endItems()) |item| if (menuItem(ctx, item.menuItemId(), item.label(), .{ .looks = ctx.theme.ghost })) {
+                self.rail_menu_open = false;
+                switch (item) {
+                    .controls => self.toggleControls(frame),
+                    .settings => self.toggleSettings(),
+                    .quit => action = .quit,
+                }
+            };
+        });
+
+        if (self.controlsPopover(ctx, frame, railMenuAnchorId())) |popover_action| action = popover_action;
+        if (self.settingsPopover(ctx, railMenuAnchorId())) |popover_action| action = popover_action;
+    });
+    return action;
+}
+
+fn toggleControls(self: *Ui, frame: Frame) void {
+    self.controls = if (self.controls == null) .{
+        .bindings = self.bindings,
+        .pad_bindings = self.pad_bindings,
+        .shortcuts = self.shortcuts,
+        // whichever's being played with
+        .device = if (frame.pads.len > 0) .gamepad else .keyboard,
+    } else null;
+}
+
+fn toggleSettings(self: *Ui) void {
+    self.draft = if (self.draft == null) self.settings else null;
+    self.font_list_open = false;
+}
+
+fn controlsPopover(self: *Ui, ctx: Context, frame: Frame, anchor: cl.ElementId) ?Action {
+    const controls = if (self.controls) |*controls| controls else return null;
+    switch (controls.popover(ctx, anchor, .{ .key = frame.key_name, .pad_button = frame.pad_button_name }, frame.pads, self.defaults)) {
+        // Reset's put them back in the draft
+        .none, .reset => {},
+        .cancel => self.controls = null,
+        .save => {
+            self.bindings = controls.bindings;
+            self.pad_bindings = controls.pad_bindings;
+            self.shortcuts = controls.shortcuts;
+            self.controls = null;
+            return .save_config;
+        },
+    }
+    return null;
+}
+
+fn settingsPopover(self: *Ui, ctx: Context, anchor: cl.ElementId) ?Action {
+    const draft = if (self.draft) |*draft| draft else return null;
+    switch (draft.popover(ctx, anchor, self.fonts, &self.font_list_open)) {
+        // Reset's put them back in the draft
+        .none, .reset => {},
+        .cancel => self.draft = null,
+        .save => {
+            // muted with the slider, unmuting goes back to the volume that was saved
+            if (draft.volume != 0) self.unmuted_volume = draft.volume;
+            self.settings = draft.*;
+            self.draft = null;
+            return .save_config;
+        },
+    }
+    return null;
 }
 
 /// Open ROM, then the cart's title like a music player's track, with Reset, the volume,
 /// Play/Pause and Fast Forward after it. The title opens the cart's details. With the slot empty
 /// there's nothing to play, but a ROM can be opened, and it can be muted before it is.
-fn player(self: *Ui, ctx: Context, frame: Frame) ?Action {
+fn player(self: *Ui, ctx: Context, frame: Frame, width: f32) ?Action {
     var action: ?Action = null;
     const empty = frame.cart == null;
-    cl.UI()(.{ .layout = .{ .child_gap = 4, .child_alignment = .{ .y = .center } } })({
+    cl.UI()(.{ .layout = .{ .child_gap = player_gap, .child_alignment = .{ .y = .center } } })({
         // like on a Game Boy, the cart that's in comes out before another goes in
         if (iconButton(ctx, .ID("OpenRom"), if (empty) .insert else .eject, .{
             .looks = ctx.theme.ghost,
@@ -602,7 +725,6 @@ fn player(self: *Ui, ctx: Context, frame: Frame) ?Action {
         // the cart's drop-down hangs off its title, homebrew sometimes leaves it empty
         cl.UI()(.{ .id = CartDetails.anchorId() })({
             const title = if (frame.cart) |cart| if (cart.title().len == 0) "Untitled" else cart.title() else "No ROM";
-            const width = ctx.scaled(title_width);
             var config = ctx.text(.small, ctx.theme.text);
             const label = ellipsis.fit(ctx.measure_text, &config, title, width - 2 * button_padding, &self.title_label);
             if (button(ctx, cartButtonId(), label, .{
@@ -653,6 +775,27 @@ fn railText(ctx: Context, text: []const u8) void {
 
 fn cartButtonId() cl.ElementId {
     return .ID("CartButton");
+}
+
+/// The menu's button, which Controls and Settings hang from when it's in place of theirs
+fn moreButtonId() cl.ElementId {
+    return .ID("More");
+}
+
+fn railMenuAnchorId() cl.ElementId {
+    return .ID("RailMenuAnchor");
+}
+
+fn railMenuId() cl.ElementId {
+    return .ID("RailMenu");
+}
+
+fn controlsAnchorId() cl.ElementId {
+    return .ID("ControlsAnchor");
+}
+
+fn settingsAnchorId() cl.ElementId {
+    return .ID("SettingsAnchor");
 }
 
 fn settingsButtonId() cl.ElementId {
@@ -750,15 +893,97 @@ test "Open ROM ejects the cart that's in, or inserts one into the empty slot" {
     try std.testing.expect(!drawsIcon(empty, .eject));
 }
 
-test "Quit's on the rail only when there's something to quit" {
+test "a rail too narrow for everything has a menu in place of its end, and keeps the player's buttons" {
+    const allocator = std.testing.allocator;
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
+    const rom: [0x8000]u8 = @splat(0);
+    var cart = try Cart.init(allocator, &rom);
+    defer cart.deinit();
+    var ui = testUi();
+
+    const wide = ui.layout(testFrame(&cart)).commands;
+    try std.testing.expect(drawsText(wide, "Controls"));
+    try std.testing.expect(!drawsIcon(wide, .more));
+    const full_title = cl.getElementData(cartButtonId()).bounding_box.width;
+
+    // the menu leaves the title room enough
+    const roomy = ui.layout(sizedFrame(&ui, &cart, 600)).commands;
+    try std.testing.expect(!drawsText(roomy, "Controls"));
+    try std.testing.expect(drawsIcon(roomy, .more));
+    try std.testing.expectEqual(full_title, cl.getElementData(cartButtonId()).bounding_box.width);
+
+    const narrow = ui.layout(narrowFrame(&ui, &cart)).commands;
+    try std.testing.expect(drawsIcon(narrow, .more));
+    try std.testing.expect(drawsIcon(narrow, .fast_forward));
+    try std.testing.expect(cl.getElementData(cartButtonId()).bounding_box.width < full_title);
+}
+
+test "Controls and Settings open from the menu, and its button closes them like theirs" {
+    const allocator = std.testing.allocator;
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
+    var ui = testUi();
+    const frame = narrowFrame(&ui, null);
+
+    _ = click(&ui, frame, moreButtonId());
+    try std.testing.expect(ui.rail_menu_open);
+    _ = click(&ui, frame, EndItem.controls.menuItemId());
+    try std.testing.expect(!ui.rail_menu_open);
+    try std.testing.expect(ui.controls != null);
+    try std.testing.expect(drawsElement(ui.layout(frame).commands, Controls.popoverId()));
+    _ = click(&ui, frame, moreButtonId());
+    try std.testing.expect(ui.controls == null);
+    try std.testing.expect(!ui.rail_menu_open);
+
+    _ = click(&ui, frame, moreButtonId());
+    _ = click(&ui, frame, EndItem.settings.menuItemId());
+    try std.testing.expect(ui.draft != null);
+    try std.testing.expect(drawsElement(ui.layout(frame).commands, Settings.popoverId()));
+    _ = click(&ui, frame, moreButtonId());
+    try std.testing.expect(ui.draft == null);
+}
+
+test "the menu closes with Esc, a click anywhere else, or room on the rail for what's in it" {
+    const allocator = std.testing.allocator;
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
+    var ui = testUi();
+    const frame = narrowFrame(&ui, null);
+
+    _ = click(&ui, frame, moreButtonId());
+    try std.testing.expect(ui.rail_menu_open);
+    var escape = frame;
+    escape.keys.escape = true;
+    _ = ui.layout(escape);
+    try std.testing.expect(!ui.rail_menu_open);
+
+    _ = click(&ui, frame, moreButtonId());
+    _ = click(&ui, frame, .ID("Root"));
+    try std.testing.expect(!ui.rail_menu_open);
+
+    _ = click(&ui, frame, moreButtonId());
+    _ = ui.layout(testFrame(null));
+    try std.testing.expect(!ui.rail_menu_open);
+}
+
+test "Quit's on the rail, or in its menu, only when there's something to quit" {
     const allocator = std.testing.allocator;
     var clay: TestClay = try .init(allocator);
     defer clay.deinit(allocator);
     var ui = testUi();
 
     try std.testing.expect(drawsText(ui.layout(testFrame(null)).commands, "Quit"));
+    const frame = narrowFrame(&ui, null);
+    _ = click(&ui, frame, moreButtonId());
+    const action = click(&ui, frame, EndItem.quit.menuItemId());
+    try std.testing.expect(action != null and action.? == .quit);
+
     ui.platform.can_quit = false;
     try std.testing.expect(!drawsText(ui.layout(testFrame(null)).commands, "Quit"));
+    _ = click(&ui, frame, moreButtonId());
+    try std.testing.expect(ui.rail_menu_open);
+    try std.testing.expect(!drawsText(ui.layout(frame).commands, "Quit"));
 }
 
 test "gezuana's on the empty screen, and not over a game" {
@@ -1007,12 +1232,31 @@ test "the device and font pickers have a triangle, to tell them from buttons" {
     try std.testing.expect(drawsIcon(ui.layout(testFrame(null)).commands, .caret));
 }
 
+/// A window `width` wide, laid out once for what goes by the last frame's layout
+fn sizedFrame(ui: *Ui, cart: ?*const Cart, width: f32) Frame {
+    var frame = testFrame(cart);
+    frame.width = width;
+    cl.setLayoutDimensions(.{ .w = frame.width, .h = frame.height });
+    _ = ui.layout(frame);
+    return frame;
+}
+
+/// One too narrow for everything on the rail, the title's cut short
+fn narrowFrame(ui: *Ui, cart: ?*const Cart) Frame {
+    return sizedFrame(ui, cart, 420);
+}
+
 /// A window tall enough for the drop-downs' feet, which hang past the bottom of the default one
 fn tallFrame() Frame {
     var frame = testFrame(null);
     frame.height = 800;
     cl.setLayoutDimensions(.{ .w = frame.width, .h = frame.height });
     return frame;
+}
+
+fn drawsElement(commands: []const cl.RenderCommand, id: cl.ElementId) bool {
+    for (commands) |command| if (command.id == id.id) return true;
+    return false;
 }
 
 /// Whether `text` is drawn anywhere in a layout

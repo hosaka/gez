@@ -28,7 +28,7 @@ pub const Size = enum {
 
     /// The width of a button with an icon, so it's a pill like the others. It's the same width
     /// whatever the icon, so it doesn't change size when its icon does.
-    fn iconWidth(self: Size) u16 {
+    pub fn iconWidth(self: Size) u16 {
         return switch (self) {
             .regular => 42,
             .small => 40,
@@ -79,6 +79,17 @@ pub fn pickerButton(ctx: Context, id: cl.ElementId, label: []const u8, options: 
     return frame(ctx, id, .{ .picker = label }, options);
 }
 
+/// A row of a menu, as wide as the menu. Returns true when it's clicked.
+pub fn menuItem(ctx: Context, id: cl.ElementId, label: []const u8, options: Options) bool {
+    return frame(ctx, id, .{ .item = label }, options);
+}
+
+/// How wide a button with a text label is, without its being laid out
+pub fn buttonWidth(ctx: Context, label: []const u8, size: Size) f32 {
+    var config = ctx.text(size.text(), ctx.theme.text);
+    return ctx.measure_text(label, &config, {}).w + 2 * padding;
+}
+
 /// How wide a picker's label can be for the picker to be `width` wide
 pub fn pickerLabelRoom(ctx: Context, size: Size, width: f32) f32 {
     const caret: f32 = @floatFromInt(Icon.caret.size().w * icon.scaleFor(size.text().size(ctx.font_size)));
@@ -89,6 +100,7 @@ const Content = union(enum) {
     text: []const u8,
     icon: Icon,
     picker: []const u8,
+    item: []const u8,
 };
 
 fn frame(ctx: Context, id: cl.ElementId, content: Content, options: Options) bool {
@@ -120,6 +132,11 @@ fn frame(ctx: Context, id: cl.ElementId, content: Content, options: Options) boo
                 .child_gap = caret_gap,
                 .child_alignment = .{ .y = .center },
             },
+            .item => .{
+                .sizing = .{ .w = .grow, .h = .fixed(height) },
+                .padding = .axes(0, padding),
+                .child_alignment = .{ .y = .center },
+            },
         },
         .background_color = look.fill,
         .corner_radius = .all(height / 2),
@@ -127,7 +144,7 @@ fn frame(ctx: Context, id: cl.ElementId, content: Content, options: Options) boo
     })({
         const style = options.size.text();
         switch (content) {
-            .text => |label| cl.text(label, ctx.text(style, look.text)),
+            .text, .item => |label| cl.text(label, ctx.text(style, look.text)),
             .icon => |which| icon.icon(which, icon.scaleFor(style.size(ctx.font_size)), look.text),
             .picker => |label| {
                 // what's left over goes after the label, the triangle's at the end

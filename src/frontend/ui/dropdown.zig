@@ -42,23 +42,40 @@ pub inline fn open(ctx: Context, id: cl.ElementId, anchor: cl.ElementId, title: 
         .background_color = ctx.theme.background,
         .corner_radius = .all(12),
         .border = .{ .color = ctx.theme.edge, .width = .outside(1) },
-        .floating = .{
-            .attach_to = .to_parent,
-            // from the middle of the button, the rail's buttons are all lined up on theirs, so
-            // it hangs as low from a small one as from a regular one
-            .attach_points = switch (side) {
-                .left => .{ .element = .left_top, .parent = .left_center },
-                .right => .{ .element = .right_top, .parent = .right_center },
-            },
-            .offset = .{
-                .x = inside(ctx, id, anchor, min_width, side),
-                .y = @as(f32, @floatFromInt(ButtonSize.regular.height())) / 2 + gap,
-            },
-            .z_index = z_index,
-        },
+        .floating = hanging(ctx, id, anchor, min_width, side),
     });
     cl.text(title, ctx.text(.title, ctx.theme.text));
     return close;
+}
+
+/// Declares a menu of what doesn't fit on the rail, hanging from `anchor` at the end of the rail.
+/// Its items go in the block after, like the drop-down's.
+pub inline fn menu(ctx: Context, id: cl.ElementId, anchor: cl.ElementId) fn (void) void {
+    return cl.UI()(.{
+        .id = id,
+        .layout = .{ .direction = .top_to_bottom, .padding = .all(4), .child_gap = 2 },
+        .background_color = ctx.theme.background,
+        .corner_radius = .all(8),
+        .border = .{ .color = ctx.theme.edge, .width = .outside(1) },
+        .floating = hanging(ctx, id, anchor, 0, .right),
+    });
+}
+
+fn hanging(ctx: Context, id: cl.ElementId, anchor: cl.ElementId, min_width: f32, side: Side) cl.FloatingElementConfig {
+    return .{
+        .attach_to = .to_parent,
+        // from the middle of the button, the rail's buttons are all lined up on theirs, so it
+        // hangs as low from a small one as from a regular one
+        .attach_points = switch (side) {
+            .left => .{ .element = .left_top, .parent = .left_center },
+            .right => .{ .element = .right_top, .parent = .right_center },
+        },
+        .offset = .{
+            .x = inside(ctx, id, anchor, min_width, side),
+            .y = @as(f32, @floatFromInt(ButtonSize.regular.height())) / 2 + gap,
+        },
+        .z_index = z_index,
+    };
 }
 
 /// How far across it goes to stay inside the window, from where it'd be lined up with `anchor`.

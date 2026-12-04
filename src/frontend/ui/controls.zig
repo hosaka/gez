@@ -97,11 +97,6 @@ pub fn popoverId() cl.ElementId {
     return .ID("ControlsPopover");
 }
 
-/// What the drop-down hangs from, round the rail's Controls button
-pub fn anchorId() cl.ElementId {
-    return .ID("ControlsAnchor");
-}
-
 /// What's waiting gets the key. A key that something else in its column has already swaps
 /// with it, so no key plays two buttons or does two commands.
 pub fn bind(self: *Controls, key: Key) void {
@@ -146,15 +141,15 @@ fn isDefault(self: *const Controls, defaults: InputMap) bool {
 
 /// The drop-down, editing these controls as its draft. The Game Boy's buttons on the left,
 /// on the keyboard or the gamepad, and gez's own commands on the right. Reset puts back
-/// `defaults`.
-pub fn popover(self: *Controls, ctx: Context, names: Names, pads: []const []const u8, defaults: InputMap) dropdown.Choice {
+/// `defaults`. It hangs from `anchor`, round the button that opened it.
+pub fn popover(self: *Controls, ctx: Context, anchor: cl.ElementId, names: Names, pads: []const []const u8, defaults: InputMap) dropdown.Choice {
     var choice: dropdown.Choice = .none;
     // a click anywhere else closes the list of devices
     if (self.device_list_open and ctx.pointer.state.pressed and
         !cl.pointerOver(deviceListId()) and !cl.pointerOver(deviceButtonId())) self.device_list_open = false;
 
     const gamepad = self.padsName(pads);
-    dropdown.open(ctx, popoverId(), anchorId(), "Controls", width, .right)({
+    dropdown.open(ctx, popoverId(), anchor, "Controls", width, .right)({
         cl.UI()(.{ .layout = .{ .sizing = .{ .w = .grow }, .child_gap = 24 } })({
             column()({
                 self.devicePicker(ctx, gamepad);
