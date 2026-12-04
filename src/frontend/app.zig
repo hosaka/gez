@@ -61,6 +61,8 @@ pub const Options = struct {
     fixed: std.EnumSet(gez.Bug) = .empty,
     log_level: ?std.log.Level = null,
     renderer: ?RenderBackend = null,
+    /// a page has nothing to quit
+    can_quit: bool = true,
 };
 
 /// What the platform knows that the frame goes by
@@ -173,6 +175,7 @@ pub fn init(self: *App, gpa: std.mem.Allocator, io: std.Io, options: Options) !v
     if (self.files.config_unreadable) self.interface.notify(rl.getTime(), "config.zon has a mistake in it, gez goes with its defaults", .{});
 
     self.start_directory = try arena.dupe(u8, options.start_directory);
+    self.interface.platform = .{ .can_quit = options.can_quit };
     errdefer self.interface.deinit(gpa);
     // or where it was last time, if that's still there
     if (self.files.state.picker_directory) |directory| if (std.Io.Dir.cwd().access(io, directory, .{})) {
@@ -231,7 +234,7 @@ pub fn frame(self: *App, host: Host) bool {
         .reset => self.reset(),
         .save_state => self.saveState(),
         .load_state => self.loadState(),
-        .quit => return false,
+        .quit => if (self.interface.platform.can_quit) return false,
         .scale_up => self.interface.rescale(.up),
         .scale_down => self.interface.rescale(.down),
         .debug => if (builtin.mode == .debug) cl.setDebugModeEnabled(!cl.isDebugModeEnabled()),
@@ -327,7 +330,7 @@ pub fn frame(self: *App, host: Host) bool {
     // what the UI asked for happens once the frame's drawn, as its render commands point into
     // the cart's title and the picker's listing that these can free
     if (output.action) |action| switch (action) {
-        .quit => return false,
+        .quit => if (self.interface.platform.can_quit) return false,
         .open_picker => self.openPicker(),
         .load => |path| if (self.openRom(path)) {
             self.paused = false;

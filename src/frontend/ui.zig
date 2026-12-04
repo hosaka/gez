@@ -108,6 +108,12 @@ pub const Frame = struct {
     prefers_dark: bool = false,
 };
 
+/// What the platform gez runs on has
+pub const Platform = struct {
+    /// Quit's on the rail
+    can_quit: bool = true,
+};
+
 pub const Output = struct {
     commands: []cl.RenderCommand,
     action: ?Action,
@@ -115,6 +121,7 @@ pub const Output = struct {
     pointing: bool,
 };
 
+platform: Platform = .{},
 settings: Settings = .{},
 /// the settings being edited in the popover, null while it's closed
 draft: ?Settings = null,
@@ -521,7 +528,9 @@ fn rail(self: *Ui, ctx: Context, frame: Frame) ?Action {
             };
         });
 
-        if (button(ctx, .ID("Quit"), "Quit", .{ .looks = ctx.theme.ghost })) action = .quit;
+        if (self.platform.can_quit) if (button(ctx, .ID("Quit"), "Quit", .{ .looks = ctx.theme.ghost })) {
+            action = .quit;
+        };
     });
     return action;
 }
@@ -688,6 +697,17 @@ test "Open ROM ejects the cart that's in, or inserts one into the empty slot" {
     const empty = ui.layout(testFrame(null)).commands;
     try std.testing.expect(drawsIcon(empty, .insert));
     try std.testing.expect(!drawsIcon(empty, .eject));
+}
+
+test "Quit's on the rail only when there's something to quit" {
+    const allocator = std.testing.allocator;
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
+    var ui = testUi();
+
+    try std.testing.expect(drawsText(ui.layout(testFrame(null)).commands, "Quit"));
+    ui.platform.can_quit = false;
+    try std.testing.expect(!drawsText(ui.layout(testFrame(null)).commands, "Quit"));
 }
 
 test "gezuana's on the empty screen, and not over a game" {
