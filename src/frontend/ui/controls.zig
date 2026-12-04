@@ -32,6 +32,8 @@ pad_bindings: PadBindings,
 shortcuts: Shortcuts,
 /// whose buttons play the Game Boy's in the drop-down, gez's commands are only on keys
 device: Device = .keyboard,
+/// Quit's shortcut is only listed where there's something to quit
+can_quit: bool = true,
 /// whether the list of devices is showing, under the Device button
 device_list_open: bool = false,
 /// what's waiting for its new key, it shows … until one's pressed
@@ -180,6 +182,7 @@ pub fn popover(self: *Controls, ctx: Context, anchor: cl.ElementId, names: Names
             column()({
                 for (commands, 0..) |entry, i| {
                     const which, const name = entry;
+                    if (!self.lists(which)) continue;
                     self.row(ctx, .IDI("ControlsCommandKey", @intCast(i)), name, command_prefix, .{ .command = which }, names.key(self.shortcuts.get(which)), key_width);
                 }
             });
@@ -218,6 +221,10 @@ fn buttonKey(self: *const Controls, names: Names, which: Button) []const u8 {
     };
 }
 
+fn lists(self: *const Controls, which: Command) bool {
+    return which != .quit or self.can_quit;
+}
+
 /// Whether the window's wide enough for the columns side by side, from how wide their rows are
 /// before they're laid out
 fn sideBySide(self: *const Controls, ctx: Context, names: Names) bool {
@@ -229,6 +236,7 @@ fn sideBySide(self: *const Controls, ctx: Context, names: Names) bool {
     var commands_column: f32 = 0;
     for (commands) |entry| {
         const which, const name = entry;
+        if (!self.lists(which)) continue;
         commands_column = @max(commands_column, rowWidth(ctx, name, command_prefix, names.key(self.shortcuts.get(which)), key_width));
     }
     return dropdown.fits(ctx, buttons_column + column_gap + commands_column);

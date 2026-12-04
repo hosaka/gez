@@ -670,6 +670,7 @@ fn toggleControls(self: *Ui, frame: Frame) void {
         .shortcuts = self.shortcuts,
         // whichever's being played with
         .device = if (frame.pads.len > 0) .gamepad else .keyboard,
+        .can_quit = self.platform.can_quit,
     } else null;
 }
 
@@ -1111,6 +1112,28 @@ test "Quit's on the rail, or in its menu, only when there's something to quit" {
     try std.testing.expect(!drawsText(ui.layout(testFrame(null)).commands, "Quit"));
     _ = click(&ui, frame, moreButtonId());
     try std.testing.expect(ui.rail_menu_open);
+    try std.testing.expect(!drawsText(ui.layout(frame).commands, "Quit"));
+}
+
+test "Quit's shortcut is only in the Controls drop-down when there's something to quit" {
+    const allocator = std.testing.allocator;
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
+    var ui = testUi();
+    // narrow, so that Quit isn't on the rail, and tall enough for its shortcut
+    var frame = tallFrame();
+    frame.width = 420;
+    cl.setLayoutDimensions(.{ .w = frame.width, .h = frame.height });
+
+    _ = click(&ui, frame, moreButtonId());
+    _ = click(&ui, frame, EndItem.controls.menuItemId());
+    try std.testing.expect(drawsText(ui.layout(frame).commands, "Quit"));
+    _ = click(&ui, frame, moreButtonId());
+
+    ui.platform.can_quit = false;
+    _ = click(&ui, frame, moreButtonId());
+    _ = click(&ui, frame, EndItem.controls.menuItemId());
+    try std.testing.expect(ui.controls != null);
     try std.testing.expect(!drawsText(ui.layout(frame).commands, "Quit"));
 }
 
