@@ -61,7 +61,7 @@ if [ ! -f "$notes" ]; then
   echo "No release notes $notes for $tag" >&2
   exit 1
 fi
-payload=$(sed '1{/^## /d}' "$notes" | jq -Rs --arg tag "$tag" '{tag_name: $tag, name: "gez \($tag)", body: .}')
+payload=$(sed '1{/^## /d}' "$notes" | jq -Rs --arg tag "$tag" '{tag_name: $tag, name: "gez \($tag)", body: ., draft: true}')
 
 # The push mirror may not have synced the tag yet, and a release cannot point
 # at a tag the forge does not have.
@@ -79,6 +79,16 @@ if [ -n "$git_url" ]; then
   fi
 fi
 
+# A draft until every file is attached: GitHub's immutable releases take no
+# assets once published. A failed upload deletes the draft, so a retry starts
+# over instead of finding a release for the tag already there.
+draft=""
+discard_draft() {
+  [ -n "$draft" ] || return 0
+  call --request DELETE "$api/releases/$draft" >/dev/null && echo "Deleted draft $draft on $name" >&2
+}
+trap discard_draft EXIT
+
 # Not piped straight into jq: the pipeline's status would be jq's, so a failed
 # call would carry on with id "null". The forge's error body is printed instead.
 release=$(call --request POST \
@@ -89,7 +99,8 @@ release=$(call --request POST \
   exit 1
 }
 id=$(printf '%s' "$release" | jq -r .id)
-echo "Created $name release $id for $tag"
+draft="$id"
+echo "Created draft $name release $id for $tag"
 
 for file in "$dist"/*; do
   asset=$(basename "$file")
@@ -111,3 +122,13 @@ for file in "$dist"/*; do
   fi
   echo "Attached $asset on $name"
 done
+
+published=$(call --request PATCH \
+  --header "Content-Type: application/json" \
+  --data '{"draft": false}' \
+  "$api/releases/$id") || {
+  echo "$published" >&2
+  exit 1
+}
+draft=""
+echo "Published $(printf '%s' "$published" | jq -r .html_url)"
