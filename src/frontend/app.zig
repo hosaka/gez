@@ -21,6 +21,8 @@ pub const App = @This();
 
 const log = std.log.scoped(.gez);
 
+const web = builtin.os.tag == .emscripten;
+
 gpa: std.mem.Allocator,
 io: std.Io,
 /// what lasts as long as the window does
@@ -233,7 +235,9 @@ const fast_forward_budget = 0.012;
 /// The console runs for as long as the last frame took, and the window's drawn. False once it's
 /// time to quit.
 pub fn frame(self: *App, host: Host) bool {
-    if (rl.windowShouldClose()) return false;
+    // a page doesn't close itself, and raylib's check in the browser waits for the next frame,
+    // which only works with emscripten's Asyncify
+    if (!web and rl.windowShouldClose()) return false;
     const gpa = self.gpa;
     const io = self.io;
 

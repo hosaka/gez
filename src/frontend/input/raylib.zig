@@ -2,6 +2,7 @@
 //! renderer, raylib only sees input for its own window.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const rl = @import("raylib");
 
 const Button = @import("gez").Button;
@@ -118,11 +119,17 @@ pub const max_pads = 4;
 
 // raylib takes every joystick GLFW finds for a gamepad, and on Linux GLFW finds one in anything
 // with an absolute axis, like a keyboard's media keys or a mouse. The ones GLFW has a mapping
-// for, from SDL's database of them, are gamepads: raylib reads their buttons through it.
+// for, from SDL's database of them, are gamepads: raylib reads their buttons through it. In the
+// browser raylib reads the Gamepad API's, which the browser has mapped already.
+const web = builtin.os.tag == .emscripten;
 extern fn glfwJoystickIsGamepad(jid: c_int) c_int;
 extern fn glfwGetGamepadName(jid: c_int) ?[*:0]const u8;
 extern fn glfwGetJoystickName(jid: c_int) ?[*:0]const u8;
 extern fn glfwGetJoystickGUID(jid: c_int) ?[*:0]const u8;
+
+fn gamepadName(jid: i32) ?[*:0]const u8 {
+    return if (web) rl.getGamepadName(jid) else glfwGetGamepadName(jid);
+}
 
 /// What was in each of raylib's joystick slots last frame, to log what comes and goes
 var slots: [max_pads]Slot = @splat(.empty);
@@ -130,7 +137,7 @@ var slots: [max_pads]Slot = @splat(.empty);
 const Slot = enum { empty, joystick, gamepad };
 
 fn isGamepad(jid: i32) bool {
-    return rl.isGamepadAvailable(jid) and glfwJoystickIsGamepad(jid) != 0;
+    return rl.isGamepadAvailable(jid) and (web or glfwJoystickIsGamepad(jid) != 0);
 }
 
 /// How far the left stick goes before it counts as the d-pad
@@ -286,7 +293,7 @@ pub fn padNames(buffer: *[max_pads][]const u8) []const []const u8 {
         const jid: i32 = @intCast(i);
         notice(jid);
         if (!isGamepad(jid)) continue;
-        buffer[count] = if (glfwGetGamepadName(jid)) |name| std.mem.span(name) else "Gamepad";
+        buffer[count] = if (gamepadName(jid)) |name| std.mem.span(name) else "Gamepad";
         count += 1;
     }
     return buffer[0..count];
@@ -301,7 +308,7 @@ fn notice(jid: i32) void {
     slots[@intCast(jid)] = slot;
     const name = cName(glfwGetJoystickName(jid));
     switch (slot) {
-        .gamepad => log.debug("gamepad {d}: {s} ({s})", .{ jid, cName(glfwGetGamepadName(jid)), name }),
+        .gamepad => log.debug("gamepad {d}: {s} ({s})", .{ jid, cName(gamepadName(jid)), name }),
         .joystick => log.debug("joystick {d}: {s} isn't a gamepad, there's no mapping for {s}", .{ jid, name, cName(glfwGetJoystickGUID(jid)) }),
         .empty => log.debug("{t} {d} is gone", .{ was, jid }),
     }

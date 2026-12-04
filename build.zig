@@ -27,9 +27,12 @@ pub fn build(b: *std.Build) void {
     gez.addAnonymousImport("bootrom", .{ .root_source_file = bootrom });
     if (!b.isRoot()) return;
 
+    const web = target.result.os.tag == .emscripten;
     const test_step = b.step("test", "Run unit tests");
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = gez })).step);
-    addTestRoms(b, target, core_optimize, bootrom, test_step);
+    if (!web) {
+        test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = gez })).step);
+        addTestRoms(b, target, core_optimize, bootrom, test_step);
+    }
 
     // On Linux the window is a Wayland one by default, an X11 one, or both built in with GLFW
     // picking one when it opens. Only what's built in needs its libraries.
@@ -48,9 +51,8 @@ pub fn build(b: *std.Build) void {
     });
     const zclay_dep = b.lazyDependency("zclay", .{ .target = target, .optimize = optimize });
     const zaudio_dep = b.lazyDependency("zaudio", .{ .target = target, .optimize = optimize });
-    const clap_dep = b.lazyDependency("clap", .{});
     const nanosvg_dep = b.lazyDependency("nanosvg", .{});
-    if (raylib_dep == null or zclay_dep == null or zaudio_dep == null or clap_dep == null or nanosvg_dep == null) return;
+    if (raylib_dep == null or zclay_dep == null or zaudio_dep == null or nanosvg_dep == null) return;
 
     // zclay's raylib renderer needs to share our raylib module's types and C library
     const raylib = raylib_dep.?.module("raylib");
@@ -69,11 +71,15 @@ pub fn build(b: *std.Build) void {
             .{ .name = "zaudio", .module = zaudio_dep.?.module("root") },
         },
     });
-    frontend.linkLibrary(raylib_dep.?.artifact("raylib"));
-    frontend.linkLibrary(zaudio_dep.?.artifact("miniaudio"));
+    const raylib_lib = raylib_dep.?.artifact("raylib");
+    frontend.linkLibrary(raylib_lib);
+    frontend.linkLibrary(if (web) webMiniaudio(b, target, optimize, zaudio_dep.?) else zaudio_dep.?.artifact("miniaudio"));
     frontend.addIncludePath(nanosvg_dep.?.path("src"));
     frontend.addCSourceFile(.{ .file = b.path("src/frontend/render/nanosvg.c") });
+    if (web) return addWeb(b, target, optimize, gez, frontend, raylib_lib);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = frontend })).step);
+
+    const clap_dep = b.lazyDependency("clap", .{}) orelse return;
 
     const desktop_options = b.addOptions();
     desktop_options.addOption([]const u8, "version", @import("build.zig.zon").version);
@@ -84,7 +90,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "frontend", .module = frontend },
             .{ .name = "gez", .module = gez },
-            .{ .name = "clap", .module = clap_dep.?.module("clap") },
+            .{ .name = "clap", .module = clap_dep.module("clap") },
             .{ .name = "build_options", .module = desktop_options.createModule() },
         },
     });
@@ -117,6 +123,93 @@ pub fn build(b: *std.Build) void {
     run_cmd.step.dependOn(b.getInstallStep());
     run_cmd.addPassthruArgs();
     b.step("run", "Run the app").dependOn(&run_cmd.step);
+}
+
+/// emcc links the web app with the C libraries it uses into a page, installed in zig-out/web
+fn addWeb(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, gez: *std.Build.Module, frontend: *std.Build.Module, raylib: *std.Build.Step.Compile) void {
+    const emsdk = b.lazyDependency("emsdk", .{}) orelse return;
+    const web = b.createModule(.{
+        .root_source_file = b.path("src/web/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "frontend", .module = frontend },
+            .{ .name = "gez", .module = gez },
+        },
+    });
+    const app = b.addLibrary(.{ .name = "gez", .root_module = web });
+
+    // raylib's build updates emsdk from GitHub every time, this only installs emscripten once
+    for (raylib.step.dependencies.items, 0..) |dependency, i| if (std.mem.eql(u8, dependency.name, "Activate EMSDK")) {
+        _ = raylib.step.dependencies.orderedRemove(i);
+        break;
+    };
+    if (emsdk.builder.root.access(b.graph.io, ".emscripten", .{})) {} else |_| {
+        const emsdk_script = emsdk.path("emsdk.py");
+        var previous: ?*std.Build.Step = null;
+        for ([_][]const []const u8{ &.{"update"}, &.{ "install", emscripten_version }, &.{ "activate", emscripten_version } }) |args| {
+            const run = b.addSystemCommand(&.{"python3"});
+            run.addFileArg(emsdk_script);
+            run.addArgs(args);
+            if (previous) |step| run.step.dependOn(step);
+            previous = &run.step;
+        }
+        raylib.step.dependOn(previous.?);
+    }
+
+    const emcc = b.addSystemCommand(&.{"python3"});
+    emcc.addFileArg(emsdk.path("upstream/emscripten/emcc.py"));
+    // the C libraries are built with zig's undefined behaviour checks, which emcc has a runtime for
+    emcc.addArgs(switch (optimize) {
+        .debug => &.{ "-O0", "-g", "-sASSERTIONS=1", "-fsanitize=undefined" },
+        .safe => &.{ "-O3", "-sASSERTIONS=1", "-fsanitize=undefined", "-fsanitize-minimal-runtime" },
+        .fast => &.{"-O3"},
+        .small => &.{"-Oz"},
+    });
+    emcc.addArgs(&.{
+        "-sUSE_GLFW=3",
+        "-sALLOW_MEMORY_GROWTH=1",
+        // emscripten's 64 KiB isn't enough for clay's layout
+        "-sSTACK_SIZE=4MB",
+        "-sFORCE_FILESYSTEM=1",
+        "-sGL_PREINITIALIZED_CONTEXT=1",
+        "-lidbfs.js",
+        "-sENVIRONMENT=web",
+    });
+    emcc.addArg("--js-library");
+    emcc.addFileArg(b.path("src/web/gez.js"));
+    emcc.addArg("--shell-file");
+    emcc.addFileArg(b.path("src/web/shell.html"));
+
+    // The C libraries are compiled against emscripten's libc, once it's installed, and emcc links
+    // them with gez. raylib has the include path already, and clang won't have it as a system one
+    // as well, which the others need to keep its headers' warnings to themselves.
+    const sysroot_include = emsdk.path("upstream/emscripten/cache/sysroot/include");
+    const graph = moduleGraph(b, web);
+    for (graph.modules) |module| if (module != raylib.root_module) module.addSystemIncludePath(sysroot_include);
+    for (graph.libraries) |library| {
+        emcc.addArtifactArg(library);
+        if (library != raylib) library.step.dependOn(&raylib.step);
+    }
+    app.step.dependOn(&raylib.step);
+    emcc.addArtifactArg(app);
+
+    emcc.addArg("-o");
+    const page = emcc.addOutputFileArg("index.html");
+    b.getInstallStep().dependOn(&b.addInstallDirectory(.{
+        .source_dir = page.dirname(),
+        .install_dir = .{ .custom = "web" },
+        .install_subdir = "",
+    }).step);
+
+    b.installFile("assets/gez-favicon.svg", "web/gez-favicon.svg");
+
+    const serve = b.addSystemCommand(&.{"python3"});
+    serve.addFileArg(emsdk.path("upstream/emscripten/emrun.py"));
+    serve.addArgs(&.{ "--no_browser", "--port", "8080" });
+    serve.addFileArg(b.graph.path(.install_prefix, "web/index.html"));
+    serve.step.dependOn(b.getInstallStep());
+    b.step("run", "Serve gez on http://localhost:8080").dependOn(&serve.step);
 }
 
 /// The headless runner, and a test for every ROM in roms/test. They look inside the console, so
@@ -179,21 +272,48 @@ fn addTestRoms(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     b.step("test-roms", "Run the test ROMs in roms/test, pick some with e.g. -Drom=blargg/cpu_instrs").dependOn(&b.addRunArtifact(rom_tests).step);
 }
 
+/// The one raylib's build installs
+const emscripten_version = "4.0.19";
+
+/// zaudio builds miniaudio without its Web Audio backend
+fn webMiniaudio(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, zaudio: *std.Build.Dependency) *std.Build.Step.Compile {
+    const miniaudio = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
+    miniaudio.addIncludePath(zaudio.path("libs/miniaudio"));
+    // EM_ASM needs GNU C
+    const flags: []const []const u8 = &.{ "-std=gnu99", "-fno-sanitize=undefined" };
+    miniaudio.addCSourceFile(.{ .file = zaudio.path("src/zaudio.c"), .flags = flags });
+    miniaudio.addCSourceFile(.{ .file = zaudio.path("libs/miniaudio/miniaudio.c"), .flags = flags });
+    return b.addLibrary(.{ .name = "miniaudio", .root_module = miniaudio });
+}
+
 /// The dependencies' C libraries aren't position independent unless they're asked to be, and a
 /// position independent executable can't link them otherwise
 fn makePositionIndependent(b: *std.Build, root: *std.Build.Module) void {
+    for (moduleGraph(b, root).modules) |module| module.pic = true;
+}
+
+/// Every module in `root`'s compilation, and in the libraries it links, which `getGraph` leaves
+/// out
+fn moduleGraph(b: *std.Build, root: *std.Build.Module) struct {
+    modules: []const *std.Build.Module,
+    libraries: []const *std.Build.Step.Compile,
+} {
     var modules: std.array_hash_map.Auto(*std.Build.Module, void) = .empty;
+    var libraries: std.array_hash_map.Auto(*std.Build.Step.Compile, void) = .empty;
     modules.put(b.allocator, root, {}) catch @panic("OOM");
     var next: usize = 0;
     while (next < modules.count()) : (next += 1) {
         const module = modules.keys()[next];
-        module.pic = true;
         for (module.import_table.values()) |imported| modules.put(b.allocator, imported, {}) catch @panic("OOM");
         for (module.link_objects.items) |object| switch (object) {
-            .other_step => |library| modules.put(b.allocator, library.root_module, {}) catch @panic("OOM"),
+            .other_step => |library| {
+                libraries.put(b.allocator, library, {}) catch @panic("OOM");
+                modules.put(b.allocator, library.root_module, {}) catch @panic("OOM");
+            },
             else => {},
         };
     }
+    return .{ .modules = modules.keys(), .libraries = libraries.keys() };
 }
 
 /// The window systems gez can be built for on Linux, with `-Dlinux-display`

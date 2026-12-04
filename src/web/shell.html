@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>gez</title>
+  <link rel="icon" href="gez-favicon.svg" type="image/svg+xml">
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #f4f4f4; }
+    @media (prefers-color-scheme: dark) { html, body { background: #3c3c3c; } }
+    canvas { display: block; outline: none; }
+  </style>
+</head>
+<body>
+  <canvas id="canvas" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
+  <script>
+    const canvas = document.getElementById('canvas');
+    var Module = {
+      canvas,
+      // raylib asks for a canvas with an alpha channel, which lets the page show through
+      // everything that's drawn translucent
+      preinitializedWebGLContext: canvas.getContext('webgl', { alpha: false, antialias: true, depth: true, stencil: true }),
+    };
+
+    // gez's shortcuts are Ctrl and a key, and Ctrl with the wheel scales the screen, which the
+    // browser would otherwise take for its own. It keeps Ctrl and Shift, for its developer tools.
+    addEventListener('keydown', (event) => {
+      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.length === 1) event.preventDefault();
+    });
+    addEventListener('wheel', (event) => {
+      if (event.ctrlKey) event.preventDefault();
+    }, { passive: false });
+  </script>
+  {{{ SCRIPT }}}
+</body>
+</html>

@@ -2,6 +2,7 @@
 //! ROMs, each sorted by name. Hidden files, and files that aren't ROMs, are left out.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Io = std.Io;
 
 pub const Listing = @This();
@@ -54,24 +55,53 @@ pub fn isRomName(name: []const u8) bool {
 }
 
 fn collect(allocator: std.mem.Allocator, io: Io, path: []const u8, entries: *std.ArrayList(Entry)) !void {
+    // std can't read a directory in the browser yet, emscripten's libc can
+    if (builtin.os.tag == .emscripten) return collectWithLibc(allocator, path, entries);
+
     var dir = try Io.Dir.cwd().openDir(io, path, .{ .iterate = true });
     defer dir.close(io);
 
     var iterator = dir.iterate();
     while (try iterator.next(io)) |entry| {
-        if (entry.name.len == 0 or entry.name[0] == '.') continue;
         // a link counts as what it points at
         const kind = if (entry.kind == .sym_link)
             (dir.statFile(io, entry.name, .{}) catch continue).kind
         else
             entry.kind;
-        const listed: Kind = switch (kind) {
-            .directory => .directory,
-            .file => if (isRomName(entry.name)) .rom else continue,
-            else => continue,
-        };
-        try entries.append(allocator, .{ .name = try allocator.dupe(u8, entry.name), .kind = listed });
+        try add(allocator, entries, entry.name, kind);
     }
+}
+
+fn collectWithLibc(allocator: std.mem.Allocator, path: []const u8, entries: *std.ArrayList(Entry)) !void {
+    const dir = std.c.opendir(try allocator.dupeSentinel(u8, path, 0)) orelse return switch (std.c.errno(-1)) {
+        .NOENT => error.FileNotFound,
+        .ACCES => error.AccessDenied,
+        .NOTDIR => error.NotDir,
+        else => error.Unexpected,
+    };
+    defer _ = std.c.closedir(dir);
+    // the types are libc's, which std doesn't have for emscripten
+    const dt_dir = 4;
+    const dt_reg = 8;
+    while (std.c.readdir(dir)) |entry| {
+        const kind: Io.File.Kind = switch (entry.type) {
+            dt_dir => .directory,
+            dt_reg => .file,
+            else => .unknown,
+        };
+        try add(allocator, entries, std.mem.sliceTo(&entry.name, 0), kind);
+    }
+}
+
+/// Adds the entry if it's one the picker shows
+fn add(allocator: std.mem.Allocator, entries: *std.ArrayList(Entry), name: []const u8, kind: Io.File.Kind) !void {
+    if (name.len == 0 or name[0] == '.') return;
+    const listed: Kind = switch (kind) {
+        .directory => .directory,
+        .file => if (isRomName(name)) .rom else return,
+        else => return,
+    };
+    try entries.append(allocator, .{ .name = try allocator.dupe(u8, name), .kind = listed });
 }
 
 /// Directories first, then by name without minding case
