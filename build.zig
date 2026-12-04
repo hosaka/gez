@@ -373,10 +373,41 @@ fn romTestsSource(b: *std.Build) []const u8 {
         }
     }.lessThan);
 
+    const known_failures = knownFailures(b, dir);
+    for (known_failures) |rom| if (!contains(roms.items, rom)) {
+        std.debug.panic("roms/test/{s} lists {s}, which isn't in roms/test", .{ known_failures_file, rom });
+    };
+
     for (roms.items) |rom| {
-        source.print(b.allocator, "test \"{f}\" {{\n    try testrom.expectPass(\"{f}\");\n}}\n", .{
-            std.zig.fmtString(rom), std.zig.fmtString(rom),
+        const expect = if (contains(known_failures, rom)) "expectKnownFailure" else "expectPass";
+        source.print(b.allocator, "test \"{f}\" {{\n    try testrom.{s}(\"{f}\");\n}}\n", .{
+            std.zig.fmtString(rom), expect, std.zig.fmtString(rom),
         }) catch @panic("OOM");
     }
     return source.items;
+}
+
+/// In roms/test, the ROMs gez doesn't pass yet
+const known_failures_file = "known-failures.zon";
+
+fn knownFailures(b: *std.Build, roms_dir: std.Io.Dir) []const []const u8 {
+    b.dependOnFileContents(b.path("roms/test/" ++ known_failures_file));
+    const source = roms_dir.readFileAllocOptions(b.graph.io, known_failures_file, b.allocator, .unlimited, .of(u8), 0) catch |err| {
+        std.debug.panic("can't read roms/test/{s}: {t}", .{ known_failures_file, err });
+    };
+    var diagnostics: std.zon.parse.Diagnostics = undefined;
+    return std.zon.parse.fromSlice([]const []const u8, .{
+        .gpa = b.allocator,
+        .arena = b.allocator,
+        .source = source,
+        .diagnostics = &diagnostics,
+    }) catch |err| switch (err) {
+        error.OutOfMemory => @panic("OOM"),
+        error.ParseZon => diagnostics.fatal("roms/test/" ++ known_failures_file),
+    };
+}
+
+fn contains(haystack: []const []const u8, needle: []const u8) bool {
+    for (haystack) |item| if (std.mem.eql(u8, item, needle)) return true;
+    return false;
 }

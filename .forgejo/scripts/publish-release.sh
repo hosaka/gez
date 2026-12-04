@@ -1,0 +1,113 @@
+#!/bin/sh
+# Publishes the release for <tag> on one forge: that version's notes as the
+# body and every file in <dist dir> attached. release.yml calls it for Forgejo
+# and then for the GitHub mirror, so both ship identical archives. It also runs
+# locally to retry a failed publish or backfill the mirror for an old tag: put
+# that tag's archives in a directory of their own and pass that.
+#
+# Usage: TOKEN=... publish-release.sh forgejo|github <tag> <dist dir>
+#
+# Without a TOKEN the mirror warns and skips. Forgejo fails.
+set -eu
+
+forge="${1:?usage: $0 forgejo|github <tag> <dist dir>}"
+tag="${2:?missing tag}"
+dist="${3:?missing dist dir}"
+TOKEN="${TOKEN:-}"
+repo=hosaka/gez
+
+case "$forge" in
+forgejo)
+  name=Forgejo
+  repo="${GITHUB_REPOSITORY:-$repo}"
+  api="${GITHUB_SERVER_URL:-https://code.hosaka.cc}/api/v1/repos/$repo"
+  # The tag lives here already: the release job pushed it.
+  git_url=""
+  ;;
+github)
+  name=GitHub
+  api="https://api.github.com/repos/$repo"
+  git_url="https://x-access-token:$TOKEN@github.com/$repo.git"
+  ;;
+*)
+  echo "Unknown forge: $forge" >&2
+  exit 1
+  ;;
+esac
+
+if [ -z "$TOKEN" ]; then
+  if [ "$forge" = forgejo ]; then
+    echo "No token for $name" >&2
+    exit 1
+  fi
+  echo "::warning::No token for $name; not publishing $tag there."
+  exit 0
+fi
+
+call() {
+  if [ "$forge" = github ]; then
+    curl -sS --fail-with-body \
+      --header "Authorization: Bearer $TOKEN" \
+      --header "Accept: application/vnd.github+json" \
+      --header "X-GitHub-Api-Version: 2022-11-28" \
+      "$@"
+  else
+    curl -sS --fail-with-body --header "Authorization: token $TOKEN" "$@"
+  fi
+}
+
+notes=".changes/$tag.md"
+if [ ! -f "$notes" ]; then
+  echo "No release notes $notes for $tag" >&2
+  exit 1
+fi
+payload=$(sed '1{/^## /d}' "$notes" | jq -Rs --arg tag "$tag" '{tag_name: $tag, name: "gez \($tag)", body: .}')
+
+# The push mirror may not have synced the tag yet, and a release cannot point
+# at a tag the forge does not have.
+if [ -n "$git_url" ]; then
+  local_commit=$(git rev-parse "$tag^{commit}")
+  remote_commit=$(git ls-remote "$git_url" "refs/tags/$tag^{}" | cut -f1)
+  if [ -z "$remote_commit" ]; then
+    # A shallow checkout cannot push history the mirror has not seen yet.
+    git fetch --quiet --unshallow origin 2>/dev/null || true
+    git push --quiet "$git_url" "refs/tags/$tag"
+    echo "Pushed $tag to $name"
+  elif [ "$remote_commit" != "$local_commit" ]; then
+    echo "$tag on $name is $remote_commit, here it is $local_commit" >&2
+    exit 1
+  fi
+fi
+
+# Not piped straight into jq: the pipeline's status would be jq's, so a failed
+# call would carry on with id "null". The forge's error body is printed instead.
+release=$(call --request POST \
+  --header "Content-Type: application/json" \
+  --data "$payload" \
+  "$api/releases") || {
+  echo "$release" >&2
+  exit 1
+}
+id=$(printf '%s' "$release" | jq -r .id)
+echo "Created $name release $id for $tag"
+
+for file in "$dist"/*; do
+  asset=$(basename "$file")
+  if [ "$forge" = github ]; then
+    upload=$(call --request POST \
+      --header "Content-Type: application/octet-stream" \
+      --data-binary "@$file" \
+      "https://uploads.github.com/repos/$repo/releases/$id/assets?name=$asset") || {
+      echo "$upload" >&2
+      exit 1
+    }
+  else
+    upload=$(call --request POST \
+      --form "attachment=@$file" \
+      "$api/releases/$id/assets?name=$asset") || {
+      echo "$upload" >&2
+      exit 1
+    }
+  fi
+  echo "Attached $asset on $name"
+done

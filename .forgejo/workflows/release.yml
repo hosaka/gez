@@ -1,0 +1,130 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Which part of the version to increase
+        required: true
+        default: auto
+        type: choice
+        options:
+          - auto
+          - patch
+          - minor
+          - major
+
+jobs:
+  release:
+    runs-on: linux-amd64
+    timeout-minutes: 60
+    if: github.ref == 'refs/heads/main'
+    container:
+      image: docker.io/library/node:24-bookworm@sha256:cc20f01f0ea153efb1ec65804424f45637920784bba93874171d228c386fcb5f
+    env:
+      MISE_ENV: ci
+
+    steps:
+      - name: Checkout repository
+        uses: https://code.forgejo.org/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Install build dependencies
+        run: sh .forgejo/scripts/install-build-deps.sh
+
+      - name: Install tools
+        uses: https://github.com/jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        env:
+          MISE_GITHUB_TOKEN: ${{ secrets.MISE_TOKEN }}
+
+      - name: Compute the cache key
+        id: cache
+        run: echo "key=gez-zig-$(sh .forgejo/scripts/zig-cache-key.sh)" >> "$FORGEJO_OUTPUT"
+
+      # The entry build.yml saved for these dependencies.
+      - name: Cache Zig packages and builds
+        uses: https://code.forgejo.org/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            zig-pkg
+            .zig-cache
+            ~/.cache/zig
+          key: ${{ steps.cache.outputs.key }}
+
+      - name: Compute the next version
+        id: next
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          set -eu
+          current=$(sed -n 's/^    \.version = "\(.*\)",$/\1/p' build.zig.zon)
+          # changie computes the next version from its newest .changes/v*.md
+          # (v0.0.0 before the first release), so the two must agree or the
+          # release would skip or repeat one.
+          latest=$(changie latest --remove-prefix)
+          if [ "$latest" != "$current" ]; then
+            echo "changie latest is $latest but build.zig.zon says $current; they must match before releasing." >&2
+            exit 1
+          fi
+          case "$BUMP" in
+            auto|major|minor|patch) ;;
+            *) echo "Unknown bump: $BUMP" >&2; exit 1 ;;
+          esac
+          if [ "$BUMP" = auto ] && ! ls .changes/unreleased/*.yaml >/dev/null 2>&1; then
+            echo "No release notes pending in .changes/unreleased: add notes with 'changie new', or dispatch an explicit patch/minor/major bump." >&2
+            exit 1
+          fi
+          next=$(changie next "$BUMP")
+          if git rev-parse "$next" >/dev/null 2>&1; then
+            echo "Tag $next already exists" >&2
+            exit 1
+          fi
+          echo "tag=$next" >> "$FORGEJO_OUTPUT"
+          echo "Releasing $next (was v$current, $BUMP)"
+
+      # batch writes .changes/vX.Y.Z.md and deletes the fragments; merge
+      # rebuilds CHANGELOG.md and applies the replacement in .changie.yaml
+      # that sets the version in build.zig.zon.
+      - name: Batch the release notes
+        env:
+          BUMP: ${{ inputs.bump }}
+          TAG: ${{ steps.next.outputs.tag }}
+        run: |
+          set -eu
+          changie batch "$BUMP"
+          changie merge
+          if ! grep -q "^    \.version = \"${TAG#v}\",$" build.zig.zon; then
+            echo "build.zig.zon was not bumped to ${TAG#v}" >&2
+            exit 1
+          fi
+
+      - name: Test
+        run: zig build test test-roms --summary new
+
+      - name: Package
+        run: sh .forgejo/scripts/package.sh dist
+
+      - name: Commit and tag
+        env:
+          TAG: ${{ steps.next.outputs.tag }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -eu
+          git config user.name "gez[bot]"
+          git config user.email "noreply@code.hosaka.cc"
+          git add -A .changes CHANGELOG.md build.zig.zon
+          git commit -m "chore(release): $TAG"
+          git tag -a "$TAG" -m "gez $TAG"
+          # Atomic, so a rejected tag cannot leave the branch bumped without one.
+          git push --atomic origin "HEAD:$BRANCH" "$TAG"
+
+      - name: Publish the Forgejo release
+        env:
+          TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+        run: sh .forgejo/scripts/publish-release.sh forgejo "${{ steps.next.outputs.tag }}" dist
+
+      - name: Publish the GitHub release
+        env:
+          TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}
+        run: sh .forgejo/scripts/publish-release.sh github "${{ steps.next.outputs.tag }}" dist

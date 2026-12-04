@@ -127,7 +127,7 @@ A theme uses raygui style colours as `0xRRGGBBAA` for its `.light` and `.dark` v
 
 # Credits
 
-- [SameBoy](https://github.com/LIJI32/SameBoy) DMG bootrom by Lior Halphon, [MIT](src/core/bootroms/LICENSE-SameBoy)
+- [SameBoy](https://github.com/LIJI32/SameBoy) DMG bootrom by Lior Halphon, [MIT](licenses/sameboy.txt)
 - [clay](https://github.com/nicbarker/clay) UI layout by Nic Barker, [zlib](https://github.com/nicbarker/clay/blob/main/LICENSE.md)
 - [miniaudio](https://github.com/mackron/miniaudio) sound playback by David Reid, [public domain or MIT-0](https://github.com/mackron/miniaudio/blob/master/LICENSE)
 - [nanosvg](https://github.com/memononen/nanosvg) SVG parser and rasterizer by Mikko Mononen, [zlib](https://github.com/memononen/nanosvg/blob/master/LICENSE.txt)

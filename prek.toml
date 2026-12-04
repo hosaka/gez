@@ -1,0 +1,24 @@
+[[repos]]
+repo = "builtin"
+hooks = [
+  { id = "check-yaml" },
+  { id = "check-toml" },
+  { id = "check-json" },
+  { id = "trailing-whitespace" },
+]
+
+[[repos]]
+repo = "local"
+[[repos.hooks]]
+id = "zig-fmt"
+name = "check zig formatting"
+language = "system"
+entry = "zig fmt --check"
+files = '\.(zig|zon)$'
+
+[[repos.hooks]]
+id = "jactionlint"
+name = "check ci actions"
+language = "system"
+entry = "jactionlint -c .forgejo/jactionlint.yaml"
+files = '^\.forgejo/workflows/.+\.ya?ml$'

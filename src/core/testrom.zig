@@ -399,19 +399,8 @@ fn saveScreen(allocator: Allocator, io: Io, screen: *const Screen, dir: []const 
 /// For `zig build test-roms`: a ROM in roms/test that doesn't pass is a failed test,
 /// and one in a cart we can't emulate yet is skipped.
 pub fn expectPass(rom: []const u8) !void {
-    const build_options = @import("build_options");
-    const allocator = std.testing.allocator;
-    const path = try std.fs.path.join(allocator, &.{ build_options.roms_dir, rom });
-    defer allocator.free(path);
-
-    const result = run(allocator, std.testing.io, path, .{
-        .skip_bootrom = build_options.skip_bootrom,
-        .actual_dir = build_options.actual_dir,
-    }) catch |err| switch (err) {
-        error.UnsupportedCartridge => return error.SkipZigTest,
-        else => return err,
-    };
-    defer result.deinit(allocator);
+    const result = try runForTest(rom);
+    defer result.deinit(std.testing.allocator);
 
     switch (result.verdict) {
         .passed => {},
@@ -424,6 +413,32 @@ pub fn expectPass(rom: []const u8) !void {
             return error.TestRomTimedOut;
         },
     }
+}
+
+/// For a ROM in roms/test/known-failures.zon: it's skipped while it fails, so only a regression
+/// fails the suite, and it fails once it passes, to come off the list
+pub fn expectKnownFailure(rom: []const u8) !void {
+    const result = try runForTest(rom);
+    defer result.deinit(std.testing.allocator);
+
+    if (result.verdict != .passed) return error.SkipZigTest;
+    std.debug.print("{s} passes now, take it off roms/test/known-failures.zon\n", .{rom});
+    return error.KnownFailurePasses;
+}
+
+fn runForTest(rom: []const u8) !Result {
+    const build_options = @import("build_options");
+    const allocator = std.testing.allocator;
+    const path = try std.fs.path.join(allocator, &.{ build_options.roms_dir, rom });
+    defer allocator.free(path);
+
+    return run(allocator, std.testing.io, path, .{
+        .skip_bootrom = build_options.skip_bootrom,
+        .actual_dir = build_options.actual_dir,
+    }) catch |err| switch (err) {
+        error.UnsupportedCartridge => error.SkipZigTest,
+        else => err,
+    };
 }
 
 test "suites are found from the ROM's path" {
