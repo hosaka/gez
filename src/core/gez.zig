@@ -15,6 +15,7 @@ pub const Bootrom = bootrom.Bootrom;
 
 pub const screen_width = ppu.Ppu.ScreenWidth;
 pub const screen_height = ppu.Ppu.ScreenHeight;
+pub const ticks_per_frame = ppu.Ppu.TicksPerFrame;
 pub const Shade = ppu.Shade;
 /// Row by row, top to bottom
 pub const Screen = [screen_height][screen_width]Shade;

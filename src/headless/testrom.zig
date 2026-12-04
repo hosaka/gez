@@ -5,12 +5,9 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
-const gb = @import("gez.zig");
+const gb = @import("gez");
 const Gameboy = gb.Gameboy;
 const Cart = gb.Cart;
-const IO = @import("memory.zig").IO;
-const Ppu = @import("ppu.zig").Ppu;
-const Shade = gb.Shade;
 const png = @import("png.zig");
 
 pub const FramesPerSecond = 60; // close enough, it's really ~59.7
@@ -140,7 +137,7 @@ pub fn run(allocator: Allocator, io: Io, rom_path: []const u8, options: Options)
 
     // the time limits start once the bootrom has unmapped itself
     var boot_frames: usize = 0;
-    while (gameboy.mmu.mem[IO.BANK] == 0) : (boot_frames += 1) {
+    while (gameboy.mmu.bootromMapped()) : (boot_frames += 1) {
         if (boot_frames == 10 * FramesPerSecond) {
             return .{ .verdict = .timed_out, .frames = 0, .message = try std.fmt.allocPrint(
                 allocator,
@@ -197,7 +194,7 @@ pub fn run(allocator: Allocator, io: Io, rom_path: []const u8, options: Options)
 /// Returns whether it stopped at one.
 fn runFrame(gameboy: *Gameboy, stop_at_breakpoint: bool) bool {
     var ticks: usize = 0;
-    while (ticks < Ppu.TicksPerFrame) {
+    while (ticks < gb.ticks_per_frame) {
         ticks += gameboy.step();
         if (stop_at_breakpoint and gameboy.cpu.breakpoint) return true;
     }
@@ -322,7 +319,7 @@ fn loadExpectedScreen(allocator: Allocator, io: Io, rom_path: []const u8) !?*Scr
 
     const image = try png.decode(allocator, data);
     defer image.deinit(allocator);
-    if (image.width != Ppu.ScreenWidth or image.height != Ppu.ScreenHeight) return error.NotAScreenshot;
+    if (image.width != gb.screen_width or image.height != gb.screen_height) return error.NotAScreenshot;
 
     const screen = try allocator.create(Screen);
     errdefer allocator.destroy(screen);
@@ -364,7 +361,7 @@ fn compareScreen(allocator: Allocator, io: Io, gameboy: *Gameboy, expected: *con
         allocator,
         "{} of {} pixels are wrong, the first at x={} y={} is {t} instead of {t}{s}{s}",
         .{
-            different,                                        Ppu.ScreenWidth * @as(usize, Ppu.ScreenHeight),
+            different,                                        gb.screen_width * @as(usize, gb.screen_height),
             at.x,                                             at.y,
             actual[at.y][at.x],                               expected[at.y][at.x],
             if (saved.len > 0) ", our screen is in " else "", saved,
@@ -374,10 +371,10 @@ fn compareScreen(allocator: Allocator, io: Io, gameboy: *Gameboy, expected: *con
 
 /// Writes the screen to <dir>/<name>.png, returns the path
 fn saveScreen(allocator: Allocator, io: Io, screen: *const Screen, dir: []const u8, name: []const u8) ![]u8 {
-    var gray: [Ppu.ScreenHeight * @as(usize, Ppu.ScreenWidth)]u8 = undefined;
+    var gray: [gb.screen_height * @as(usize, gb.screen_width)]u8 = undefined;
     for (screen, 0..) |row, y| {
         for (row, 0..) |shade, x| {
-            gray[y * Ppu.ScreenWidth + x] = switch (shade) {
+            gray[y * gb.screen_width + x] = switch (shade) {
                 .white => 0xFF,
                 .light => 0xAA,
                 .dark => 0x55,
@@ -385,7 +382,7 @@ fn saveScreen(allocator: Allocator, io: Io, screen: *const Screen, dir: []const 
             };
         }
     }
-    const encoded = try png.encodeGray(allocator, Ppu.ScreenWidth, Ppu.ScreenHeight, &gray);
+    const encoded = try png.encodeGray(allocator, gb.screen_width, gb.screen_height, &gray);
     defer allocator.free(encoded);
 
     const ext = std.fs.path.extension(name);

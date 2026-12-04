@@ -130,12 +130,15 @@ pub fn deinit(self: *Mmu) void {
     self.allocator.free(self.mem);
 }
 
+pub fn bootromMapped(self: *const Mmu) bool {
+    return self.mem[IO.BANK] == 0x0;
+}
+
 pub fn read(self: *Mmu, addr: u16) u8 {
     if (self.dma.busConflict(addr)) |byte| return byte;
     return switch (Region.of(addr)) {
         .rom0, .rom1 => {
-            // the bootrom sits over the start of the ROM until it unmaps itself
-            if (addr < self.bootrom.len and self.mem[IO.BANK] == 0x0) {
+            if (addr < self.bootrom.len and self.bootromMapped()) {
                 return self.bootrom[addr];
             }
             return self.readCart(addr);

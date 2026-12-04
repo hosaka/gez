@@ -42,7 +42,6 @@ cpu=x86_64_v3
 # Both window systems, so it opens on X11 sessions too.
 linux="gez-$version-x86_64-linux"
 zig build -Doptimize=ReleaseSafe -Dcpu=$cpu -Dlinux-display=both --prefix "$stage/$linux"
-rm "$stage/$linux/bin/gez-headless"
 install -Dm644 assets/gez.desktop "$stage/$linux/share/applications/gez.desktop"
 for icon in assets/icons/gez-*.png; do
   size=$(basename "$icon" .png)
@@ -53,7 +52,6 @@ tar -C "$stage" -czf "$out/$linux.tar.gz" "$linux"
 
 windows="gez-$version-x86_64-windows"
 zig build -Doptimize=ReleaseSafe -Dtarget=x86_64-windows -Dcpu=$cpu --prefix "$stage/$windows"
-rm "$stage/$windows"/bin/gez-headless.*
 licenses "$stage/$windows/share/doc/gez" zig-clap mingw-w64 gdtoa
 (cd "$stage" && zip -qr "$out/$windows.zip" "$windows")
 

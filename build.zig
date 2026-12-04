@@ -31,7 +31,7 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run unit tests");
     if (!web) {
         test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = gez })).step);
-        addTestRoms(b, target, core_optimize, bootrom, test_step);
+        addHeadless(b, target, core_optimize, gez, test_step);
     }
 
     // On Linux the window is a Wayland one by default, an X11 one, or both built in with GLFW
@@ -212,28 +212,10 @@ fn addWeb(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin
     b.step("run", "Serve gez on http://localhost:8080").dependOn(&serve.step);
 }
 
-/// The headless runner, and a test for every ROM in roms/test. They look inside the console, so
-/// they're built from the core's files rather than from the gez module.
-fn addTestRoms(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, bootrom: std.Build.LazyPath, test_step: *std.Build.Step) void {
+/// The headless runner, and a test for every ROM in roms/test
+fn addHeadless(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, gez: *std.Build.Module, test_step: *std.Build.Step) void {
     // When a screenshot test fails, our screen gets written here for comparison with the expected one
     const actual_dir = b.graph.path(.install_prefix, "test-roms");
-
-    const headless_options = b.addOptions();
-    headless_options.addOptionPathUntracked("actual_dir", actual_dir);
-    const headless_mod = b.createModule(.{
-        .root_source_file = b.path("src/core/headless.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    headless_mod.addAnonymousImport("bootrom", .{ .root_source_file = bootrom });
-    headless_mod.addOptions("build_options", headless_options);
-    const headless_exe = b.addExecutable(.{ .name = "gez-headless", .root_module = headless_mod });
-    b.installArtifact(headless_exe);
-
-    // runs straight from the cache, so it doesn't need to build the app too
-    const headless_cmd = b.addRunArtifact(headless_exe);
-    headless_cmd.addPassthruArgs();
-    b.step("headless", "Run a ROM without a window, e.g. zig build headless -- roms/test/blargg/halt_bug.gb").dependOn(&headless_cmd.step);
 
     // Pick some with -Drom, e.g. -Drom=mooneye-test-suite/acceptance/timer
     const rom_filters = b.option([]const []const u8, "rom", "Only run the test ROMs with this in their path") orelse &.{};
@@ -250,26 +232,51 @@ fn addTestRoms(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         "Start the test ROMs at 0x0100 as the DMG's bootrom would leave them, without running one (default: true)",
     ) orelse true;
     testrom_options.addOption(bool, "skip_bootrom", rom_skip_bootrom);
-    const testrom_mod = b.createModule(.{
-        .root_source_file = b.path("src/core/testrom.zig"),
+    const testrom = b.createModule(.{
+        .root_source_file = b.path("src/headless/testrom.zig"),
         .target = target,
-        .optimize = .safe,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "gez", .module = gez },
+            .{ .name = "build_options", .module = testrom_options.createModule() },
+        },
     });
-    testrom_mod.addOptions("build_options", testrom_options);
-    testrom_mod.addAnonymousImport("bootrom", .{ .root_source_file = bootrom });
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = testrom_mod })).step);
 
     const rom_tests = b.addTest(.{
         .name = "rom-tests",
         .root_module = b.createModule(.{
             .root_source_file = b.addWriteFiles().add("rom_tests.zig", romTestsSource(b)),
             .target = target,
-            .optimize = .safe,
-            .imports = &.{.{ .name = "testrom", .module = testrom_mod }},
+            .optimize = optimize,
+            .imports = &.{.{ .name = "testrom", .module = testrom }},
         }),
         .filters = rom_filters,
     });
     b.step("test-roms", "Run the test ROMs in roms/test, pick some with e.g. -Drom=blargg/cpu_instrs").dependOn(&b.addRunArtifact(rom_tests).step);
+
+    const clap_dep = b.lazyDependency("clap", .{}) orelse return;
+    const headless_options = b.addOptions();
+    headless_options.addOptionPathUntracked("actual_dir", actual_dir);
+    const headless = b.createModule(.{
+        .root_source_file = b.path("src/headless/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "gez", .module = gez },
+            .{ .name = "clap", .module = clap_dep.module("clap") },
+            .{ .name = "build_options", .module = headless_options.createModule() },
+        },
+    });
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = headless })).step);
+
+    // a developer tool that isn't installed with gez, the tests make sure it builds as they don't
+    // look inside main
+    const exe = b.addExecutable(.{ .name = "gez-headless", .root_module = headless });
+    test_step.dependOn(&exe.step);
+
+    const run_cmd = b.addRunArtifact(exe);
+    run_cmd.addPassthruArgs();
+    b.step("headless", "Run a ROM without a window, e.g. zig build headless -- roms/test/blargg/halt_bug.gb").dependOn(&run_cmd.step);
 }
 
 /// The one raylib's build installs
