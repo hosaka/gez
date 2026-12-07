@@ -14,6 +14,7 @@ pub const Screen = struct {
     height: u16,
     /// screen pixels for each Game Boy pixel
     scale: u16,
+    pixel_ratio: f32,
     has_cart: bool,
     powered: bool,
     /// a file's being dragged over the window
@@ -26,21 +27,27 @@ const padding_bottom = 28;
 const padding_side = 28;
 const led_size = 8;
 /// between the bezel and the edges of the window, for a screen that fits it
-const margin = 16;
+pub const margin = 16;
 
 /// The biggest whole scale for the Game Boy's `width` × `height` screen, in its bezel, that fits
 /// in an `area` of the window. A whole scale keeps every Game Boy pixel square and the same size,
 /// so there's room left around the bezel. It's never under 1, the picture would lose pixels.
-pub fn fit(area: cl.Dimensions, width: u16, height: u16) u16 {
-    const across = (area.w - 2 * margin - 2 * padding_side) / @as(f32, @floatFromInt(width));
-    const down = (area.h - 2 * margin - padding_top - padding_bottom) / @as(f32, @floatFromInt(height));
+pub fn fit(area: cl.Dimensions, width: u16, height: u16, pixel_ratio: f32) u16 {
+    const across = (area.w - 2 * margin - 2 * padding_side) * pixel_ratio / @as(f32, @floatFromInt(width));
+    const down = (area.h - 2 * margin - padding_top - padding_bottom) * pixel_ratio / @as(f32, @floatFromInt(height));
     return @intFromFloat(@max(1, @floor(@min(across, down))));
+}
+
+/// A `times` scale of the layout's, as near as it comes in whole screen pixels
+pub fn atScale(times: u16, pixel_ratio: f32) u16 {
+    return @intFromFloat(@max(1, @round(@as(f32, @floatFromInt(times)) * pixel_ratio)));
 }
 
 /// Returns true when gezuana's clicked on the empty screen, to open a ROM
 pub fn screen(ctx: Context, s: Screen) bool {
-    const width: f32 = @floatFromInt(@as(u32, s.width) * s.scale);
-    const height: f32 = @floatFromInt(@as(u32, s.height) * s.scale);
+    const unit = @as(f32, @floatFromInt(s.scale)) / s.pixel_ratio;
+    const width = @as(f32, @floatFromInt(s.width)) * unit;
+    const height = @as(f32, @floatFromInt(s.height)) * unit;
     // the LED sits about a third of the way down the screen, like on the DMG
     const led_top: u16 = @intFromFloat(@round(height * 0.3 - led_size / 2));
 
@@ -91,7 +98,7 @@ pub fn screen(ctx: Context, s: Screen) bool {
                 .layout = .{ .sizing = .{ .w = .fixed(width), .h = .fixed(height) }, .child_alignment = .center },
                 .background_color = ctx.lcd[0],
             })({
-                open_rom = mascot.gezuana(ctx, .ID("Gezuana"), s.scale);
+                open_rom = mascot.gezuana(ctx, .ID("Gezuana"), unit);
             });
         }
     });
@@ -121,21 +128,28 @@ test "a screen that fits the window is the biggest whole scale there's room for"
     // just room for 3×, the bezel and the margins round it
     const w = 3 * 160 + 2 * padding_side + 2 * margin;
     const h = 3 * 144 + padding_top + padding_bottom + 2 * margin;
-    try std.testing.expectEqual(3, fit(.{ .w = w, .h = h }, 160, 144));
-    try std.testing.expectEqual(3, fit(.{ .w = w + 159, .h = h + 143 }, 160, 144));
+    try std.testing.expectEqual(3, fit(.{ .w = w, .h = h }, 160, 144, 1));
+    try std.testing.expectEqual(3, fit(.{ .w = w + 159, .h = h + 143 }, 160, 144, 1));
     // a pixel short either way and it's 2×
-    try std.testing.expectEqual(2, fit(.{ .w = w - 1, .h = h }, 160, 144));
-    try std.testing.expectEqual(2, fit(.{ .w = w, .h = h - 1 }, 160, 144));
+    try std.testing.expectEqual(2, fit(.{ .w = w - 1, .h = h }, 160, 144, 1));
+    try std.testing.expectEqual(2, fit(.{ .w = w, .h = h - 1 }, 160, 144, 1));
 
     // the default window, below the rail
-    try std.testing.expectEqual(2, fit(.{ .w = 800, .h = 450 - 44 }, 160, 144));
+    try std.testing.expectEqual(2, fit(.{ .w = 800, .h = 450 - 44 }, 160, 144, 1));
     // a tall, narrow tile: it's the width that runs out
-    try std.testing.expectEqual(1, fit(.{ .w = 400, .h = 1000 }, 160, 144));
+    try std.testing.expectEqual(1, fit(.{ .w = 400, .h = 1000 }, 160, 144, 1));
     // fullscreen on a 1440p monitor goes past the scales there are to pick
-    try std.testing.expectEqual(9, fit(.{ .w = 2560, .h = 1440 - 44 }, 160, 144));
+    try std.testing.expectEqual(9, fit(.{ .w = 2560, .h = 1440 - 44 }, 160, 144, 1));
+}
+
+test "a screen that fits the window is a whole number of screen pixels to a Game Boy pixel" {
+    // 2.625 screen pixels to a unit of the layout: 2× would be 5.25
+    try std.testing.expectEqual(5, fit(.{ .w = 411, .h = 914 }, 160, 144, 2.625));
+    try std.testing.expectEqual(5, atScale(2, 2.625));
+    try std.testing.expectEqual(3, atScale(1, 2.625));
 }
 
 test "a screen that fits the window is never under 1×" {
-    try std.testing.expectEqual(1, fit(.{ .w = 100, .h = 80 }, 160, 144));
-    try std.testing.expectEqual(1, fit(.{ .w = 0, .h = 0 }, 160, 144));
+    try std.testing.expectEqual(1, fit(.{ .w = 100, .h = 80 }, 160, 144, 1));
+    try std.testing.expectEqual(1, fit(.{ .w = 0, .h = 0 }, 160, 144, 1));
 }

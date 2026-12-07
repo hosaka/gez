@@ -72,6 +72,8 @@ pub const Options = struct {
     picker_top: ?[]const u8 = null,
     /// a page has nothing to quit
     can_quit: bool = true,
+    /// for a touch screen
+    joypad: bool = false,
 };
 
 /// What the platform knows that the frame goes by
@@ -190,6 +192,7 @@ pub fn init(self: *App, gpa: std.mem.Allocator, io: std.Io, options: Options) !v
     self.start_directory = try arena.dupe(u8, options.start_directory);
     self.interface.platform = .{
         .can_quit = options.can_quit,
+        .joypad = options.joypad,
         .picker = .{
             .top = if (options.picker_top) |top| try arena.dupe(u8, top) else null,
             .file_dialog = options.file_dialog != null,
@@ -289,10 +292,10 @@ pub fn frame(self: *App, host: Host) bool {
     const mouse_pos = rl.getMousePosition();
     cl.setPointerState(.{ .x = mouse_pos.x, .y = mouse_pos.y }, rl.isMouseButtonDown(.left));
 
-    // Ctrl and the wheel are gez's, they don't scroll the picker. In the browser what scrolls can
-    // be dragged as well, raylib gives a finger on a phone as the mouse.
+    // Ctrl and the wheel are gez's, they don't scroll the picker. In the browser and on Android what
+    // scrolls can be dragged as well, raylib gives a finger as the mouse.
     const scroll_delta = if (input.ctrl(presses)) rl.Vector2.zero() else rl.getMouseWheelMoveV().multiply(.{ .x = 6, .y = 6 });
-    cl.updateScrollContainers(web, .{ .x = scroll_delta.x, .y = scroll_delta.y }, rl.getFrameTime());
+    cl.updateScrollContainers(web or builtin.abi.isAndroid(), .{ .x = scroll_delta.x, .y = scroll_delta.y }, rl.getFrameTime());
 
     const width: f32 = @floatFromInt(rl.getScreenWidth());
     const height: f32 = @floatFromInt(rl.getScreenHeight());
@@ -308,9 +311,13 @@ pub fn frame(self: *App, host: Host) bool {
         if (dropped.count > 0) self.interface.drop(rl.getTime(), std.mem.span(dropped.paths[0]));
     }
 
+    var finger_buffer: [10][2]f32 = undefined;
+    // the keyboard's the UI's while the picker's open
+    const held: std.EnumSet(gez.Button) = if (self.interface.capturesKeys()) .empty else input.held(presses, self.interface.bindings, self.interface.pad_bindings)
+        .unionWith(self.interface.touched(fingers(&finger_buffer)));
+
     if (!self.paused) {
-        // the keyboard's the UI's while the picker's open
-        self.gameboy.setButtons(if (self.interface.capturesKeys()) .empty else input.held(presses, self.interface.bindings, self.interface.pad_bindings));
+        self.gameboy.setButtons(held);
         if (self.fast_forward) self.fastForward() else self.gameboy.tick(rl.getFrameTime());
         self.slot.autosave(io) catch self.interface.notify(rl.getTime(), "Can't save {s}", .{std.fs.path.basename(self.slot.save_path.?)});
 
@@ -353,6 +360,8 @@ pub fn frame(self: *App, host: Host) bool {
         .pad_button_name = input.padButtonName,
         .measure_text = Renderer.measureText,
         .prefers_dark = host.prefers_dark,
+        .pixel_ratio = Renderer.pixelRatio(),
+        .held = held,
     });
 
     const wanted_cursor: rl.MouseCursor = if (output.pointing) .pointing_hand else .default;
@@ -460,6 +469,16 @@ fn openPicker(self: *App) void {
 fn reset(self: *App) void {
     self.slot.reset() catch |err| self.interface.notify(rl.getTime(), "Can't reset, {t}", .{err});
     self.paused = false;
+}
+
+/// raylib's touch points, in the layout's units
+fn fingers(buffer: [][2]f32) []const [2]f32 {
+    const count = @min(@as(usize, @intCast(rl.getTouchPointCount())), buffer.len);
+    for (buffer[0..count], 0..) |*finger, i| {
+        const at = rl.getTouchPosition(@intCast(i));
+        finger.* = .{ at.x, at.y };
+    }
+    return buffer[0..count];
 }
 
 /// The keys pressed since the last frame, for the UI.

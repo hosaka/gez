@@ -30,12 +30,12 @@ pub const layers: [3][:0]const u8 = .{ layer(1), layer(2), layer(3) };
 /// In Game Boy pixels
 const size = viewBox(picture);
 
-/// Gezuana, `scale` pixels to a Game Boy pixel. Returns true when she's clicked.
-pub fn gezuana(ctx: Context, id: cl.ElementId, scale: u16) bool {
+/// Gezuana, `scale` units of the layout to a Game Boy pixel. Returns true when she's clicked.
+pub fn gezuana(ctx: Context, id: cl.ElementId, scale: f32) bool {
     const interaction = ctx.pointer.interact(id);
     cl.UI()(.{
         .id = id,
-        .layout = .{ .sizing = .{ .w = .fixed(@floatFromInt(size.w * scale)), .h = .fixed(@floatFromInt(size.h * scale)) } },
+        .layout = .{ .sizing = .{ .w = .fixed(@as(f32, @floatFromInt(size.w)) * scale), .h = .fixed(@as(f32, @floatFromInt(size.h)) * scale) } },
     })({
         if (interaction.hovered or interaction.held) {
             cl.UI()(.{ .layout = .{ .sizing = .grow }, .image = .{ .image_data = picture } })({});

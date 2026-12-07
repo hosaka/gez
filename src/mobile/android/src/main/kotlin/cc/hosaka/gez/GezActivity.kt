@@ -2,23 +2,32 @@ package cc.hosaka.gez
 
 import android.app.Activity
 import android.content.res.Configuration
+import android.hardware.input.InputManager
 import android.os.Build
 import android.os.Bundle
+import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 
-class GezActivity : Activity(), SurfaceHolder.Callback {
+class GezActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDeviceListener {
+    private lateinit var inputs: InputManager
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val view = SurfaceView(this)
         view.holder.addCallback(this)
         setContentView(view)
         Native.start(filesDir.absolutePath, resources.displayMetrics.density)
+        inputs = getSystemService(InputManager::class.java)
+        inputs.registerInputDeviceListener(this, null)
+        for (device in InputDevice.getDeviceIds()) onInputDeviceAdded(device)
     }
 
     override fun onDestroy() {
+        inputs.unregisterInputDeviceListener(this)
         Native.stop()
         super.onDestroy()
     }
@@ -41,11 +50,63 @@ class GezActivity : Activity(), SurfaceHolder.Callback {
     override fun surfaceDestroyed(holder: SurfaceHolder) = Native.surfaceDestroyed(holder.surface)
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        val up = event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL
-        Native.touch(event.getX(0), event.getY(0), !up)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> touch(event, event.actionIndex, true)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> touch(event, event.actionIndex, false)
+            MotionEvent.ACTION_MOVE -> for (i in 0 until event.pointerCount) touch(event, i, true)
+            MotionEvent.ACTION_CANCEL -> for (i in 0 until event.pointerCount) touch(event, i, false)
+        }
         return true
     }
+
+    private fun touch(event: MotionEvent, index: Int, down: Boolean) =
+        Native.touch(event.getPointerId(index), event.getX(index), event.getY(index), down)
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val down = when (event.action) {
+            KeyEvent.ACTION_DOWN -> true
+            KeyEvent.ACTION_UP -> false
+            else -> return super.dispatchKeyEvent(event)
+        }
+        val taken = if (isPad(event.source)) {
+            Native.padButton(event.deviceId, event.keyCode, down)
+        } else {
+            Native.key(event.keyCode, down, event.repeatCount > 0)
+        }
+        return taken || super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (!event.isFromSource(InputDevice.SOURCE_JOYSTICK) || event.actionMasked != MotionEvent.ACTION_MOVE) {
+            return super.dispatchGenericMotionEvent(event)
+        }
+        val taken = Native.padAxes(
+            event.deviceId,
+            event.getAxisValue(MotionEvent.AXIS_X),
+            event.getAxisValue(MotionEvent.AXIS_Y),
+            event.getAxisValue(MotionEvent.AXIS_Z),
+            event.getAxisValue(MotionEvent.AXIS_RZ),
+            maxOf(event.getAxisValue(MotionEvent.AXIS_LTRIGGER), event.getAxisValue(MotionEvent.AXIS_BRAKE)),
+            maxOf(event.getAxisValue(MotionEvent.AXIS_RTRIGGER), event.getAxisValue(MotionEvent.AXIS_GAS)),
+            event.getAxisValue(MotionEvent.AXIS_HAT_X),
+            event.getAxisValue(MotionEvent.AXIS_HAT_Y),
+        )
+        return taken || super.dispatchGenericMotionEvent(event)
+    }
+
+    override fun onInputDeviceAdded(deviceId: Int) {
+        val device = InputDevice.getDevice(deviceId) ?: return
+        if (!device.isVirtual && isPad(device.sources)) Native.padConnected(deviceId, device.name)
+    }
+
+    override fun onInputDeviceRemoved(deviceId: Int) = Native.padDisconnected(deviceId)
+
+    override fun onInputDeviceChanged(deviceId: Int) {}
 }
+
+private fun isPad(sources: Int) =
+    (sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+        (sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
 
 private object Native {
     init {
@@ -57,5 +118,20 @@ private object Native {
     external fun surfaceChanged(surface: Surface, width: Int, height: Int)
     external fun surfaceDestroyed(surface: Surface)
     external fun density(density: Float)
-    external fun touch(x: Float, y: Float, down: Boolean)
+    external fun touch(pointer: Int, x: Float, y: Float, down: Boolean)
+    external fun key(keyCode: Int, down: Boolean, repeat: Boolean): Boolean
+    external fun padConnected(device: Int, name: String)
+    external fun padDisconnected(device: Int)
+    external fun padButton(device: Int, keyCode: Int, down: Boolean): Boolean
+    external fun padAxes(
+        device: Int,
+        x: Float,
+        y: Float,
+        z: Float,
+        rz: Float,
+        leftTrigger: Float,
+        rightTrigger: Float,
+        hatX: Float,
+        hatY: Float,
+    ): Boolean
 }

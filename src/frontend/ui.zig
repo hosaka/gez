@@ -21,11 +21,13 @@ const dropdown = @import("ui/dropdown.zig");
 const Icon = @import("ui/icon.zig").Icon;
 const ellipsis = @import("ui/ellipsis.zig");
 const isRomName = @import("ui/listing.zig").isRomName;
+const joypad = @import("ui/joypad.zig");
 const mascot = @import("ui/mascot.zig");
 const screen = @import("ui/screen.zig");
 pub const Settings = @import("ui/settings.zig");
 const Controls = @import("ui/controls.zig");
 const CartDetails = @import("ui/cart.zig").CartDetails;
+const Button = @import("gez").Button;
 const Cart = @import("gez").Cart;
 const Bindings = @import("input/bindings.zig").Bindings;
 const Key = @import("input/bindings.zig").Key;
@@ -119,6 +121,9 @@ pub const Frame = struct {
     measure_text: MeasureText,
     /// the desktop prefers dark, the System theme follows it
     prefers_dark: bool = false,
+    pixel_ratio: f32 = 1,
+    /// the Game Boy's buttons that are down, for the joypad to show
+    held: std.EnumSet(Button) = .empty,
 };
 
 /// What the platform gez runs on has
@@ -127,6 +132,7 @@ pub const Platform = struct {
     can_quit: bool = true,
     /// the picker's, with Add ROM if it has a file dialog
     picker: Picker.Options = .{},
+    joypad: bool = false,
 
     /// Quit's only there with something to quit, and the debug view only in debug builds
     pub fn commands(self: Platform) std.EnumSet(Command) {
@@ -183,8 +189,8 @@ notice_until: f64 = 0,
 /// the cart's title, cut short to fit if it has to be
 title_label: [32]u8 = undefined,
 pointer: Pointer = .{},
-/// what the screen was drawn at in the last frame, where a screen that fits the window rescales
-/// from
+/// what the screen was drawn at in the last frame, rounded up to a whole scale of the layout's,
+/// where a screen that fits the window rescales from
 screen_scale: u16 = Settings.min_scale,
 
 pub fn deinit(self: *Ui, gpa: std.mem.Allocator) void {
@@ -251,6 +257,10 @@ pub fn toggleMute(self: *Ui) void {
         self.unmuted_volume = settings.volume;
         settings.volume = 0;
     }
+}
+
+pub fn touched(self: *const Ui, fingers: []const [2]f32) std.EnumSet(Button) {
+    return if (self.platform.joypad) joypad.touched(fingers) else .empty;
 }
 
 /// Makes the screen a scale bigger or smaller.
@@ -525,10 +535,16 @@ pub fn layout(self: *Ui, frame: Frame) Output {
 
     const current = self.shown();
     const variants = self.themes.find(current.theme) orelse &Variants.default;
-    self.screen_scale = if (current.fitsWindow())
-        screen.fit(.{ .w = frame.width, .h = frame.height - rail_height }, frame.screen_width, frame.screen_height)
+    const pad: ?joypad.Place = if (self.platform.joypad) joypad.place(.{ .w = frame.width, .h = frame.height }) else null;
+    const screen_area: cl.Dimensions = .{
+        .w = frame.width - @as(f32, if (pad == .beside) 2 * joypad.width_beside else 0),
+        .h = frame.height - rail_height - @as(f32, if (pad == .below) joypad.height_below else 0),
+    };
+    const screen_pixels = if (current.fitsWindow())
+        screen.fit(screen_area, frame.screen_width, frame.screen_height, frame.pixel_ratio)
     else
-        current.scale;
+        screen.atScale(current.scale, frame.pixel_ratio);
+    self.screen_scale = @intFromFloat(@ceil(@as(f32, @floatFromInt(screen_pixels)) / frame.pixel_ratio));
     const ctx: Context = .{
         .window = .{ .w = frame.width, .h = frame.height },
         .theme = variants.get(current.scheme.isDark(frame.prefers_dark)),
@@ -541,18 +557,31 @@ pub fn layout(self: *Ui, frame: Frame) Output {
     cl.beginLayout();
     cl.UI()(.{
         .id = .ID("Root"),
-        .layout = .{ .sizing = .grow, .padding = .{ .top = rail_height }, .child_alignment = .center },
+        .layout = .{
+            .sizing = .grow,
+            .padding = .{ .top = rail_height + @as(u16, if (pad == .below) screen.margin else 0) },
+            .child_alignment = .center,
+            .direction = if (pad == .below) .top_to_bottom else .left_to_right,
+        },
         .background_color = ctx.theme.background,
     })({
-        if (screen.screen(ctx, .{
-            .picture = frame.picture,
-            .width = frame.screen_width,
-            .height = frame.screen_height,
-            .scale = self.screen_scale,
-            .has_cart = frame.cart != null,
-            .powered = frame.powered,
-            .dropping = frame.dropping,
-        })) action = .open_picker;
+        if (pad == .beside) joypad.beside(ctx, .left, frame.held);
+        cl.UI()(.{ .layout = .{ .sizing = if (pad == .beside) .grow else .{}, .child_alignment = .center } })({
+            if (screen.screen(ctx, .{
+                .picture = frame.picture,
+                .width = frame.screen_width,
+                .height = frame.screen_height,
+                .scale = screen_pixels,
+                .pixel_ratio = frame.pixel_ratio,
+                .has_cart = frame.cart != null,
+                .powered = frame.powered,
+                .dropping = frame.dropping,
+            })) action = .open_picker;
+        });
+        if (pad) |at| switch (at) {
+            .below => joypad.below(ctx, frame.held),
+            .beside => joypad.beside(ctx, .right, frame.held),
+        };
 
         if (self.rail(ctx, frame)) |rail_action| action = rail_action;
 
@@ -1205,6 +1234,50 @@ test "gezuana's on the empty screen, and not over a game" {
         try std.testing.expect(drawsPicture(ui.layout(testFrame(null)).commands, layer));
         try std.testing.expect(!drawsPicture(ui.layout(testFrame(&cart)).commands, layer));
     }
+}
+
+test "the joypad's buttons are the ones fingers are on" {
+    const allocator = std.testing.allocator;
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
+    var ui = testUi();
+    ui.platform.joypad = true;
+    var frame = testFrame(null);
+    frame.width = 411;
+    frame.height = 914;
+    _ = ui.layout(frame);
+
+    const a = middleOf(.ID("JoypadA"));
+    const start = middleOf(.ID("JoypadStart"));
+    try std.testing.expectEqual(std.EnumSet(Button).initMany(&.{ .a, .start }), ui.touched(&.{ a, start }));
+
+    const dpad = cl.getElementData(.ID("JoypadDpad")).bounding_box;
+    const x = dpad.x + dpad.width / 2;
+    const y = dpad.y + dpad.height / 2;
+    try std.testing.expectEqual(std.EnumSet(Button).initOne(.up), ui.touched(&.{.{ x, dpad.y + 10 }}));
+    try std.testing.expectEqual(std.EnumSet(Button).initMany(&.{ .down, .right }), ui.touched(&.{.{ dpad.x + dpad.width - 10, dpad.y + dpad.height - 10 }}));
+    try std.testing.expectEqual(std.EnumSet(Button).empty, ui.touched(&.{.{ x, y }}));
+
+    ui.platform.joypad = false;
+    try std.testing.expectEqual(std.EnumSet(Button).empty, ui.touched(&.{a}));
+}
+
+test "the joypad's either side of the screen in a wide window" {
+    const allocator = std.testing.allocator;
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
+    var ui = testUi();
+    ui.platform.joypad = true;
+    _ = ui.layout(testFrame(null));
+
+    const bezel = cl.getElementData(.ID("Bezel")).bounding_box;
+    try std.testing.expect(middleOf(.ID("JoypadDpad"))[0] < bezel.x);
+    try std.testing.expect(middleOf(.ID("JoypadA"))[0] > bezel.x + bezel.width);
+}
+
+fn middleOf(id: cl.ElementId) [2]f32 {
+    const box = cl.getElementData(id).bounding_box;
+    return .{ box.x + box.width / 2, box.y + box.height / 2 };
 }
 
 test "gezuana's in her own colours only while the pointer's over her" {

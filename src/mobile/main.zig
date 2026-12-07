@@ -77,8 +77,30 @@ export fn Java_cc_hosaka_gez_Native_density(_: *ndk.JNIEnv, _: ndk.jobject, dens
     platform.setDensity(density);
 }
 
-export fn Java_cc_hosaka_gez_Native_touch(_: *ndk.JNIEnv, _: ndk.jobject, x: f32, y: f32, down: ndk.jboolean) void {
-    platform.touch(x, y, down != 0);
+export fn Java_cc_hosaka_gez_Native_touch(_: *ndk.JNIEnv, _: ndk.jobject, pointer: ndk.jint, x: f32, y: f32, down: ndk.jboolean) void {
+    platform.touch(pointer, x, y, down != 0);
+}
+
+export fn Java_cc_hosaka_gez_Native_key(_: *ndk.JNIEnv, _: ndk.jobject, keycode: ndk.jint, down: ndk.jboolean, repeat: ndk.jboolean) ndk.jboolean {
+    return @intFromBool(platform.key(keycode, down != 0, repeat != 0));
+}
+
+export fn Java_cc_hosaka_gez_Native_padConnected(env: *ndk.JNIEnv, _: ndk.jobject, device: ndk.jint, name: ndk.jstring) void {
+    const chars = env.getStringUTFChars(name) orelse return;
+    defer env.releaseStringUTFChars(name, chars);
+    platform.padConnected(device, std.mem.span(chars));
+}
+
+export fn Java_cc_hosaka_gez_Native_padDisconnected(_: *ndk.JNIEnv, _: ndk.jobject, device: ndk.jint) void {
+    platform.padDisconnected(device);
+}
+
+export fn Java_cc_hosaka_gez_Native_padButton(_: *ndk.JNIEnv, _: ndk.jobject, device: ndk.jint, keycode: ndk.jint, down: ndk.jboolean) ndk.jboolean {
+    return @intFromBool(platform.padButton(device, keycode, down != 0));
+}
+
+export fn Java_cc_hosaka_gez_Native_padAxes(_: *ndk.JNIEnv, _: ndk.jobject, device: ndk.jint, x: f32, y: f32, z: f32, rz: f32, left_trigger: f32, right_trigger: f32, hat_x: f32, hat_y: f32) ndk.jboolean {
+    return @intFromBool(platform.padAxes(device, .{ x, y, z, rz, left_trigger, right_trigger, hat_x, hat_y }));
 }
 
 fn run(files: []const u8) void {
@@ -108,6 +130,7 @@ fn runApp(gpa: std.mem.Allocator, files: []const u8) !void {
         .resources_dir = try std.fs.path.join(arena, &.{ files, "resources" }),
         .picker_top = roms,
         .can_quit = false,
+        .joypad = true,
     });
     defer app.deinit();
 

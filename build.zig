@@ -33,6 +33,8 @@ pub fn build(b: *std.Build) void {
     // what's built for them doesn't run here
     if (!web and !android) {
         test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = gez })).step);
+        const touches = b.createModule(.{ .root_source_file = b.path("src/mobile/touches.zig"), .target = target, .optimize = optimize });
+        test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = touches })).step);
         addHeadless(b, target, core_optimize, gez, test_step);
     }
 

@@ -3,12 +3,18 @@
 
 const std = @import("std");
 const ndk = @import("ndk.zig");
+const Touches = @import("touches.zig");
 
 const log = std.log.scoped(.android);
 
 extern fn GezResize(width: c_int, height: c_int, scale: f32) void;
 extern fn GezSetPointer(x: f32, y: f32, down: bool) void;
+extern fn GezSetTouches(count: c_int, fingers: [*]const Touches.Finger) void;
+extern fn GezKey(key: c_int, down: bool, repeat: bool) void;
+extern fn GezSetGamepad(gamepad: c_int, name: ?[*:0]const u8, buttons: u32, axes: *const [8]f32) void;
 extern fn GezClose() void;
+extern fn GezKeyFromAndroid(keycode: c_int) c_int;
+extern fn GezGamepadButtonFromAndroid(keycode: c_int) c_int;
 
 /// What the UI thread hands over to gez, under `mutex`
 const Handover = struct {
@@ -17,6 +23,9 @@ const Handover = struct {
     width: i32 = 0,
     height: i32 = 0,
     density: f32 = 1,
+    keys: [32]Key = undefined,
+    key_count: usize = 0,
+    pads: [max_pads]Pad = @splat(.{}),
     touches: Touches = .{},
     quit: bool = false,
     drawing: ?*ndk.ANativeWindow = null,
@@ -66,11 +75,81 @@ pub fn setDensity(density: f32) void {
     handover.density = density;
 }
 
-pub fn touch(x: f32, y: f32, down: bool) void {
+pub fn touch(id: i32, x: f32, y: f32, down: bool) void {
     mutex.lockUncancelable(io);
     defer mutex.unlock(io);
-    handover.touches.add(.{ .x = x, .y = y, .down = down });
+    handover.touches.add(.{ .id = id, .x = x, .y = y, .down = down });
 }
+
+/// False for a key that isn't gez's, for Android to have
+pub fn key(keycode: i32, down: bool, repeat: bool) bool {
+    const raylib_key = GezKeyFromAndroid(keycode);
+    if (raylib_key == 0) return false;
+    mutex.lockUncancelable(io);
+    defer mutex.unlock(io);
+    if (handover.key_count == handover.keys.len) return true;
+    handover.keys[handover.key_count] = .{ .key = raylib_key, .down = down, .repeat = repeat };
+    handover.key_count += 1;
+    return true;
+}
+
+/// In the first empty slot, if there is one
+pub fn padConnected(device: i32, name: []const u8) void {
+    mutex.lockUncancelable(io);
+    defer mutex.unlock(io);
+    if (findPad(device) != null) return;
+    const pad = findPad(null) orelse return;
+    pad.* = .{ .device = device };
+    const len = @min(name.len, pad.name.len);
+    @memcpy(pad.name[0..len], name[0..len]);
+}
+
+pub fn padDisconnected(device: i32) void {
+    mutex.lockUncancelable(io);
+    defer mutex.unlock(io);
+    if (findPad(device)) |pad| pad.* = .{};
+}
+
+/// False for a button that isn't a gamepad's, or a gamepad gez hasn't got a slot for
+pub fn padButton(device: i32, keycode: i32, down: bool) bool {
+    const button = GezGamepadButtonFromAndroid(keycode);
+    if (button == 0) return false;
+    mutex.lockUncancelable(io);
+    defer mutex.unlock(io);
+    const pad = findPad(device) orelse return false;
+    const bit = @as(u32, 1) << @intCast(button);
+    if (down) pad.buttons |= bit else pad.buttons &= ~bit;
+    return true;
+}
+
+pub fn padAxes(device: i32, axes: [8]f32) bool {
+    mutex.lockUncancelable(io);
+    defer mutex.unlock(io);
+    const pad = findPad(device) orelse return false;
+    pad.axes = axes;
+    return true;
+}
+
+fn findPad(device: ?i32) ?*Pad {
+    for (&handover.pads) |*pad| if (pad.device == device) return pad;
+    return null;
+}
+
+/// raylib's
+const Key = struct { key: c_int, down: bool, repeat: bool };
+
+/// raylib's MAX_GAMEPADS
+const max_pads = 4;
+
+const Pad = struct {
+    /// Android's id for it, null for an empty slot
+    device: ?i32 = null,
+    name: [64:0]u8 = @splat(0),
+    /// one bit for each of raylib's buttons
+    buttons: u32 = 0,
+    /// the left stick's, the right's, the triggers' and the hat's
+    axes: [8]f32 = @splat(0),
+};
 
 pub fn quit() void {
     mutex.lockUncancelable(io);
@@ -78,31 +157,6 @@ pub fn quit() void {
     handover.quit = true;
     changed.broadcast(io);
 }
-
-const Touch = struct { x: f32, y: f32, down: bool };
-
-/// Taken one a frame, so a tap that's quicker than a frame still gets a frame down
-const Touches = struct {
-    queue: [8]Touch = undefined,
-    len: usize = 0,
-
-    fn add(self: *Touches, next: Touch) void {
-        if (self.len > 0 and self.queue[self.len - 1].down == next.down) {
-            self.queue[self.len - 1] = next;
-        } else if (self.len < self.queue.len) {
-            self.queue[self.len] = next;
-            self.len += 1;
-        }
-    }
-
-    fn take(self: *Touches) ?Touch {
-        if (self.len == 0) return null;
-        const first = self.queue[0];
-        std.mem.copyForwards(Touch, self.queue[0 .. self.len - 1], self.queue[1..self.len]);
-        self.len -= 1;
-        return first;
-    }
-};
 
 var egl: struct {
     display: ndk.EGLDisplay = ndk.EGL_NO_DISPLAY,
@@ -166,7 +220,17 @@ export fn gezPollEvents() void {
     } else return GezClose();
 
     if (handover.width != egl.width or handover.height != egl.height or handover.density != egl.density) resize();
-    if (handover.touches.take()) |next| GezSetPointer(next.x, next.y, next.down);
+
+    for (handover.keys[0..handover.key_count]) |next| GezKey(next.key, next.down, next.repeat);
+    handover.key_count = 0;
+    for (&handover.pads, 0..) |*pad, gamepad| {
+        GezSetGamepad(@intCast(gamepad), if (pad.device != null) &pad.name else null, pad.buttons, &pad.axes);
+    }
+    handover.touches.take();
+    const fingers = handover.touches.fingers();
+    GezSetTouches(@intCast(fingers.len), fingers.ptr);
+    const pointer = handover.touches.pointer;
+    GezSetPointer(pointer.x, pointer.y, pointer.down);
 }
 
 fn chooseConfig(multisampled: bool) ?ndk.EGLConfig {
