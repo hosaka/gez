@@ -1,0 +1,11 @@
+[versions]
+agp = "9.5.3"
+android-buildTools = "37.0.0"
+android-compileSdk = "37"
+# the API level zig builds for as well, and the first with native TLS, which zig's std has per thread
+android-minSdk = "29"
+android-ndk = "30.0.16248370"
+android-targetSdk = "37"
+
+[plugins]
+androidApplication = { id = "com.android.application", version.ref = "agp" }

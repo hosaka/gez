@@ -28,11 +28,22 @@ pub fn build(b: *std.Build) void {
     if (!b.isRoot()) return;
 
     const web = target.result.os.tag == .emscripten;
+    const android = target.result.abi.isAndroid();
     const test_step = b.step("test", "Run unit tests");
-    if (!web) {
+    // what's built for them doesn't run here
+    if (!web and !android) {
         test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = gez })).step);
         addHeadless(b, target, core_optimize, gez, test_step);
     }
+
+    const ndk: ?Ndk = if (android) ndk: {
+        const root = b.option([]const u8, "android-ndk", "The Android NDK to build for Android with, ANDROID_NDK_HOME by default") orelse
+            b.graph.environ_map.get("ANDROID_NDK_HOME") orelse {
+            b.getInstallStep().dependOn(&b.addFail("building for Android needs the NDK, from -Dandroid-ndk or ANDROID_NDK_HOME").step);
+            return;
+        };
+        break :ndk .init(b, root, target.result);
+    } else null;
 
     // On Linux the window is a Wayland one by default, an X11 one, or both built in with GLFW
     // picking one when it opens. Only what's built in needs its libraries.
@@ -43,7 +54,14 @@ pub fn build(b: *std.Build) void {
     ) orelse .wayland;
 
     // without raylib's audio module, which is another copy of the miniaudio that zaudio brings
-    const raylib_dep = b.lazyDependency("raylib-zig", .{
+    const raylib_dep = if (ndk) |android_ndk| b.lazyDependency("raylib-zig", .{
+        .target = target,
+        .optimize = optimize,
+        .raudio = false,
+        .platform = .android,
+        .android_ndk = android_ndk.root,
+        .android_api_version = b.fmt("{d}", .{android_ndk.api_level}),
+    }) else b.lazyDependency("raylib-zig", .{
         .target = target,
         .optimize = optimize,
         .raudio = false,
@@ -73,10 +91,11 @@ pub fn build(b: *std.Build) void {
     });
     const raylib_lib = raylib_dep.?.artifact("raylib");
     frontend.linkLibrary(raylib_lib);
-    frontend.linkLibrary(if (web) webMiniaudio(b, target, optimize, zaudio_dep.?) else zaudio_dep.?.artifact("miniaudio"));
+    frontend.linkLibrary(if (web or android) ownMiniaudio(b, target, optimize, zaudio_dep.?) else zaudio_dep.?.artifact("miniaudio"));
     frontend.addIncludePath(nanosvg_dep.?.path("src"));
     frontend.addCSourceFile(.{ .file = b.path("src/frontend/render/nanosvg.c") });
     if (web) return addWeb(b, target, optimize, gez, frontend, raylib_lib);
+    if (ndk) |android_ndk| return addAndroid(b, target, optimize, android_ndk, frontend);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = frontend })).step);
 
     const clap_dep = b.lazyDependency("clap", .{}) orelse return;
@@ -212,6 +231,74 @@ fn addWeb(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin
     b.step("run", "Serve gez on http://localhost:8080").dependOn(&serve.step);
 }
 
+/// The library raylib's NativeActivity runs gez from, installed in zig-out/lib for the app in
+/// src/mobile/android to package
+fn addAndroid(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, ndk: Ndk, frontend: *std.Build.Module) void {
+    const mobile = b.createModule(.{
+        .root_source_file = b.path("src/mobile/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "frontend", .module = frontend }},
+        .link_libc = true,
+    });
+    // raylib's Android core is built on it, but leaves it to the app
+    const glue = b.pathJoin(&.{ ndk.root, "sources/android/native_app_glue" });
+    mobile.addIncludePath(.{ .cwd_relative = glue });
+    mobile.addCSourceFile(.{ .file = .{ .cwd_relative = b.pathJoin(&.{ glue, "android_native_app_glue.c" }) } });
+    mobile.addLibraryPath(.{ .cwd_relative = ndk.lib_dir });
+    for ([_][]const u8{ "android", "log", "m", "dl" }) |name| mobile.linkSystemLibrary(name, .{});
+
+    // devices with 16 KB pages only load a library that's aligned to them, and zig's own linker,
+    // which it links x86_64 debug builds with, leaves the page size at 4 KB
+    const lib = b.addLibrary(.{ .name = "gez", .linkage = .dynamic, .root_module = mobile, .use_llvm = true, .use_lld = true });
+    lib.link_z_max_page_size = 16 * 1024;
+    lib.setLibCFile(ndk.libc_file);
+    for (moduleGraph(b, mobile).libraries) |library| library.setLibCFile(ndk.libc_file);
+    makePositionIndependent(b, mobile);
+    b.installArtifact(lib);
+}
+
+/// What zig needs of the Android NDK to build for Android: the libc and system libraries for the
+/// target's API level, e.g. 29 in -Dtarget=aarch64-linux-android.29
+const Ndk = struct {
+    root: []const u8,
+    api_level: u32,
+    lib_dir: []const u8,
+    libc_file: std.Build.LazyPath,
+
+    fn init(b: *std.Build, root: []const u8, target: std.Target) Ndk {
+        const host = switch (b.graph.host.result.os.tag) {
+            .linux => "linux-x86_64",
+            .macos => "darwin-x86_64",
+            .windows => "windows-x86_64",
+            else => |os| std.debug.panic("the Android NDK isn't made for {t}", .{os}),
+        };
+        const triple = switch (target.cpu.arch) {
+            .aarch64 => "aarch64-linux-android",
+            .x86_64 => "x86_64-linux-android",
+            .arm => "arm-linux-androideabi",
+            .x86 => "i686-linux-android",
+            .riscv64 => "riscv64-linux-android",
+            else => |arch| std.debug.panic("Android doesn't run on {t}", .{arch}),
+        };
+        const api_level = target.os.version_range.linux.android;
+        const sysroot = b.pathJoin(&.{ root, "toolchains/llvm/prebuilt", host, "sysroot" });
+        const lib_dir = b.pathJoin(&.{ sysroot, "usr/lib", triple, b.fmt("{d}", .{api_level}) });
+        // raylib's own is for aarch64 at API level 24 and leaves out what zig needs
+        const libc_file = b.addWriteFiles().add("libc.txt", b.fmt(
+            \\include_dir={0s}/usr/include
+            \\sys_include_dir={0s}/usr/include/{1s}
+            \\crt_dir={2s}
+            \\cc_dir={2s}
+            \\msvc_lib_dir=
+            \\kernel32_lib_dir=
+            \\darwin_sdk_dir=
+            \\
+        , .{ sysroot, triple, lib_dir }));
+        return .{ .root = root, .api_level = api_level, .lib_dir = lib_dir, .libc_file = libc_file };
+    }
+};
+
 /// The headless runner, and a test for every ROM in roms/test
 fn addHeadless(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, gez: *std.Build.Module, test_step: *std.Build.Step) void {
     // When a screenshot test fails, our screen gets written here for comparison with the expected one
@@ -282,8 +369,9 @@ fn addHeadless(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
 /// The one raylib's build installs
 const emscripten_version = "4.0.19";
 
-/// zaudio builds miniaudio without its Web Audio backend
-fn webMiniaudio(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, zaudio: *std.Build.Dependency) *std.Build.Step.Compile {
+/// zaudio builds miniaudio without its Web Audio backend, and links it with a libpthread that's
+/// part of libc on Android
+fn ownMiniaudio(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, zaudio: *std.Build.Dependency) *std.Build.Step.Compile {
     const miniaudio = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
     miniaudio.addIncludePath(zaudio.path("libs/miniaudio"));
     // EM_ASM needs GNU C
@@ -294,7 +382,7 @@ fn webMiniaudio(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
 }
 
 /// The dependencies' C libraries aren't position independent unless they're asked to be, and a
-/// position independent executable can't link them otherwise
+/// position independent executable or a shared library can't link them otherwise
 fn makePositionIndependent(b: *std.Build, root: *std.Build.Module) void {
     for (moduleGraph(b, root).modules) |module| module.pic = true;
 }

@@ -1,0 +1,7 @@
+[tools]
+android-cli = "1.1.17123800"
+java = "zulu-21.54.201.0"
+
+[tasks.prep]
+description = "Install the Android SDK packages gez builds with"
+run = "android --no-metrics sdk install platform-tools platforms/android-37.0 build-tools/37.0.0 ndk/30.0.16248370"

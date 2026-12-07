@@ -177,7 +177,8 @@ pub fn init(self: *App, gpa: std.mem.Allocator, io: std.Io, options: Options) !v
     cl.setMeasureTextFunction(void, {}, Renderer.measureText);
 
     Renderer.routeLogging(frontend.log_level);
-    rl.setConfigFlags(.{ .msaa_4x_hint = true, .window_resizable = true });
+    // without a multisampled EGL config raylib on Android gets no window
+    rl.setConfigFlags(.{ .msaa_4x_hint = !builtin.abi.isAndroid(), .window_resizable = true });
     rl.initWindow(window_width, window_height, "gez");
     errdefer rl.closeWindow();
     self.renderer = try .init(gpa);

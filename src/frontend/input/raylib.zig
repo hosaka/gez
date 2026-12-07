@@ -120,15 +120,16 @@ pub const max_pads = 4;
 // raylib takes every joystick GLFW finds for a gamepad, and on Linux GLFW finds one in anything
 // with an absolute axis, like a keyboard's media keys or a mouse. The ones GLFW has a mapping
 // for, from SDL's database of them, are gamepads: raylib reads their buttons through it. In the
-// browser raylib reads the Gamepad API's, which the browser has mapped already.
-const web = builtin.os.tag == .emscripten;
+// browser raylib reads the Gamepad API's, which the browser has mapped already, and on Android
+// the ones Android has mapped.
+const glfw_mapping = builtin.os.tag != .emscripten and !builtin.abi.isAndroid();
 extern fn glfwJoystickIsGamepad(jid: c_int) c_int;
 extern fn glfwGetGamepadName(jid: c_int) ?[*:0]const u8;
 extern fn glfwGetJoystickName(jid: c_int) ?[*:0]const u8;
 extern fn glfwGetJoystickGUID(jid: c_int) ?[*:0]const u8;
 
 fn gamepadName(jid: i32) ?[*:0]const u8 {
-    return if (web) rl.getGamepadName(jid) else glfwGetGamepadName(jid);
+    return if (glfw_mapping) glfwGetGamepadName(jid) else rl.getGamepadName(jid);
 }
 
 /// What was in each of raylib's joystick slots last frame, to log what comes and goes
@@ -137,7 +138,7 @@ var slots: [max_pads]Slot = @splat(.empty);
 const Slot = enum { empty, joystick, gamepad };
 
 fn isGamepad(jid: i32) bool {
-    return rl.isGamepadAvailable(jid) and (web or glfwJoystickIsGamepad(jid) != 0);
+    return rl.isGamepadAvailable(jid) and (!glfw_mapping or glfwJoystickIsGamepad(jid) != 0);
 }
 
 /// How far the left stick goes before it counts as the d-pad
@@ -306,10 +307,15 @@ fn notice(jid: i32) void {
     const was = slots[@intCast(jid)];
     if (slot == was) return;
     slots[@intCast(jid)] = slot;
-    const name = cName(glfwGetJoystickName(jid));
     switch (slot) {
-        .gamepad => log.debug("gamepad {d}: {s} ({s})", .{ jid, cName(gamepadName(jid)), name }),
-        .joystick => log.debug("joystick {d}: {s} isn't a gamepad, there's no mapping for {s}", .{ jid, name, cName(glfwGetJoystickGUID(jid)) }),
+        .gamepad => if (glfw_mapping)
+            log.debug("gamepad {d}: {s} ({s})", .{ jid, cName(gamepadName(jid)), cName(glfwGetJoystickName(jid)) })
+        else
+            log.debug("gamepad {d}: {s}", .{ jid, cName(gamepadName(jid)) }),
+        .joystick => if (glfw_mapping)
+            log.debug("joystick {d}: {s} isn't a gamepad, there's no mapping for {s}", .{ jid, cName(glfwGetJoystickName(jid)), cName(glfwGetJoystickGUID(jid)) })
+        else
+            unreachable,
         .empty => log.debug("{t} {d} is gone", .{ was, jid }),
     }
 }
