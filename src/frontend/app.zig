@@ -180,7 +180,7 @@ pub fn init(self: *App, gpa: std.mem.Allocator, io: std.Io, options: Options) !v
 
     Renderer.routeLogging(frontend.log_level);
     rl.setConfigFlags(.{ .msaa_4x_hint = true, .window_resizable = true });
-    rl.initWindow(window_width, window_height, "gez");
+    rl.initWindow(window_width, window_height, "Gez");
     if (!rl.isWindowReady()) return error.StartFailed;
     errdefer rl.closeWindow();
     self.renderer = try .init(gpa);
