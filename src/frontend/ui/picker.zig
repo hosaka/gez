@@ -194,7 +194,7 @@ fn rowId(row: usize) cl.ElementId {
 }
 
 /// Declares the picker over the whole window, `area` being the window's size
-pub fn panel(self: *Picker, ctx: Context, area: cl.Dimensions) void {
+pub fn panel(self: *Picker, ctx: Context) void {
     const pointer = ctx.pointer.state;
     const count = self.rowCount();
 
@@ -209,12 +209,13 @@ pub fn panel(self: *Picker, ctx: Context, area: cl.Dimensions) void {
     }
     self.scrollList();
 
-    const width = @min(max_width, area.w - 2 * margin);
-    const height = @min(max_height, area.h - 2 * margin);
+    const area = ctx.area();
+    const width = @min(max_width, area.width - 2 * margin);
+    const height = @min(max_height, area.height - 2 * margin);
     const colors = ctx.theme;
     cl.UI()(.{
         .id = .ID("PickerScrim"),
-        .layout = .{ .sizing = .{ .w = .fixed(area.w), .h = .fixed(area.h) }, .child_alignment = .center },
+        .layout = .{ .sizing = .{ .w = .fixed(ctx.window.w), .h = .fixed(ctx.window.h) }, .padding = ctx.insets, .child_alignment = .center },
         .background_color = theme.scrim,
         .floating = .{ .attach_to = .to_root, .z_index = z_index },
     })({

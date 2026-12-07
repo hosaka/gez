@@ -87,9 +87,12 @@ pub const Action = union(enum) {
 };
 
 /// What the UI is showing this frame
+pub const Insets = @import("ui/context.zig").Insets;
+
 pub const Frame = struct {
     width: f32,
     height: f32,
+    insets: Insets = .{},
     /// seconds, from any start
     now: f64,
     /// what the renderer draws the screen from, its screen texture
@@ -199,6 +202,10 @@ pub fn deinit(self: *Ui, gpa: std.mem.Allocator) void {
 }
 
 /// Whether the UI is capturing the keys and the Gameboy itself.
+pub fn closable(self: *const Ui) bool {
+    return self.picker != null or self.cart_details != null or self.rail_menu_open or self.draft != null or self.controls != null;
+}
+
 pub fn capturesKeys(self: *const Ui) bool {
     return self.picker != null or self.controls != null;
 }
@@ -535,31 +542,38 @@ pub fn layout(self: *Ui, frame: Frame) Output {
 
     const current = self.shown();
     const variants = self.themes.find(current.theme) orelse &Variants.default;
-    const pad: ?joypad.Place = if (self.platform.joypad) joypad.place(.{ .w = frame.width, .h = frame.height }) else null;
-    const screen_area: cl.Dimensions = .{
-        .w = frame.width - @as(f32, if (pad == .beside) 2 * joypad.width_beside else 0),
-        .h = frame.height - rail_height - @as(f32, if (pad == .below) joypad.height_below else 0),
-    };
-    const screen_pixels = if (current.fitsWindow())
-        screen.fit(screen_area, frame.screen_width, frame.screen_height, frame.pixel_ratio)
-    else
-        screen.atScale(current.scale, frame.pixel_ratio);
-    self.screen_scale = @intFromFloat(@ceil(@as(f32, @floatFromInt(screen_pixels)) / frame.pixel_ratio));
     const ctx: Context = .{
         .window = .{ .w = frame.width, .h = frame.height },
+        .insets = frame.insets,
         .theme = variants.get(current.scheme.isDark(frame.prefers_dark)),
         .lcd = current.palette.shades(),
         .font_size = current.font_size,
         .pointer = &self.pointer,
         .measure_text = frame.measure_text,
     };
+    const area = ctx.area();
+    const pad: ?joypad.Place = if (self.platform.joypad) joypad.place(.{ .w = area.width, .h = area.height }) else null;
+    const screen_area: cl.Dimensions = .{
+        .w = area.width - @as(f32, if (pad == .beside) 2 * joypad.width_beside else 0),
+        .h = area.height - rail_height - @as(f32, if (pad == .below) joypad.height_below else 0),
+    };
+    const screen_pixels = if (current.fitsWindow())
+        screen.fit(screen_area, frame.screen_width, frame.screen_height, frame.pixel_ratio)
+    else
+        screen.atScale(current.scale, frame.pixel_ratio);
+    self.screen_scale = @intFromFloat(@ceil(@as(f32, @floatFromInt(screen_pixels)) / frame.pixel_ratio));
 
     cl.beginLayout();
     cl.UI()(.{
         .id = .ID("Root"),
         .layout = .{
             .sizing = .grow,
-            .padding = .{ .top = rail_height + @as(u16, if (pad == .below) screen.margin else 0) },
+            .padding = .{
+                .left = frame.insets.left,
+                .right = frame.insets.right,
+                .top = frame.insets.top + rail_height + @as(u16, if (pad == .below) screen.margin else 0),
+                .bottom = frame.insets.bottom,
+            },
             .child_alignment = .center,
             .direction = if (pad == .below) .top_to_bottom else .left_to_right,
         },
@@ -585,7 +599,7 @@ pub fn layout(self: *Ui, frame: Frame) Output {
 
         if (self.rail(ctx, frame)) |rail_action| action = rail_action;
 
-        if (self.picker) |*picker| picker.panel(ctx, .{ .w = frame.width, .h = frame.height });
+        if (self.picker) |*picker| picker.panel(ctx);
     });
 
     return .{
@@ -598,17 +612,18 @@ pub fn layout(self: *Ui, frame: Frame) Output {
 /// Floats over the top of the window, so that a screen too big for it goes under the rail
 fn rail(self: *Ui, ctx: Context, frame: Frame) ?Action {
     var action: ?Action = null;
-    const fit = self.railFit(ctx, frame);
+    const fit = self.railFit(ctx);
+    const area = ctx.area();
     cl.UI()(.{
         .id = railId(),
         .layout = .{
-            .sizing = .{ .w = .fixed(frame.width), .h = .fixed(rail_height) },
+            .sizing = .{ .w = .fixed(area.width), .h = .fixed(rail_height) },
             .padding = .{ .left = rail_padding, .right = rail_padding },
             .child_gap = rail_gap,
             .child_alignment = .{ .y = .center },
         },
         .background_color = ctx.theme.background,
-        .floating = .{ .attach_to = .to_parent, .z_index = 10 },
+        .floating = .{ .attach_to = .to_parent, .offset = .{ .x = area.x, .y = area.y }, .z_index = 10 },
     })({
         if (self.player(ctx, frame, fit.title_width)) |player_action| action = player_action;
 
@@ -665,9 +680,9 @@ const RailFit = struct {
 /// The player's buttons stay on the rail, as they're what's used most. What's at its end goes in
 /// the menu before the title's cut short, and the title's as wide as it can be, up to
 /// `title_width`.
-fn railFit(self: *const Ui, ctx: Context, frame: Frame) RailFit {
+fn railFit(self: *const Ui, ctx: Context) RailFit {
     // the notice can be left without any
-    const room = frame.width - 2 * rail_padding - 2 * rail_gap;
+    const room = ctx.area().width - 2 * rail_padding - 2 * rail_gap;
     const icon: f32 = @floatFromInt(ButtonSize.small.iconWidth());
     // Open ROM, and the four buttons after the title
     const player_buttons = 5 * (icon + player_gap);
@@ -1273,6 +1288,48 @@ test "the joypad's either side of the screen in a wide window" {
     const bezel = cl.getElementData(.ID("Bezel")).bounding_box;
     try std.testing.expect(middleOf(.ID("JoypadDpad"))[0] < bezel.x);
     try std.testing.expect(middleOf(.ID("JoypadA"))[0] > bezel.x + bezel.width);
+}
+
+test "what the system has over the window's edges is kept clear" {
+    const allocator = std.testing.allocator;
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
+    var ui = testUi();
+    ui.platform.joypad = true;
+
+    // a camera's cutout at the top of a phone held upright, and the bar for its gestures below
+    var upright = testFrame(null);
+    upright.width = 411;
+    upright.height = 914;
+    upright.insets = .{ .top = 45, .bottom = 24 };
+    _ = ui.layout(upright);
+    try std.testing.expect(cl.getElementData(railId()).bounding_box.y >= 45);
+    const select = cl.getElementData(.ID("JoypadSelect")).bounding_box;
+    try std.testing.expect(select.y + select.height <= 914 - 24);
+
+    // and turned on its side, the cutout's on the left
+    var sideways = testFrame(null);
+    sideways.width = 914;
+    sideways.height = 411;
+    sideways.insets = .{ .left = 45, .bottom = 24 };
+    _ = ui.layout(sideways);
+    try std.testing.expect(cl.getElementData(railId()).bounding_box.x >= 45);
+    try std.testing.expect(cl.getElementData(.ID("JoypadDpad")).bounding_box.x >= 45);
+}
+
+test "there's something to close while the rail's menu is open, until Esc closes it" {
+    const allocator = std.testing.allocator;
+    var clay: TestClay = try .init(allocator);
+    defer clay.deinit(allocator);
+    var ui = testUi();
+    try std.testing.expect(!ui.closable());
+
+    ui.rail_menu_open = true;
+    try std.testing.expect(ui.closable());
+    var escape = testFrame(null);
+    escape.keys.escape = true;
+    _ = ui.layout(escape);
+    try std.testing.expect(!ui.closable());
 }
 
 fn middleOf(id: cl.ElementId) [2]f32 {

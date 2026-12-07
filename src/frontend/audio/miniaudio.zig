@@ -38,6 +38,15 @@ pub fn init(allocator: std.mem.Allocator) !void {
     try device.start();
 }
 
+/// Until `unpause`, it doesn't play
+pub fn pause() void {
+    device.stop() catch |err| std.log.warn("can't stop the sound: {t}", .{err});
+}
+
+pub fn unpause() void {
+    device.start() catch |err| std.log.warn("can't start the sound: {t}", .{err});
+}
+
 pub fn deinit() void {
     device.destroy();
     zaudio.deinit();

@@ -222,12 +222,26 @@ bool WindowShouldClose(void)
     return !CORE.Window.ready || CORE.Window.shouldClose;
 }
 
-double GetTime(void)
+static unsigned long long Now(void)
 {
     struct timespec ts = { 0 };
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    unsigned long long nanoseconds = (unsigned long long)ts.tv_sec*1000000000LLU + (unsigned long long)ts.tv_nsec;
-    return (double)(nanoseconds - CORE.Time.base)*1e-9;
+    return (unsigned long long)ts.tv_sec*1000000000LLU + (unsigned long long)ts.tv_nsec;
+}
+
+// The clock stops while gez can't be seen, or the Game Boy would run all the time it was away
+static unsigned long long awayFrom = 0;
+static unsigned long long awayFor = 0;
+
+void GezAway(bool away)
+{
+    if (away) awayFrom = Now();
+    else awayFor += Now() - awayFrom;
+}
+
+double GetTime(void)
+{
+    return (double)(Now() - awayFor - CORE.Time.base)*1e-9;
 }
 
 Vector2 GetWindowScaleDPI(void)

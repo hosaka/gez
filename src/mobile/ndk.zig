@@ -52,20 +52,85 @@ pub extern fn __android_log_write(priority: LogPriority, tag: [*:0]const u8, tex
 
 pub const jobject = ?*anyopaque;
 pub const jstring = jobject;
+pub const jclass = jobject;
+pub const jmethodID = ?*opaque {};
 pub const jint = i32;
 pub const jboolean = u8;
+pub const jvalue = extern union { z: jboolean, i: jint, j: i64, f: f32, d: f64, l: jobject };
 
 /// The JNI's functions are a table, in an order that's part of the JNI's specification
 pub const JNIEnv = extern struct {
     functions: *const [233]?*const fn () callconv(.c) void,
 
+    fn function(env: *JNIEnv, comptime index: usize, comptime Function: type) *const Function {
+        return @ptrCast(env.functions[index].?);
+    }
+
+    pub fn exceptionDescribe(env: *JNIEnv) void {
+        env.function(16, fn (*JNIEnv) callconv(.c) void)(env);
+    }
+
+    pub fn exceptionClear(env: *JNIEnv) void {
+        env.function(17, fn (*JNIEnv) callconv(.c) void)(env);
+    }
+
+    pub fn newGlobalRef(env: *JNIEnv, object: jobject) jobject {
+        return env.function(21, fn (*JNIEnv, jobject) callconv(.c) jobject)(env, object);
+    }
+
+    pub fn deleteGlobalRef(env: *JNIEnv, object: jobject) void {
+        env.function(22, fn (*JNIEnv, jobject) callconv(.c) void)(env, object);
+    }
+
+    pub fn deleteLocalRef(env: *JNIEnv, object: jobject) void {
+        env.function(23, fn (*JNIEnv, jobject) callconv(.c) void)(env, object);
+    }
+
+    pub fn getObjectClass(env: *JNIEnv, object: jobject) jclass {
+        return env.function(31, fn (*JNIEnv, jobject) callconv(.c) jclass)(env, object);
+    }
+
+    /// Null with an exception pending when there's no such method
+    pub fn getMethodID(env: *JNIEnv, class: jclass, name: [*:0]const u8, signature: [*:0]const u8) jmethodID {
+        return env.function(33, fn (*JNIEnv, jclass, [*:0]const u8, [*:0]const u8) callconv(.c) jmethodID)(env, class, name, signature);
+    }
+
+    pub fn callVoidMethod(env: *JNIEnv, object: jobject, method: jmethodID, args: []const jvalue) void {
+        env.function(63, fn (*JNIEnv, jobject, jmethodID, [*]const jvalue) callconv(.c) void)(env, object, method, args.ptr);
+    }
+
     pub fn getStringUTFChars(env: *JNIEnv, string: jstring) ?[*:0]const u8 {
-        const function: *const fn (*JNIEnv, jstring, ?*jboolean) callconv(.c) ?[*:0]const u8 = @ptrCast(env.functions[169].?);
-        return function(env, string, null);
+        return env.function(169, fn (*JNIEnv, jstring, ?*jboolean) callconv(.c) ?[*:0]const u8)(env, string, null);
     }
 
     pub fn releaseStringUTFChars(env: *JNIEnv, string: jstring, chars: [*:0]const u8) void {
-        const function: *const fn (*JNIEnv, jstring, [*:0]const u8) callconv(.c) void = @ptrCast(env.functions[170].?);
-        function(env, string, chars);
+        env.function(170, fn (*JNIEnv, jstring, [*:0]const u8) callconv(.c) void)(env, string, chars);
+    }
+
+    pub fn getJavaVM(env: *JNIEnv) ?*JavaVM {
+        var vm: ?*JavaVM = null;
+        _ = env.function(219, fn (*JNIEnv, *?*JavaVM) callconv(.c) jint)(env, &vm);
+        return vm;
+    }
+
+    pub fn exceptionCheck(env: *JNIEnv) bool {
+        return env.function(228, fn (*JNIEnv) callconv(.c) jboolean)(env) != 0;
+    }
+};
+
+/// The JNI's invocation functions are a table too
+pub const JavaVM = extern struct {
+    functions: *const [8]?*const fn () callconv(.c) void,
+
+    /// For a thread of gez's own to call into the JVM
+    pub fn attachCurrentThread(vm: *JavaVM) ?*JNIEnv {
+        var env: ?*JNIEnv = null;
+        const attach: *const fn (*JavaVM, *?*JNIEnv, ?*anyopaque) callconv(.c) jint = @ptrCast(vm.functions[4].?);
+        return if (attach(vm, &env, null) == 0) env else null;
+    }
+
+    pub fn detachCurrentThread(vm: *JavaVM) void {
+        const detach: *const fn (*JavaVM) callconv(.c) jint = @ptrCast(vm.functions[5].?);
+        _ = detach(vm);
     }
 };

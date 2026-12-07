@@ -1,26 +1,45 @@
 package cc.hosaka.gez
 
 import android.app.Activity
+import android.content.Intent
 import android.content.res.Configuration
 import android.hardware.input.InputManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
+import android.util.Log
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.WindowInsets
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
+import java.io.File
+import java.io.IOException
+import kotlin.concurrent.thread
 
 class GezActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDeviceListener {
     private lateinit var inputs: InputManager
+    private val roms get() = File(filesDir, "roms")
+    private var closing: OnBackInvokedCallback? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val view = SurfaceView(this)
         view.holder.addCallback(this)
+        view.setOnApplyWindowInsetsListener { _, insets ->
+            passInsets(insets)
+            insets
+        }
         setContentView(view)
-        Native.start(filesDir.absolutePath, resources.displayMetrics.density)
+        Native.activity = this
+        Native.start(filesDir.absolutePath, roms.absolutePath)
+        configure()
+        updateBack()
         inputs = getSystemService(InputManager::class.java)
         inputs.registerInputDeviceListener(this, null)
         for (device in InputDevice.getDeviceIds()) onInputDeviceAdded(device)
@@ -28,13 +47,35 @@ class GezActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevice
 
     override fun onDestroy() {
         inputs.unregisterInputDeviceListener(this)
+        if (Native.activity === this) Native.activity = null
         Native.stop()
         super.onDestroy()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        Native.density(resources.displayMetrics.density)
+        configure()
+    }
+
+    private fun configure() {
+        val night = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        Native.configure(resources.displayMetrics.density, night == Configuration.UI_MODE_NIGHT_YES)
+    }
+
+    private fun passInsets(insets: WindowInsets) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val clear = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            Native.insets(clear.top, clear.right, clear.bottom, clear.left)
+        } else {
+            val cutout = insets.displayCutout
+            @Suppress("DEPRECATION")
+            Native.insets(
+                maxOf(insets.systemWindowInsetTop, cutout?.safeInsetTop ?: 0),
+                maxOf(insets.systemWindowInsetRight, cutout?.safeInsetRight ?: 0),
+                maxOf(insets.systemWindowInsetBottom, cutout?.safeInsetBottom ?: 0),
+                maxOf(insets.systemWindowInsetLeft, cutout?.safeInsetLeft ?: 0),
+            )
+        }
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
@@ -48,6 +89,52 @@ class GezActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevice
         Native.surfaceChanged(holder.surface, width, height)
 
     override fun surfaceDestroyed(holder: SurfaceHolder) = Native.surfaceDestroyed(holder.surface)
+
+    fun pickRom() = runOnUiThread {
+        // a Game Boy ROM has no type of its own that Android knows
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+        startActivityForResult(intent, PICK_ROM)
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val uri = data?.data
+        if (requestCode != PICK_ROM || resultCode != RESULT_OK || uri == null) return
+        // it could be in the cloud, and take a while
+        thread { copyRom(uri)?.let(Native::picked) }
+    }
+
+    /** Into gez's ROMs, where its picker has it from then on. Anything else is only named, for gez to say why it can't load it. */
+    private fun copyRom(uri: Uri): String? {
+        try {
+            val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                if (it.moveToFirst()) it.getString(0) else null
+            } ?: uri.lastPathSegment ?: return null
+            val rom = File(roms, name.replace('/', '_'))
+            if (!Regex("""\.gbc?$""", RegexOption.IGNORE_CASE).containsMatchIn(name)) return rom.path
+            try {
+                contentResolver.openInputStream(uri)?.use { input -> rom.outputStream().use { input.copyTo(it) } }
+            } catch (e: IOException) {
+                rom.delete()
+                throw e
+            }
+            return rom.path
+        } catch (e: Exception) {
+            Log.e("gez", "can't copy $uri", e)
+            return null
+        }
+    }
+
+    /** Back closes what gez has open, if there's anything, and otherwise it's Android's */
+    fun updateBack() = runOnUiThread {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return@runOnUiThread
+        val callback = closing ?: OnBackInvokedCallback { Native.back() }.also { closing = it }
+        if (Native.closable) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
+        } else {
+            onBackInvokedDispatcher.unregisterOnBackInvokedCallback(callback)
+        }
+    }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
@@ -67,6 +154,11 @@ class GezActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevice
             KeyEvent.ACTION_DOWN -> true
             KeyEvent.ACTION_UP -> false
             else -> return super.dispatchKeyEvent(event)
+        }
+        // before Android 13, which has the callback for it
+        if (event.keyCode == KeyEvent.KEYCODE_BACK && Native.closable) {
+            if (!down) Native.back()
+            return true
         }
         val taken = if (isPad(event.source)) {
             Native.padButton(event.deviceId, event.keyCode, down)
@@ -102,6 +194,10 @@ class GezActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevice
     override fun onInputDeviceRemoved(deviceId: Int) = Native.padDisconnected(deviceId)
 
     override fun onInputDeviceChanged(deviceId: Int) {}
+
+    private companion object {
+        const val PICK_ROM = 1
+    }
 }
 
 private fun isPad(sources: Int) =
@@ -113,11 +209,26 @@ private object Native {
         System.loadLibrary("gez")
     }
 
-    external fun start(files: String, density: Float)
+    /** the one gez's thread asks, the last to start */
+    @Volatile
+    var activity: GezActivity? = null
+
+    /** Set on gez's thread */
+    @Volatile
+    var closable = false
+        set(value) {
+            field = value
+            activity?.updateBack()
+        }
+
+    external fun start(files: String, roms: String)
     external fun stop()
     external fun surfaceChanged(surface: Surface, width: Int, height: Int)
     external fun surfaceDestroyed(surface: Surface)
-    external fun density(density: Float)
+    external fun configure(density: Float, dark: Boolean)
+    external fun insets(top: Int, right: Int, bottom: Int, left: Int)
+    external fun picked(path: String)
+    external fun back()
     external fun touch(pointer: Int, x: Float, y: Float, down: Boolean)
     external fun key(keyCode: Int, down: Boolean, repeat: Boolean): Boolean
     external fun padConnected(device: Int, name: String)
@@ -134,4 +245,9 @@ private object Native {
         hatX: Float,
         hatY: Float,
     ): Boolean
+
+    /** On gez's thread */
+    fun pickRom() {
+        activity?.pickRom()
+    }
 }

@@ -32,27 +32,61 @@ var threaded: std.Io.Threaded = undefined;
 var thread: ?std.Thread = null;
 var activities: u32 = 0;
 
-export fn Java_cc_hosaka_gez_Native_start(env: *ndk.JNIEnv, _: ndk.jobject, files: ndk.jstring, density: f32) void {
-    activities += 1;
-    if (activities > 1) return platform.setDensity(density);
-    const gpa = std.heap.c_allocator;
-    threaded = .init(gpa, .{});
-    platform.start(threaded.io(), density);
+/// Kotlin's Native, which gez's thread asks for what only Android's UI thread can do
+const Kotlin = struct {
+    vm: *ndk.JavaVM,
+    native: ndk.jobject,
+    pick_rom: ndk.jmethodID,
+    set_closable: ndk.jmethodID,
+    /// gez's thread's, once it's started
+    env: *ndk.JNIEnv = undefined,
 
-    const chars = env.getStringUTFChars(files) orelse return;
-    defer env.releaseStringUTFChars(files, chars);
-    const files_dir = gpa.dupe(u8, std.mem.span(chars)) catch {
+    fn find(env: *ndk.JNIEnv, native: ndk.jobject) ?Kotlin {
+        const class = env.getObjectClass(native);
+        defer env.deleteLocalRef(class);
+        const pick_rom = env.getMethodID(class, "pickRom", "()V");
+        const set_closable = env.getMethodID(class, "setClosable", "(Z)V");
+        if (env.exceptionCheck()) {
+            env.exceptionDescribe();
+            env.exceptionClear();
+            return null;
+        }
+        return .{ .vm = env.getJavaVM() orelse return null, .native = env.newGlobalRef(native), .pick_rom = pick_rom, .set_closable = set_closable };
+    }
+
+    fn call(self: Kotlin, method: ndk.jmethodID, args: []const ndk.jvalue) void {
+        self.env.callVoidMethod(self.native, method, args);
+        if (self.env.exceptionCheck()) {
+            self.env.exceptionDescribe();
+            self.env.exceptionClear();
+        }
+    }
+};
+var kotlin: Kotlin = undefined;
+
+export fn Java_cc_hosaka_gez_Native_start(env: *ndk.JNIEnv, native: ndk.jobject, files: ndk.jstring, roms: ndk.jstring) void {
+    activities += 1;
+    if (activities > 1) return;
+    const gpa = std.heap.c_allocator;
+    kotlin = Kotlin.find(env, native) orelse {
+        log.err("gez can't start: Kotlin's Native isn't as it expects", .{});
+        return;
+    };
+    threaded = .init(gpa, .{});
+    platform.start(threaded.io());
+
+    const dirs = Dirs.dupe(gpa, env, files, roms) catch {
         log.err("gez can't start: out of memory", .{});
         return;
     };
-    thread = std.Thread.spawn(.{}, run, .{files_dir}) catch |err| {
+    thread = std.Thread.spawn(.{}, run, .{dirs}) catch |err| {
         log.err("gez can't start: {t}", .{err});
-        gpa.free(files_dir);
+        dirs.free(gpa);
         return;
     };
 }
 
-export fn Java_cc_hosaka_gez_Native_stop(_: *ndk.JNIEnv, _: ndk.jobject) void {
+export fn Java_cc_hosaka_gez_Native_stop(env: *ndk.JNIEnv, _: ndk.jobject) void {
     activities -= 1;
     if (activities > 0) return;
     platform.quit();
@@ -60,6 +94,30 @@ export fn Java_cc_hosaka_gez_Native_stop(_: *ndk.JNIEnv, _: ndk.jobject) void {
     thread = null;
     platform.stop();
     threaded.deinit();
+    env.deleteGlobalRef(kotlin.native);
+}
+
+/// Where gez keeps its files, and the ROMs among them
+const Dirs = struct {
+    files: []const u8,
+    roms: []const u8,
+
+    fn dupe(gpa: std.mem.Allocator, env: *ndk.JNIEnv, files: ndk.jstring, roms: ndk.jstring) !Dirs {
+        const files_dir = try dupeString(gpa, env, files);
+        errdefer gpa.free(files_dir);
+        return .{ .files = files_dir, .roms = try dupeString(gpa, env, roms) };
+    }
+
+    fn free(self: Dirs, gpa: std.mem.Allocator) void {
+        gpa.free(self.files);
+        gpa.free(self.roms);
+    }
+};
+
+fn dupeString(gpa: std.mem.Allocator, env: *ndk.JNIEnv, string: ndk.jstring) ![]const u8 {
+    const chars = env.getStringUTFChars(string) orelse return error.OutOfMemory;
+    defer env.releaseStringUTFChars(string, chars);
+    return gpa.dupe(u8, std.mem.span(chars));
 }
 
 export fn Java_cc_hosaka_gez_Native_surfaceChanged(env: *ndk.JNIEnv, _: ndk.jobject, surface: ndk.jobject, width: ndk.jint, height: ndk.jint) void {
@@ -73,8 +131,22 @@ export fn Java_cc_hosaka_gez_Native_surfaceDestroyed(env: *ndk.JNIEnv, _: ndk.jo
     platform.loseWindow(window);
 }
 
-export fn Java_cc_hosaka_gez_Native_density(_: *ndk.JNIEnv, _: ndk.jobject, density: f32) void {
-    platform.setDensity(density);
+export fn Java_cc_hosaka_gez_Native_configure(_: *ndk.JNIEnv, _: ndk.jobject, density: f32, dark: ndk.jboolean) void {
+    platform.configure(density, dark != 0);
+}
+
+export fn Java_cc_hosaka_gez_Native_insets(_: *ndk.JNIEnv, _: ndk.jobject, top: ndk.jint, right: ndk.jint, bottom: ndk.jint, left: ndk.jint) void {
+    platform.setInsets(top, right, bottom, left);
+}
+
+export fn Java_cc_hosaka_gez_Native_picked(env: *ndk.JNIEnv, _: ndk.jobject, path: ndk.jstring) void {
+    const chars = env.getStringUTFChars(path) orelse return;
+    defer env.releaseStringUTFChars(path, chars);
+    platform.pick(std.mem.span(chars));
+}
+
+export fn Java_cc_hosaka_gez_Native_back(_: *ndk.JNIEnv, _: ndk.jobject) void {
+    platform.back();
 }
 
 export fn Java_cc_hosaka_gez_Native_touch(_: *ndk.JNIEnv, _: ndk.jobject, pointer: ndk.jint, x: f32, y: f32, down: ndk.jboolean) void {
@@ -103,22 +175,25 @@ export fn Java_cc_hosaka_gez_Native_padAxes(_: *ndk.JNIEnv, _: ndk.jobject, devi
     return @intFromBool(platform.padAxes(device, .{ x, y, z, rz, left_trigger, right_trigger, hat_x, hat_y }));
 }
 
-fn run(files: []const u8) void {
+fn run(dirs: Dirs) void {
     const gpa = std.heap.c_allocator;
-    defer gpa.free(files);
-    runApp(gpa, files) catch |err| switch (err) {
+    defer dirs.free(gpa);
+    kotlin.env = kotlin.vm.attachCurrentThread() orelse return log.err("gez can't start: its thread can't call Kotlin", .{});
+    defer kotlin.vm.detachCurrentThread();
+    runApp(gpa, dirs) catch |err| switch (err) {
         error.StartFailed => {},
         else => log.err("gez can't start: {t}", .{err}),
     };
 }
 
-fn runApp(gpa: std.mem.Allocator, files: []const u8) !void {
+fn runApp(gpa: std.mem.Allocator, dirs: Dirs) !void {
     const io = threaded.io();
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
+    const files = dirs.files;
+    const roms = dirs.roms;
 
-    const roms = try std.fs.path.join(arena, &.{ files, "roms" });
     try frontend.makeRoms(io, roms);
 
     const app = try gpa.create(frontend.App);
@@ -128,11 +203,29 @@ fn runApp(gpa: std.mem.Allocator, files: []const u8) !void {
         .state_path = try std.fs.path.join(arena, &.{ files, "state.zon" }),
         .start_directory = roms,
         .resources_dir = try std.fs.path.join(arena, &.{ files, "resources" }),
+        .file_dialog = pickRom,
         .picker_top = roms,
         .can_quit = false,
         .joypad = true,
     });
     defer app.deinit();
 
-    while (app.frame(.{})) {}
+    var picked: [std.fs.max_path_bytes]u8 = undefined;
+    var closable = false;
+    while (true) {
+        if (!platform.drawing()) {
+            app.toBackground();
+            if (!platform.waitForWindow()) break;
+            app.toForeground();
+        }
+        if (!app.frame(platform.host(&picked))) break;
+        if (app.closable() != closable) {
+            closable = !closable;
+            kotlin.call(kotlin.set_closable, &.{.{ .z = @intFromBool(closable) }});
+        }
+    }
+}
+
+fn pickRom() void {
+    kotlin.call(kotlin.pick_rom, &.{});
 }

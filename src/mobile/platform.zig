@@ -2,6 +2,7 @@
 //! with EGL from its own thread.
 
 const std = @import("std");
+const frontend = @import("frontend");
 const ndk = @import("ndk.zig");
 const Touches = @import("touches.zig");
 
@@ -13,6 +14,7 @@ extern fn GezSetTouches(count: c_int, fingers: [*]const Touches.Finger) void;
 extern fn GezKey(key: c_int, down: bool, repeat: bool) void;
 extern fn GezSetGamepad(gamepad: c_int, name: ?[*:0]const u8, buttons: u32, axes: *const [8]f32) void;
 extern fn GezClose() void;
+extern fn GezAway(away: bool) void;
 extern fn GezKeyFromAndroid(keycode: c_int) c_int;
 extern fn GezGamepadButtonFromAndroid(keycode: c_int) c_int;
 
@@ -23,6 +25,12 @@ const Handover = struct {
     width: i32 = 0,
     height: i32 = 0,
     density: f32 = 1,
+    dark: bool = false,
+    /// in the window's pixels
+    insets: struct { top: i32 = 0, right: i32 = 0, bottom: i32 = 0, left: i32 = 0 } = .{},
+    picked: [std.fs.max_path_bytes]u8 = undefined,
+    picked_len: usize = 0,
+    back: bool = false,
     keys: [32]Key = undefined,
     key_count: usize = 0,
     pads: [max_pads]Pad = @splat(.{}),
@@ -37,9 +45,9 @@ var changed: std.Io.Condition = .init;
 var handover: Handover = .{};
 
 /// For a new gez, before its thread starts
-pub fn start(threads: std.Io, density: f32) void {
+pub fn start(threads: std.Io) void {
     io = threads;
-    handover = .{ .density = density };
+    handover = .{};
 }
 
 pub fn stop() void {
@@ -69,10 +77,84 @@ pub fn loseWindow(window: *ndk.ANativeWindow) void {
     while (handover.drawing == window) changed.waitUncancelable(io, &mutex);
 }
 
-pub fn setDensity(density: f32) void {
+pub fn configure(density: f32, dark: bool) void {
     mutex.lockUncancelable(io);
     defer mutex.unlock(io);
     handover.density = density;
+    handover.dark = dark;
+}
+
+pub fn setInsets(top: i32, right: i32, bottom: i32, left: i32) void {
+    mutex.lockUncancelable(io);
+    defer mutex.unlock(io);
+    handover.insets = .{ .top = top, .right = right, .bottom = bottom, .left = left };
+}
+
+pub fn pick(path: []const u8) void {
+    mutex.lockUncancelable(io);
+    defer mutex.unlock(io);
+    if (path.len > handover.picked.len) return log.err("can't open {s}, its path's too long", .{path});
+    @memcpy(handover.picked[0..path.len], path);
+    handover.picked_len = path.len;
+}
+
+pub fn back() void {
+    mutex.lockUncancelable(io);
+    defer mutex.unlock(io);
+    handover.back = true;
+}
+
+/// What's come from Android since the last frame, a picked ROM's path in `buffer`
+pub fn host(buffer: *[std.fs.max_path_bytes]u8) frontend.App.Host {
+    mutex.lockUncancelable(io);
+    defer mutex.unlock(io);
+    defer {
+        handover.picked_len = 0;
+        handover.back = false;
+    }
+    const picked = buffer[0..handover.picked_len];
+    @memcpy(picked, handover.picked[0..handover.picked_len]);
+    return .{
+        .prefers_dark = handover.dark,
+        .picked = if (picked.len > 0) picked else null,
+        .insets = .{
+            .top = units(handover.insets.top),
+            .right = units(handover.insets.right),
+            .bottom = units(handover.insets.bottom),
+            .left = units(handover.insets.left),
+        },
+        .back = handover.back,
+    };
+}
+
+/// The layout's, rounded up to stay clear of what's in the pixels
+fn units(pixels: i32) u16 {
+    return @intFromFloat(@ceil(@as(f32, @floatFromInt(pixels)) / handover.density));
+}
+
+/// Whether gez has a window to draw into
+pub fn drawing() bool {
+    return egl.window != null;
+}
+
+/// Waits for a window to draw into, while gez can't be seen. False once it's time to quit.
+pub fn waitForWindow() bool {
+    mutex.lockUncancelable(io);
+    defer mutex.unlock(io);
+    GezAway(true);
+    defer GezAway(false);
+    while (!handover.quit) {
+        const window = handover.window orelse {
+            changed.waitUncancelable(io, &mutex);
+            continue;
+        };
+        if (attach(window)) break;
+        log.err("can't draw into the new window: 0x{x}", .{ndk.eglGetError()});
+        ndk.ANativeWindow_release(window);
+        handover.window = null;
+    } else return false;
+    if (handover.width != egl.width or handover.height != egl.height or handover.density != egl.density) resize();
+    return true;
 }
 
 pub fn touch(id: i32, x: f32, y: f32, down: bool) void {
@@ -206,18 +288,16 @@ export fn gezSwapBuffers() void {
     _ = ndk.eglSwapBuffers(egl.display, egl.surface);
 }
 
-/// Without a window to draw into, waits for one
+/// A window that's gone is let go of, and gez draws into the one that's taken its place
 export fn gezPollEvents() void {
     mutex.lockUncancelable(io);
     defer mutex.unlock(io);
-    while (!handover.quit) {
-        if (handover.window != egl.window) {
-            detach();
-            if (handover.window) |window| if (!attach(window)) log.err("can't draw into the new window: 0x{x}", .{ndk.eglGetError()});
-        }
-        if (egl.window != null) break;
-        changed.waitUncancelable(io, &mutex);
-    } else return GezClose();
+    if (handover.quit) return GezClose();
+    if (handover.window != egl.window) {
+        detach();
+        if (handover.window) |window| if (!attach(window)) log.err("can't draw into the new window: 0x{x}", .{ndk.eglGetError()});
+    }
+    if (egl.window == null) return;
 
     if (handover.width != egl.width or handover.height != egl.height or handover.density != egl.density) resize();
 

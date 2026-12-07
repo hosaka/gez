@@ -82,7 +82,13 @@ pub const Host = struct {
     prefers_dark: bool = false,
     /// a ROM from the platform's file dialog
     picked: ?[]const u8 = null,
+    /// what the UI keeps clear of
+    insets: Insets = .{},
+    /// the platform's Back, which closes what's open like Esc
+    back: bool = false,
 };
+
+pub const Insets = ui.Insets;
 
 const window_width = 800;
 const window_height = 450;
@@ -245,6 +251,23 @@ pub fn deinit(self: *App) void {
     self.arena_state.deinit();
 }
 
+/// What the platform's Back would close, if there's anything
+pub fn closable(self: *const App) bool {
+    return self.interface.closable();
+}
+
+/// gez can't be seen, and the platform can end it without warning. What the cart's battery keeps
+/// is saved, and there's no sound until it's in the foreground again.
+pub fn toBackground(self: *App) void {
+    self.files.rememberPicker(self.io, self.interface.pickerDirectory());
+    self.slot.save(self.io) catch self.interface.notify(rl.getTime(), "Can't save {s}", .{std.fs.path.basename(self.slot.save_path.?)});
+    if (self.sound) audio.pause();
+}
+
+pub fn toForeground(self: *App) void {
+    if (self.sound) audio.unpause();
+}
+
 /// clay's current context is in the memory, where the next App mustn't find it
 fn forgetClay(gpa: std.mem.Allocator, memory: []u8) void {
     cl.setCurrentContext(null);
@@ -331,9 +354,12 @@ pub fn frame(self: *App, host: Host) bool {
     // a font or size being picked shows straight away
     self.font.use(gpa, io, self.resources, &self.interface, Renderer.pixelRatio());
 
+    var keys = pressedKeys(presses);
+    keys.escape = keys.escape or host.back;
     const output = self.interface.layout(.{
         .width = width,
         .height = height,
+        .insets = host.insets,
         .now = rl.getTime(),
         .picture = &self.renderer.screen_texture,
         .screen_width = gez.screen_width,
@@ -351,7 +377,7 @@ pub fn frame(self: *App, host: Host) bool {
             .pressed = rl.isMouseButtonPressed(.left),
             .released = rl.isMouseButtonReleased(.left),
         },
-        .keys = pressedKeys(presses),
+        .keys = keys,
         .key_pressed = presses.first(),
         .shortcut_key = presses.firstExceptCtrl(),
         .key_name = input.keyName,

@@ -22,7 +22,7 @@ pub const z_index = 100;
 /// The button's edge that it lines up with, the right for the buttons on the right of the rail
 pub const Side = enum { left, right };
 
-/// how close it comes to the edges of the window
+/// how close it comes to the edges of the window's area
 const window_margin = 8;
 /// between a regular button and the top of what hangs from it
 const gap = 10;
@@ -38,7 +38,7 @@ pub const spacing = 14;
 /// is cut short to fit in a narrow window. In one too short for it, it's the body that's cut
 /// short, and it scrolls.
 pub inline fn open(ctx: Context, id: cl.ElementId, anchor: cl.ElementId, title: []const u8, min_width: f32, side: Side) fn (void) void {
-    const fitted_width = @min(min_width, ctx.window.w - 2 * window_margin);
+    const fitted_width = @min(min_width, ctx.area().width - 2 * window_margin);
     const close = cl.UI()(.{
         .id = id,
         .layout = .{
@@ -96,7 +96,7 @@ fn hanging(ctx: Context, id: cl.ElementId, anchor: cl.ElementId, min_width: f32,
 
 /// Whether what's in a drop-down fits in the window, `width` wide
 pub fn fits(ctx: Context, width: f32) bool {
-    return width + 2 * padding <= ctx.window.w - 2 * window_margin;
+    return width + 2 * padding <= ctx.area().width - 2 * window_margin;
 }
 
 /// How tall it can be to stay inside the window, below `anchor` as it was in the last frame
@@ -104,7 +104,8 @@ fn roomBelow(ctx: Context, anchor: cl.ElementId) f32 {
     const anchor_data = cl.getElementData(anchor);
     if (!anchor_data.found) return std.math.floatMax(f32);
     const box = anchor_data.bounding_box;
-    return ctx.window.h - window_margin - (box.y + box.height / 2 + below_middle);
+    const area = ctx.area();
+    return area.y + area.height - window_margin - (box.y + box.height / 2 + below_middle);
 }
 
 /// How far across it goes to stay inside the window, from where it'd be lined up with `anchor`.
@@ -115,37 +116,50 @@ fn inside(ctx: Context, id: cl.ElementId, anchor: cl.ElementId, min_width: f32, 
     if (!anchor_data.found) return 0;
     const own = cl.getElementData(id);
     const width = if (own.found) own.bounding_box.width else min_width;
-    return across(anchor_data.bounding_box, width, side, ctx.window.w);
+    return across(anchor_data.bounding_box, width, side, ctx.area());
 }
 
-/// In a window too narrow for it, it's the left edge that stays inside, where its title is
-fn across(anchor: cl.BoundingBox, width: f32, side: Side, window_width: f32) f32 {
+/// In an area too narrow for it, it's the left edge that stays inside, where its title is
+fn across(anchor: cl.BoundingBox, width: f32, side: Side, area: cl.BoundingBox) f32 {
     const x = switch (side) {
         .left => anchor.x,
         .right => anchor.x + anchor.width - width,
     };
-    const placed = @max(window_margin, @min(x, window_width - window_margin - width));
+    const placed = @max(area.x + window_margin, @min(x, area.x + area.width - window_margin - width));
     return placed - x;
 }
 
 test "a drop-down lined up with its button stays where it is when it's inside the window" {
     const anchor: cl.BoundingBox = .{ .x = 400, .y = 0, .width = 80, .height = 28 };
-    try std.testing.expectEqual(0, across(anchor, 300, .right, 800));
-    try std.testing.expectEqual(0, across(anchor, 300, .left, 800));
+    try std.testing.expectEqual(0, across(anchor, 300, .right, wide(800)));
+    try std.testing.expectEqual(0, across(anchor, 300, .left, wide(800)));
 }
 
 test "a drop-down that'd go past the edge of the window comes back inside it" {
     const anchor: cl.BoundingBox = .{ .x = 400, .y = 0, .width = 80, .height = 28 };
     // lined up on the right it'd start at -32, it moves right to the margin
-    try std.testing.expectEqual(40, across(anchor, 512, .right, 640));
+    try std.testing.expectEqual(40, across(anchor, 512, .right, wide(640)));
     // lined up on the left it'd end at 912, it moves left to the margin
-    try std.testing.expectEqual(-280, across(anchor, 512, .left, 640));
+    try std.testing.expectEqual(-280, across(anchor, 512, .left, wide(640)));
+}
+
+test "a drop-down stays clear of what the system has over the window's edges" {
+    // the window's 640 wide, with 40 on the left that's the system's
+    const area: cl.BoundingBox = .{ .x = 40, .y = 0, .width = 600, .height = 480 };
+    const near_left: cl.BoundingBox = .{ .x = 50, .y = 0, .width = 80, .height = 28 };
+    try std.testing.expectEqual(40 + window_margin - (130 - 300), across(near_left, 300, .right, area));
+    const near_right: cl.BoundingBox = .{ .x = 500, .y = 0, .width = 80, .height = 28 };
+    try std.testing.expectEqual(640 - window_margin - 300 - 500, across(near_right, 300, .left, area));
+}
+
+fn wide(width: f32) cl.BoundingBox {
+    return .{ .x = 0, .y = 0, .width = width, .height = 480 };
 }
 
 test "a drop-down wider than the window keeps its left edge inside" {
     const anchor: cl.BoundingBox = .{ .x = 300, .y = 0, .width = 80, .height = 28 };
-    try std.testing.expectEqual(window_margin - (380 - 512), across(anchor, 512, .right, 400));
-    try std.testing.expectEqual(window_margin - 300, across(anchor, 512, .left, 400));
+    try std.testing.expectEqual(window_margin - (380 - 512), across(anchor, 512, .right, wide(400)));
+    try std.testing.expectEqual(window_margin - 300, across(anchor, 512, .left, wide(400)));
 }
 
 /// Reset on the left of the drop-down's foot, Cancel and Save on the right, with a hint about
