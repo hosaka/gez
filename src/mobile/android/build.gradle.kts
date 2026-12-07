@@ -1,3 +1,4 @@
+import java.util.Properties
 import javax.inject.Inject
 
 plugins {
@@ -18,6 +19,28 @@ val appVersion: AppVersion = providers.fileContents(gezRepository.file("build.zi
     AppVersion("$major.$minor.$patch", major * 10000 + minor * 100 + patch)
 }.get()
 
+/** Gitignored, with the storeFile, storePassword and keyAlias that Android Studio writes */
+val keystoreProperties: Properties? = providers.fileContents(layout.projectDirectory.file("keystore.properties"))
+    .asText.map { text -> Properties().apply { load(text.reader()) } }.orNull
+
+/** From keystore.properties, or else the environment. Without it a release build has the debug key, to try it out with. */
+val releaseKey: Map<String, String?> = mapOf(
+    "storeFile" to "GEZ_KEYSTORE_FILE",
+    "storePassword" to "GEZ_KEYSTORE_PASSWORD",
+    "keyAlias" to "GEZ_KEY_ALIAS",
+).let { variables ->
+    val key = variables.mapValues { (property, variable) ->
+        (keystoreProperties?.getProperty(property) ?: providers.environmentVariable(variable).orNull)?.takeIf(String::isNotBlank)
+    }
+    // half of it means a release, which mustn't go out with a key it can't be updated from
+    if (key.values.any { it == null } && key.values.any { it != null }) {
+        val missing = key.filterValues { it == null }.keys.joinToString { "$it/${variables.getValue(it)}" }
+        throw GradleException("The release key has no $missing: set all of it, or none for the debug key")
+    }
+    key
+}
+val releaseSigned = releaseKey.values.all { it != null }
+
 val zigTargets = mapOf(
     "arm64-v8a" to "aarch64-linux-android",
     "x86_64" to "x86_64-linux-android",
@@ -36,6 +59,57 @@ android {
         versionCode = appVersion.code
         versionName = appVersion.name
     }
+
+    signingConfigs {
+        if (releaseSigned) {
+            create("release") {
+                storeFile = file(releaseKey.getValue("storeFile")!!)
+                storePassword = releaseKey.getValue("storePassword")
+                keyAlias = releaseKey.getValue("keyAlias")
+                // a PKCS12 keystore has the one password, for its keys as well
+                keyPassword = releaseKey.getValue("storePassword")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig = signingConfigs.getByName(if (releaseSigned) "release" else "debug")
+        }
+    }
+}
+
+/** gez's license, and those of what's built into it that ask to go with it */
+abstract class Licenses : DefaultTask() {
+    @get:InputFile
+    abstract val license: RegularFileProperty
+
+    @get:InputFiles
+    abstract val licenses: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @get:Inject
+    abstract val fs: FileSystemOperations
+
+    @TaskAction
+    fun copy() {
+        fs.sync {
+            from(license)
+            from(licenses) { into("licenses") }
+            into(outputDir)
+        }
+    }
+}
+
+val licenses = tasks.register<Licenses>("licenses") {
+    license = gezRepository.file("LICENSE")
+    licenses.from(
+        listOf("kotlin", "qoi", "raylib-zig", "roboto-mono", "sameboy", "zaudio", "zclay", "zig")
+            .map { gezRepository.file("licenses/$it.txt") },
+    )
+    outputDir = layout.buildDirectory.dir("generated/licenses")
 }
 
 /** Builds libgez.so with zig, into [outputDir]/<ABI> for each of [targets] */
@@ -83,5 +157,6 @@ androidComponents {
         }
         variant.sources.jniLibs?.addGeneratedSourceDirectory(zigBuild, ZigBuild::outputDir)
         variant.sources.res?.addStaticSourceDirectory(gezRepository.dir("assets/android/res").asFile.path)
+        variant.sources.assets?.addGeneratedSourceDirectory(licenses, Licenses::outputDir)
     }
 }
