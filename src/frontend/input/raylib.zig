@@ -120,8 +120,7 @@ pub const max_pads = 4;
 // raylib takes every joystick GLFW finds for a gamepad, and on Linux GLFW finds one in anything
 // with an absolute axis, like a keyboard's media keys or a mouse. The ones GLFW has a mapping
 // for, from SDL's database of them, are gamepads: raylib reads their buttons through it. In the
-// browser raylib reads the Gamepad API's, which the browser has mapped already, and on Android
-// the ones Android has mapped.
+// browser raylib reads the Gamepad API's, which the browser has mapped already.
 const glfw_mapping = builtin.os.tag != .emscripten and !builtin.abi.isAndroid();
 extern fn glfwJoystickIsGamepad(jid: c_int) c_int;
 extern fn glfwGetGamepadName(jid: c_int) ?[*:0]const u8;

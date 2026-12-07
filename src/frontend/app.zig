@@ -172,14 +172,14 @@ pub fn init(self: *App, gpa: std.mem.Allocator, io: std.Io, options: Options) !v
     self.interface.shortcuts = map.shortcuts;
 
     self.clay_memory = try gpa.alloc(u8, cl.minMemorySize());
-    errdefer gpa.free(self.clay_memory);
+    errdefer forgetClay(gpa, self.clay_memory);
     _ = cl.initialize(.init(self.clay_memory), .{ .w = window_width, .h = window_height }, .{ .error_handler_function = logClayError });
     cl.setMeasureTextFunction(void, {}, Renderer.measureText);
 
     Renderer.routeLogging(frontend.log_level);
-    // without a multisampled EGL config raylib on Android gets no window
-    rl.setConfigFlags(.{ .msaa_4x_hint = !builtin.abi.isAndroid(), .window_resizable = true });
+    rl.setConfigFlags(.{ .msaa_4x_hint = true, .window_resizable = true });
     rl.initWindow(window_width, window_height, "gez");
+    if (!rl.isWindowReady()) return error.StartFailed;
     errdefer rl.closeWindow();
     self.renderer = try .init(gpa);
     errdefer self.renderer.deinit();
@@ -207,7 +207,7 @@ pub fn init(self: *App, gpa: std.mem.Allocator, io: std.Io, options: Options) !v
         break :fonts &.{};
     };
     self.interface.fonts = self.fonts;
-    self.font.use(gpa, io, self.resources, &self.interface);
+    self.font.use(gpa, io, self.resources, &self.interface, Renderer.pixelRatio());
 
     if (self.files.config_path) |path| {
         const dir = try std.fs.path.join(arena, &.{ std.fs.path.dirname(path) orelse ".", "themes" });
@@ -234,12 +234,18 @@ pub fn deinit(self: *App) void {
     self.interface.deinit(gpa);
     self.renderer.deinit();
     rl.closeWindow();
-    gpa.free(self.clay_memory);
+    forgetClay(gpa, self.clay_memory);
     if (self.sound) audio.deinit();
     self.gameboy.deinit();
     self.slot.deinit(gpa, io);
     self.files.deinit();
     self.arena_state.deinit();
+}
+
+/// clay's current context is in the memory, where the next App mustn't find it
+fn forgetClay(gpa: std.mem.Allocator, memory: []u8) void {
+    cl.setCurrentContext(null);
+    gpa.free(memory);
 }
 
 /// Whether gez takes the key, raylib's code for it, when it's pressed with Ctrl. A platform with
@@ -316,7 +322,7 @@ pub fn frame(self: *App, host: Host) bool {
     }
 
     // a font or size being picked shows straight away
-    self.font.use(gpa, io, self.resources, &self.interface);
+    self.font.use(gpa, io, self.resources, &self.interface, Renderer.pixelRatio());
 
     const output = self.interface.layout(.{
         .width = width,
@@ -903,14 +909,15 @@ const builtin_font = @embedFile("resources/RobotoMono-Regular.ttf");
 /// The font the text styles are loaded in, and the size
 const LoadedFont = struct {
     font: ?ui.Ui.Font = null,
+    pixel_ratio: f32 = 0,
     /// the font file's bytes, to load it at another size without reading it again
     data: ?[]u8 = null,
 
     /// Loads a font for each text style in the font the UI wants, at its size, unless they're
     /// loaded. One that can't be loaded gets the built-in one, and the UI says why.
-    fn use(self: *LoadedFont, allocator: std.mem.Allocator, io: std.Io, resources: Resources, interface: *ui.Ui) void {
+    fn use(self: *LoadedFont, allocator: std.mem.Allocator, io: std.Io, resources: Resources, interface: *ui.Ui, pixel_ratio: f32) void {
         const wanted = interface.font();
-        if (self.font) |loaded| if (loaded.eql(wanted)) return;
+        if (self.font) |loaded| if (loaded.eql(wanted) and self.pixel_ratio == pixel_ratio) return;
         const same_file = if (self.font) |loaded| (ui.Ui.Font{ .file = loaded.file, .size = wanted.size }).eql(wanted) else false;
         if (!same_file) {
             if (self.data) |data| allocator.free(data);
@@ -922,10 +929,11 @@ const LoadedFont = struct {
             };
         }
         self.font = wanted;
+        self.pixel_ratio = pixel_ratio;
 
         const extension = if (wanted.file) |file| std.fs.path.extension(file) else ".ttf";
         for (std.enums.values(ui.Text)) |text| {
-            const size = text.size(wanted.size);
+            const size: u16 = @intFromFloat(@round(@as(f32, @floatFromInt(text.size(wanted.size))) * pixel_ratio));
             if (self.data) |data| if (loadFont(data, extension, @backingInt(text), size)) continue else |err| {
                 log.err("can't load the font {s}: {t}", .{ wanted.file.?, err });
                 interface.notify(rl.getTime(), "Can't load the font {s}, using Roboto Mono for now", .{std.fs.path.stem(wanted.file.?)});
@@ -937,8 +945,7 @@ const LoadedFont = struct {
     }
 };
 
-/// Loaded at the size it's drawn at, so text is drawn pixel for pixel. It takes the place of the
-/// font with the id.
+/// It takes the place of the font with the id
 fn loadFont(file_data: []const u8, extension: []const u8, font_id: u16, font_size: u16) !void {
     var file_type: [8:0]u8 = @splat(0);
     if (extension.len >= file_type.len) return error.UnknownFontType;

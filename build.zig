@@ -72,8 +72,8 @@ pub fn build(b: *std.Build) void {
     const nanosvg_dep = b.lazyDependency("nanosvg", .{});
     if (raylib_dep == null or zclay_dep == null or zaudio_dep == null or nanosvg_dep == null) return;
 
+    const raylib = if (ndk) |android_ndk| androidRaylib(b, target, optimize, android_ndk, raylib_dep.?) else raylib_dep.?.module("raylib");
     // zclay's raylib renderer needs to share our raylib module's types and C library
-    const raylib = raylib_dep.?.module("raylib");
     const renderer_raylib = zclay_dep.?.module("renderer_raylib");
     renderer_raylib.addImport("raylib", raylib);
 
@@ -89,12 +89,10 @@ pub fn build(b: *std.Build) void {
             .{ .name = "zaudio", .module = zaudio_dep.?.module("root") },
         },
     });
-    const raylib_lib = raylib_dep.?.artifact("raylib");
-    frontend.linkLibrary(raylib_lib);
     frontend.linkLibrary(if (web or android) ownMiniaudio(b, target, optimize, zaudio_dep.?) else zaudio_dep.?.artifact("miniaudio"));
     frontend.addIncludePath(nanosvg_dep.?.path("src"));
     frontend.addCSourceFile(.{ .file = b.path("src/frontend/render/nanosvg.c") });
-    if (web) return addWeb(b, target, optimize, gez, frontend, raylib_lib);
+    if (web) return addWeb(b, target, optimize, gez, frontend, raylib_dep.?.artifact("raylib"));
     if (ndk) |android_ndk| return addAndroid(b, target, optimize, android_ndk, frontend);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = frontend })).step);
 
@@ -231,7 +229,7 @@ fn addWeb(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin
     b.step("run", "Serve gez on http://localhost:8080").dependOn(&serve.step);
 }
 
-/// The library raylib's NativeActivity runs gez from, installed in zig-out/lib for the app in
+/// The library GezActivity runs gez from, installed in zig-out/lib for the app in
 /// src/mobile/android to package
 fn addAndroid(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, ndk: Ndk, frontend: *std.Build.Module) void {
     const mobile = b.createModule(.{
@@ -241,12 +239,8 @@ fn addAndroid(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         .imports = &.{.{ .name = "frontend", .module = frontend }},
         .link_libc = true,
     });
-    // raylib's Android core is built on it, but leaves it to the app
-    const glue = b.pathJoin(&.{ ndk.root, "sources/android/native_app_glue" });
-    mobile.addIncludePath(.{ .cwd_relative = glue });
-    mobile.addCSourceFile(.{ .file = .{ .cwd_relative = b.pathJoin(&.{ glue, "android_native_app_glue.c" }) } });
     mobile.addLibraryPath(.{ .cwd_relative = ndk.lib_dir });
-    for ([_][]const u8{ "android", "log", "m", "dl" }) |name| mobile.linkSystemLibrary(name, .{});
+    for ([_][]const u8{ "android", "log", "EGL", "m", "dl" }) |name| mobile.linkSystemLibrary(name, .{});
 
     // devices with 16 KB pages only load a library that's aligned to them, and zig's own linker,
     // which it links x86_64 debug builds with, leaves the page size at 4 KB
@@ -256,6 +250,38 @@ fn addAndroid(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     for (moduleGraph(b, mobile).libraries) |library| library.setLibCFile(ndk.libc_file);
     makePositionIndependent(b, mobile);
     b.installArtifact(lib);
+}
+
+/// raylib-zig's module links the raylib it builds, which always has one of raylib's platforms in it
+fn androidRaylib(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, ndk: Ndk, raylib_zig: *std.Build.Dependency) *std.Build.Module {
+    const source = raylib_zig.builder.dependency("raylib", .{
+        .target = target,
+        .optimize = optimize,
+        .platform = .android,
+        .android_ndk = ndk.root,
+        .android_api_version = b.fmt("{d}", .{ndk.api_level}),
+    }).path("src");
+    const raylib = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
+    raylib.addCMacro("GRAPHICS_API_OPENGL_ES2", "");
+    raylib.addCMacro("_GNU_SOURCE", "");
+    raylib.addCMacro("SUPPORT_MODULE_RAUDIO", "0");
+    raylib.addCMacro("SUPPORT_MODULE_RMODELS", "0");
+    raylib.addIncludePath(source);
+    const flags: []const []const u8 = &.{"-std=c99"};
+    raylib.addCSourceFiles(.{ .root = source, .files = &.{ "rshapes.c", "rtextures.c", "rtext.c" }, .flags = flags });
+    raylib.addCSourceFile(.{ .file = b.path("src/mobile/raylib_platform.c"), .flags = flags });
+    raylib.addLibraryPath(.{ .cwd_relative = ndk.lib_dir });
+    raylib.linkSystemLibrary("EGL", .{});
+    raylib.linkSystemLibrary("GLESv2", .{});
+
+    const bindings = b.createModule(.{
+        .root_source_file = raylib_zig.path("lib/raylib.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    bindings.linkLibrary(b.addLibrary(.{ .name = "raylib", .root_module = raylib }));
+    return bindings;
 }
 
 /// What zig needs of the Android NDK to build for Android: the libc and system libraries for the

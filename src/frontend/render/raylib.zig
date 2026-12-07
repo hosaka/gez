@@ -30,6 +30,7 @@ screen_pixels: [@as(usize, gez.screen_width) * gez.screen_height]rl.Color = unde
 /// The SVGs drawn so far, each at the sizes it's been drawn at
 pictures: [max_pictures]Picture = undefined,
 picture_count: usize = 0,
+pixel_ratio: f32 = 1,
 
 /// An SVG drawn at a size, as a texture
 const Picture = struct {
@@ -53,10 +54,14 @@ pub fn init(gpa: std.mem.Allocator) !Renderer {
     return .{ .gpa = gpa, .screen_texture = try rl.loadTextureFromImage(blank) };
 }
 
-/// Before the window closes, the textures go with it
+/// Before the window closes, the textures go with it, the fonts' too for the next window
 pub fn deinit(self: *Renderer) void {
     self.forgetPictures();
     rl.unloadTexture(self.screen_texture);
+    for (fonts) |*font| if (font.*) |loaded| {
+        rl.unloadFont(loaded);
+        font.* = null;
+    };
 }
 
 /// The palette to draw the screen in, its shades lightest first
@@ -72,16 +77,22 @@ pub fn setScreen(self: *Renderer, screen: *const gez.Screen) void {
     rl.updateTexture(self.screen_texture, &self.screen_pixels);
 }
 
+/// Screen pixels to a unit of the layout
+pub fn pixelRatio() f32 {
+    return if (rl.isWindowState(.{ .window_highdpi = true })) rl.getWindowScaleDPI().x else 1;
+}
+
 /// Rectangles, borders and text. The upstream renderer does the rest.
 pub fn draw(self: *Renderer, render_commands: []const cl.RenderCommand) void {
-    var clips: Clips = .{};
+    self.pixel_ratio = pixelRatio();
+    var clips: Clips = .{ .pixel_ratio = self.pixel_ratio };
     for (render_commands) |*render_command| switch (render_command.command_type) {
-        .rectangle => drawRectangle(render_command),
-        .border => drawBorder(render_command),
-        .text => drawText(render_command),
+        .rectangle => self.drawRectangle(render_command),
+        .border => self.drawBorder(render_command),
+        .text => self.drawText(render_command),
         .image => self.drawImage(render_command),
-        .custom => drawCustom(render_command),
-        .scissor_start => clips.push(snap(render_command.bounding_box)),
+        .custom => self.drawCustom(render_command),
+        .scissor_start => clips.push(self.snap(render_command.bounding_box)),
         .scissor_end => clips.pop(),
         else => clay_raylib.render(render_command[0..1]),
     };
@@ -93,12 +104,13 @@ pub fn draw(self: *Renderer, render_commands: []const cl.RenderCommand) void {
 const Clips = struct {
     stack: [16]rl.Rectangle = undefined,
     depth: usize = 0,
+    pixel_ratio: f32,
 
     fn push(self: *Clips, rect: rl.Rectangle) void {
         const clip = if (self.depth > 0) intersection(self.stack[@min(self.depth, self.stack.len) - 1], rect) else rect;
         if (self.depth < self.stack.len) self.stack[self.depth] = clip;
         self.depth += 1;
-        scissor(clip);
+        self.scissor(clip);
     }
 
     fn pop(self: *Clips) void {
@@ -106,12 +118,22 @@ const Clips = struct {
         if (self.depth == 0) {
             rl.endScissorMode();
         } else {
-            scissor(self.stack[@min(self.depth, self.stack.len) - 1]);
+            self.scissor(self.stack[@min(self.depth, self.stack.len) - 1]);
         }
     }
 
-    fn scissor(rect: rl.Rectangle) void {
-        rl.beginScissorMode(@intFromFloat(rect.x), @intFromFloat(rect.y), @intFromFloat(rect.width), @intFromFloat(rect.height));
+    fn scissor(self: *const Clips, rect: rl.Rectangle) void {
+        if (self.pixel_ratio == 1) {
+            return rl.beginScissorMode(@intFromFloat(rect.x), @intFromFloat(rect.y), @intFromFloat(rect.width), @intFromFloat(rect.height));
+        }
+        // raylib's is in whole units of the layout, which cut into a clip in screen pixels
+        rl.gl.rlDrawRenderBatchActive();
+        rl.gl.rlEnableScissorTest();
+        const x: i32 = @intFromFloat(@round(rect.x * self.pixel_ratio));
+        const y: i32 = @intFromFloat(@round(rect.y * self.pixel_ratio));
+        const width: i32 = @intFromFloat(@round(rect.width * self.pixel_ratio));
+        const height: i32 = @intFromFloat(@round(rect.height * self.pixel_ratio));
+        rl.gl.rlScissor(x, rl.getRenderHeight() - y - height, width, height);
     }
 
     fn intersection(a: rl.Rectangle, b: rl.Rectangle) rl.Rectangle {
@@ -126,12 +148,21 @@ const Clips = struct {
     }
 };
 
-/// The bounding box out to whole pixels, so that edges are sharp and the screen's pixels are
-/// all the same size
-fn snap(box: cl.BoundingBox) rl.Rectangle {
-    const x = @round(box.x);
-    const y = @round(box.y);
-    return .{ .x = x, .y = y, .width = @round(box.x + box.width) - x, .height = @round(box.y + box.height) - y };
+/// The bounding box out to whole screen pixels, so that edges are sharp and the Game Boy's pixels
+/// are all the same size
+fn snap(self: *const Renderer, box: cl.BoundingBox) rl.Rectangle {
+    const x = self.toPixel(box.x);
+    const y = self.toPixel(box.y);
+    return .{ .x = x, .y = y, .width = self.toPixel(box.x + box.width) - x, .height = self.toPixel(box.y + box.height) - y };
+}
+
+fn toPixel(self: *const Renderer, at: f32) f32 {
+    return @round(at * self.pixel_ratio) / self.pixel_ratio;
+}
+
+fn lineWidth(self: *const Renderer, width: u16) f32 {
+    if (width == 0) return 0;
+    return @max(1, @round(@as(f32, @floatFromInt(width)) * self.pixel_ratio)) / self.pixel_ratio;
 }
 
 /// Corner radii that fit in the rectangle
@@ -150,10 +181,10 @@ fn cornerSegments(radius: f32) usize {
 }
 const max_corner_segments = 16;
 
-fn drawRectangle(render_command: *const cl.RenderCommand) void {
+fn drawRectangle(self: *const Renderer, render_command: *const cl.RenderCommand) void {
     const config = render_command.render_data.rectangle;
     if (config.background_color[3] == 0) return;
-    fillRectangle(snap(render_command.bounding_box), config.corner_radius, clay_raylib.raylibColorFromClayColor(config.background_color));
+    fillRectangle(self.snap(render_command.bounding_box), config.corner_radius, clay_raylib.raylibColorFromClayColor(config.background_color));
 }
 
 fn fillRectangle(rect: rl.Rectangle, radii: cl.CornerRadius, color: rl.Color) void {
@@ -187,16 +218,16 @@ fn fillRectangle(rect: rl.Rectangle, radii: cl.CornerRadius, color: rl.Color) vo
     rl.drawTriangleFan(points[0..count], color);
 }
 
-fn drawBorder(render_command: *const cl.RenderCommand) void {
+fn drawBorder(self: *const Renderer, render_command: *const cl.RenderCommand) void {
     const config = render_command.render_data.border;
     if (config.color[3] == 0) return;
     const color = clay_raylib.raylibColorFromClayColor(config.color);
-    const rect = snap(render_command.bounding_box);
+    const rect = self.snap(render_command.bounding_box);
     const r = fitRadii(config.corner_radius, rect);
-    const top: f32 = @floatFromInt(config.width.top);
-    const bottom: f32 = @floatFromInt(config.width.bottom);
-    const left: f32 = @floatFromInt(config.width.left);
-    const right: f32 = @floatFromInt(config.width.right);
+    const top = self.lineWidth(config.width.top);
+    const bottom = self.lineWidth(config.width.bottom);
+    const left = self.lineWidth(config.width.left);
+    const right = self.lineWidth(config.width.right);
 
     // the straight sides between the corners
     if (top > 0) rl.drawRectangleRec(.{ .x = rect.x + r.top_left, .y = rect.y, .width = rect.width - r.top_left - r.top_right, .height = top }, color);
@@ -227,7 +258,7 @@ fn drawBorder(render_command: *const cl.RenderCommand) void {
 
 /// Like the upstream renderer's, from a whole pixel. Each font's loaded at the size it's used,
 /// so the glyphs land on the pixels they were rasterized for.
-fn drawText(render_command: *const cl.RenderCommand) void {
+fn drawText(self: *const Renderer, render_command: *const cl.RenderCommand) void {
     const config = render_command.render_data.text;
     const font = fontFromId(config.font_id);
     const text = config.string_contents.chars[0..@intCast(config.string_contents.length)];
@@ -235,13 +266,13 @@ fn drawText(render_command: *const cl.RenderCommand) void {
     const scale = font_size / @as(f32, @floatFromInt(font.baseSize));
     const letter_spacing: f32 = @floatFromInt(config.letter_spacing);
     const color = clay_raylib.raylibColorFromClayColor(config.text_color);
-    const box = snap(render_command.bounding_box);
+    const box = self.snap(render_command.bounding_box);
 
     var x = box.x;
     var utf8 = std.unicode.Utf8View.initUnchecked(text).iterator();
     while (utf8.nextCodepoint()) |codepoint| {
         if (codepoint != ' ' and codepoint != '\t') {
-            rl.drawTextCodepoint(font, codepoint, .{ .x = @round(x), .y = box.y }, font_size, color);
+            rl.drawTextCodepoint(font, codepoint, .{ .x = self.toPixel(x), .y = box.y }, font_size, color);
         }
         const index: usize = @intCast(rl.getGlyphIndex(font, codepoint));
         const advance: f32 = if (font.glyphs[index].advanceX != 0) @floatFromInt(font.glyphs[index].advanceX) else font.recs[index].width;
@@ -254,14 +285,16 @@ fn drawText(render_command: *const cl.RenderCommand) void {
 fn drawImage(self: *Renderer, render_command: *const cl.RenderCommand) void {
     const config = render_command.render_data.image;
     const source: [*:0]const u8 = @ptrCast(config.image_data orelse return);
-    const rect = snap(render_command.bounding_box);
-    if (rect.width < 1 or rect.height < 1) return;
+    const rect = self.snap(render_command.bounding_box);
+    // pixel for pixel, it's drawn at its size in screen pixels
+    const width = @round(rect.width * self.pixel_ratio);
+    const height = @round(rect.height * self.pixel_ratio);
+    if (width < 1 or height < 1) return;
     // clay's way of saying there's no colour
     const tinted = !std.mem.eql(f32, &config.background_color, &.{ 0, 0, 0, 0 });
-    const texture = self.picture(source, @intFromFloat(rect.width), @intFromFloat(rect.height), tinted) orelse return;
+    const texture = self.picture(source, @intFromFloat(width), @intFromFloat(height), tinted) orelse return;
     const tint = if (tinted) clay_raylib.raylibColorFromClayColor(config.background_color) else rl.Color.white;
-    // pixel for pixel, it's drawn at its size
-    rl.drawTextureV(texture, .{ .x = rect.x, .y = rect.y }, tint);
+    rl.drawTexturePro(texture, .{ .x = 0, .y = 0, .width = width, .height = height }, rect, .{ .x = 0, .y = 0 }, 0, tint);
 }
 
 /// The SVG drawn at the size, drawing it the first time it's that size
@@ -308,9 +341,9 @@ fn fontFromId(font_id: u16) rl.Font {
     return rl.getFontDefault() catch @panic("raylib's default font is missing, load a font into `fonts`");
 }
 
-fn drawCustom(render_command: *const cl.RenderCommand) void {
+fn drawCustom(self: *const Renderer, render_command: *const cl.RenderCommand) void {
     const custom = render_command.render_data.custom;
-    const rect = snap(render_command.bounding_box);
+    const rect = self.snap(render_command.bounding_box);
     if (custom.background_color[3] > 0) {
         rl.drawRectangleRec(rect, clay_raylib.raylibColorFromClayColor(custom.background_color));
     }

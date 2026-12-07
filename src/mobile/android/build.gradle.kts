@@ -18,7 +18,6 @@ val appVersion: AppVersion = providers.fileContents(gezRepository.file("build.zi
     AppVersion("$major.$minor.$patch", major * 10000 + minor * 100 + patch)
 }.get()
 
-/** The ABIs libgez.so is built for, and zig's targets for them at minSdk's API level */
 val zigTargets = mapOf(
     "arm64-v8a" to "aarch64-linux-android",
     "x86_64" to "x86_64-linux-android",

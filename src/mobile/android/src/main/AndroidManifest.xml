@@ -6,18 +6,14 @@
         android:required="true" />
 
     <application
-        android:hasCode="false"
         android:icon="@mipmap/ic_launcher"
         android:label="gez"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
         <activity
-            android:name="android.app.NativeActivity"
+            android:name=".GezActivity"
             android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
             android:exported="true"
             android:launchMode="singleTask">
-            <meta-data
-                android:name="android.app.lib_name"
-                android:value="gez" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
 

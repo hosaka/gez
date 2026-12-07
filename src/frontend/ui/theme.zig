@@ -110,7 +110,8 @@ pub const dmg_red: Color = .{ 230, 41, 55, 255 };
 /// The body text's size the settings start with, and that fixed widths are laid out for
 pub const default_font_size = 18;
 
-/// The text styles, each one font loaded at exactly its size so that it's drawn pixel for pixel.
+/// The text styles, each one font loaded at exactly its size in screen pixels so that it's drawn
+/// pixel for pixel.
 /// The value is clay's font id.
 pub const Text = enum(u16) {
     body = 0,
