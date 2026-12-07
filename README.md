@@ -5,11 +5,7 @@
 
 [![AI:W WRITE](https://img.shields.io/badge/AI-WRITE-grey?style=flat&logoSize=auto&labelColor=13171f)](https://0rwx.com)
 
-A Game Boy emulator in Zig! Play original Game Boy games on Linux, macOS, Windows and in the browser. Supports save states, gamepads and has a cute mascot called Gezuana (aka Gezzy).
-
-> [!NOTE]
->
-> Mobile support incoming!
+A Game Boy emulator in Zig! Play original Game Boy games on Linux, macOS, Windows, on Mobile and in the browser. Supports save states, gamepads and has a cute mascot called Gezuana (aka Gezzy).
 
 # Screenshots
 <div align="center">
@@ -60,6 +56,24 @@ Needs nothing besides Zig. gez can be cross-compiled for Windows from another pl
 Build with `-Dtarget=wasm32-emscripten`. This produces a runnable web page in `zig-out/web`. The first build fetches and installs emscripten, which needs Python 3. Running with `-Dtarget=wasm32-emscripten` serves the page locally.
 
 ROMs opened in the page are kept in the browser, along with their saves and gez config/state.
+
+## Android
+
+The app is a Gradle project, which builds gez with Zig for arm64 and x86_64 devices running Android 10 or later. It needs JDK 21 and the Android SDK and NDK, which [mise](https://mise.jdx.dev) can install from `src/mobile/mise.toml`:
+
+```sh
+cd src/mobile
+mise install   # JDK 21 and Google's android CLI
+mise run prep  # the SDK packages gez builds with, in ~/Android/Sdk
+```
+
+Gradle finds the SDK with `ANDROID_HOME`, or `sdk.dir` in `src/mobile/android/local.properties`. Then, in `src/mobile/android`:
+```sh
+./gradlew assembleDebug  # the APK, in build/outputs/apk/debug
+./gradlew installDebug   # onto the phone adb is connected to
+```
+
+`assembleRelease` and `installRelease` build a release version, which is signed with the debug key.
 
 ## As a library
 
