@@ -1,0 +1,58 @@
+# Bookworm, for the glibc the Linux build needs, with what all of gez's builds need on top.
+# README.md has how to build and push it.
+FROM docker.io/library/node:24-bookworm@sha256:cc20f01f0ea153efb1ec65804424f45637920784bba93874171d228c386fcb5f
+
+LABEL org.opencontainers.image.source=https://code.hosaka.cc/hosaka/gez
+
+ARG ZULU=zulu21.54.201-ca-jdk21.0.13.1-linux_x64
+ARG ZULU_SHA256=510696f7da795e08b48432268173b060a49a6a3b05430690e776b5f3ddecac5e
+ARG CMDLINE_TOOLS=commandlinetools-linux-17093898_latest.zip
+ARG CMDLINE_TOOLS_SHA1=004febf4fc1c08a429c3a8bb9811ce5b48c69652
+ARG BUILD_TOOLS=37.0.0
+
+ENV JAVA_HOME=/opt/zulu \
+    ANDROID_HOME=/opt/android-sdk
+ENV PATH="${JAVA_HOME}/bin:${ANDROID_HOME}/cmdline-tools/latest/bin:${ANDROID_HOME}/build-tools/${BUILD_TOOLS}:${PATH}"
+
+# The headers and libraries raylib builds against for Wayland and X11, wayland-scanner, zip and jq
+# for packaging and publishing, and zstd for actions/cache, which falls back to gzip without it.
+# python3 for emscripten is already in it.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      jq \
+      libgl-dev \
+      libwayland-dev \
+      libx11-dev \
+      libxcursor-dev \
+      libxi-dev \
+      libxinerama-dev \
+      libxkbcommon-dev \
+      libxrandr-dev \
+      unzip \
+      zip \
+      zstd \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN curl -fsSL "https://cdn.azul.com/zulu/bin/${ZULU}.tar.gz" -o /tmp/zulu.tar.gz \
+ && echo "${ZULU_SHA256}  /tmp/zulu.tar.gz" | sha256sum -c - \
+ && mkdir -p "${JAVA_HOME}" \
+ && tar -xzf /tmp/zulu.tar.gz -C "${JAVA_HOME}" --strip-components=1 \
+ && rm /tmp/zulu.tar.gz \
+ && java -version
+
+# Google only gives a SHA-1 for it
+RUN curl -fsSL "https://dl.google.com/android/repository/${CMDLINE_TOOLS}" -o /tmp/cmdline-tools.zip \
+ && echo "${CMDLINE_TOOLS_SHA1}  /tmp/cmdline-tools.zip" | sha1sum -c - \
+ && mkdir -p "${ANDROID_HOME}/cmdline-tools" \
+ && unzip -q /tmp/cmdline-tools.zip -d "${ANDROID_HOME}/cmdline-tools" \
+ && mv "${ANDROID_HOME}/cmdline-tools/cmdline-tools" "${ANDROID_HOME}/cmdline-tools/latest" \
+ && rm /tmp/cmdline-tools.zip
+
+# What src/mobile/android/gradle/libs.versions.toml builds with, and the platform tools, which
+# Gradle installs on every run when they're missing. The build tools have apksigner,
+# which release.yml checks the APK's key with. sdkmanager leaves the NDK's tools to root alone.
+RUN yes | sdkmanager --licenses > /dev/null \
+ && sdkmanager --install "platform-tools" "platforms;android-37.0" "build-tools;${BUILD_TOOLS}" "ndk;30.0.16248370" > /dev/null \
+ && chmod -R a+rX "${ANDROID_HOME}" \
+ && rm -rf /root/.android \
+ && apksigner --version

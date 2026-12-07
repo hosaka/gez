@@ -51,16 +51,13 @@ jobs:
     runs-on: linux-amd64
     timeout-minutes: 45
     container:
-      image: docker.io/library/node:24-bookworm@sha256:cc20f01f0ea153efb1ec65804424f45637920784bba93874171d228c386fcb5f
+      image: code.hosaka.cc/hosaka/gez/ci:0.1.0@sha256:4913ebe359b162a94cf5dda3a399f40f4dfeaa984841ab0a12d3d82268ccbcc2
     env:
       MISE_ENV: ci
 
     steps:
       - name: Checkout repository
         uses: https://code.forgejo.org/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install build dependencies
-        run: sh .forgejo/scripts/install-build-deps.sh
 
       - name: Install tools
         uses: https://github.com/jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
@@ -82,6 +79,14 @@ jobs:
             .zig-cache
             ~/.cache/zig
           key: ${{ steps.cache.outputs.key }}
+
+      - name: Cache Gradle
+        uses: https://code.forgejo.org/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gez-gradle-${{ hashFiles('src/mobile/android/gradle/**', 'src/mobile/android/*.kts', 'src/mobile/android/gradle.properties') }}
 
       - name: Test
         run: zig build test test-roms --summary new

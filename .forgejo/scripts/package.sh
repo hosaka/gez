@@ -5,6 +5,7 @@
 #   gez-<version>-x86_64-linux.tar.gz   bin/ and share/, to unpack into a prefix
 #   gez-<version>-x86_64-windows.zip    the same layout, with gez.exe
 #   gez-<version>-web.zip               the page, for any static host
+#   gez-<version>-android.apk           for arm64 and x86_64 phones and tablets
 #
 # build.yml runs it too, so a broken build or archive shows up before a release.
 #
@@ -61,5 +62,9 @@ mv "$stage/web/web" "$stage/$web"
 licenses "$stage/$web" emscripten musl
 (cd "$stage" && zip -qr "$out/$web.zip" "$web")
 
-(cd "$out" && sha256sum "$linux.tar.gz" "$windows.zip" "$web.zip" > SHA256SUMS)
+android="gez-$version-android.apk"
+(cd src/mobile/android && ./gradlew --console=plain assembleRelease)
+cp src/mobile/android/build/outputs/apk/release/gez-release.apk "$out/$android"
+
+(cd "$out" && sha256sum "$linux.tar.gz" "$windows.zip" "$web.zip" "$android" > SHA256SUMS)
 cat "$out/SHA256SUMS"
