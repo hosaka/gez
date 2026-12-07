@@ -6,7 +6,7 @@ addToLibrary({
 
   // A ROM dropped on the page goes where emscripten's GLFW puts it, which is made a link to the
   // ROMs that are kept, so a ROM's save is kept beside it however it got there.
-  gez_mount_storage__deps: ['$FS', '$IDBFS', '$UTF8ToString', '$gezStorage'],
+  gez_mount_storage__deps: ['$FS', '$IDBFS', '$UTF8ToString', '$gezStorage', 'gez_set_hidden'],
   gez_mount_storage: (home, roms) => {
     home = UTF8ToString(home);
     gezStorage.roms = UTF8ToString(roms);
@@ -21,7 +21,9 @@ addToLibrary({
     const keep = () => FS.syncfs(false, () => {});
     addEventListener('pagehide', keep);
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden') keep();
+      const hidden = document.visibilityState === 'hidden';
+      _gez_set_hidden(hidden);
+      if (hidden) keep();
     });
   },
 

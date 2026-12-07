@@ -49,6 +49,8 @@ extern fn gez_pick_rom() void;
 extern fn gez_take_picked(buffer: [*]u8, size: usize) usize;
 extern fn gez_prefers_dark() bool;
 extern fn gez_share_shortcuts() void;
+extern fn glfwGetTime() f64;
+extern fn glfwSetTime(time: f64) void;
 
 pub fn main() void {
     gez_mount_storage(home, roms);
@@ -59,6 +61,24 @@ pub fn main() void {
 /// For the page, which leaves the browser the keys with Ctrl that gez doesn't take
 export fn gez_takes_shortcut(key: c_int) bool {
     return started and app.takesShortcut(std.math.cast(u16, key) orelse return false);
+}
+
+/// raylib's clock when the page was hidden, which it's put back to when it's seen again. The browser
+/// draws no frames meanwhile, and the Game Boy would run all the time it was away.
+var hidden_at: ?f64 = null;
+
+/// For the page, which says so before it writes gez's files to IndexedDB
+export fn gez_set_hidden(hidden: bool) void {
+    if (!started) return;
+    if (hidden) {
+        if (hidden_at != null) return;
+        hidden_at = glfwGetTime();
+        app.toBackground();
+    } else if (hidden_at) |time| {
+        glfwSetTime(time);
+        hidden_at = null;
+        app.toForeground();
+    }
 }
 
 fn frame() callconv(.c) void {
