@@ -4,14 +4,6 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    // gez's own debug build runs the Game Boy at about half speed, which is too slow to play, but a
-    // package that depends on gez gets what it asks for
-    const core_optimize = b.option(
-        std.builtin.OptimizeMode,
-        "core-optimize",
-        "How the emulator's built, as -Doptimize but safe for gez's own debug build so it plays at full speed",
-    ) orelse if (optimize == .debug and b.isRoot()) .safe else optimize;
-
     const bootrom = b.option(
         std.Build.LazyPath,
         "bootrom",
@@ -22,7 +14,7 @@ pub fn build(b: *std.Build) void {
     const gez = b.addModule("gez", .{
         .root_source_file = b.path("src/core/gez.zig"),
         .target = target,
-        .optimize = core_optimize,
+        .optimize = optimize,
     });
     gez.addAnonymousImport("bootrom", .{ .root_source_file = bootrom });
     if (!b.isRoot()) return;
@@ -32,10 +24,18 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run unit tests");
     // what's built for them doesn't run here
     if (!web and !android) {
-        test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = gez })).step);
+        // a module's built at the optimize mode of the program it's in, so the apps can't have it
+        const core_optimize = b.option(
+            std.builtin.OptimizeMode,
+            "core-optimize",
+            "How the core's tests and the headless runner are built, as -Doptimize but safe for a debug build so the test ROMs run in a quarter of the time",
+        ) orelse if (optimize == .debug) .safe else optimize;
+        const core = b.createModule(.{ .root_source_file = b.path("src/core/gez.zig"), .target = target, .optimize = core_optimize });
+        core.addAnonymousImport("bootrom", .{ .root_source_file = bootrom });
+        test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = core })).step);
         const touches = b.createModule(.{ .root_source_file = b.path("src/mobile/touches.zig"), .target = target, .optimize = optimize });
         test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = touches })).step);
-        addHeadless(b, target, core_optimize, gez, test_step);
+        addHeadless(b, target, core_optimize, core, test_step);
     }
 
     const ndk: ?Ndk = if (android) ndk: {

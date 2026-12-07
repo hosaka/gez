@@ -45,9 +45,6 @@ abstract class ZigBuild : DefaultTask() {
     abstract val targets: MapProperty<String, String>
 
     @get:Input
-    abstract val optimize: Property<String>
-
-    @get:Input
     abstract val ndk: Property<String>
 
     @get:Internal
@@ -67,7 +64,8 @@ abstract class ZigBuild : DefaultTask() {
                 commandLine(
                     "zig", "build",
                     "-Dtarget=$target",
-                    "-Doptimize=${optimize.get()}",
+                    // a Debug build can't run the Game Boy at full speed on a phone
+                    "-Doptimize=ReleaseSafe",
                     "-Dandroid-ndk=${ndk.get()}",
                     "--prefix-lib-dir", outputDir.get().dir(abi).asFile.absolutePath,
                 )
@@ -80,8 +78,6 @@ androidComponents {
     onVariants { variant ->
         val zigBuild = tasks.register<ZigBuild>("zigBuild${variant.name.replaceFirstChar(Char::uppercase)}") {
             targets = zigTargets
-            // as gez's own releases are
-            optimize = if (variant.buildType == "release") "ReleaseSafe" else "Debug"
             ndk = androidComponents.sdkComponents.ndkDirectory.map { it.asFile.absolutePath }
             repository = gezRepository
         }
