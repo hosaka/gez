@@ -38,6 +38,7 @@ const Kotlin = struct {
     native: ndk.jobject,
     pick_rom: ndk.jmethodID,
     set_closable: ndk.jmethodID,
+    haptic: ndk.jmethodID,
     /// gez's thread's, once it's started
     env: *ndk.JNIEnv = undefined,
 
@@ -46,12 +47,13 @@ const Kotlin = struct {
         defer env.deleteLocalRef(class);
         const pick_rom = env.getMethodID(class, "pickRom", "()V");
         const set_closable = env.getMethodID(class, "setClosable", "(Z)V");
+        const haptic = env.getMethodID(class, "haptic", "()V");
         if (env.exceptionCheck()) {
             env.exceptionDescribe();
             env.exceptionClear();
             return null;
         }
-        return .{ .vm = env.getJavaVM() orelse return null, .native = env.newGlobalRef(native), .pick_rom = pick_rom, .set_closable = set_closable };
+        return .{ .vm = env.getJavaVM() orelse return null, .native = env.newGlobalRef(native), .pick_rom = pick_rom, .set_closable = set_closable, .haptic = haptic };
     }
 
     fn call(self: Kotlin, method: ndk.jmethodID, args: []const ndk.jvalue) void {
@@ -204,6 +206,7 @@ fn runApp(gpa: std.mem.Allocator, dirs: Dirs) !void {
         .start_directory = roms,
         .resources_dir = try std.fs.path.join(arena, &.{ files, "resources" }),
         .file_dialog = pickRom,
+        .haptic = vibrate,
         .picker_top = roms,
         .can_quit = false,
         .joypad = true,
@@ -228,4 +231,8 @@ fn runApp(gpa: std.mem.Allocator, dirs: Dirs) !void {
 
 fn pickRom() void {
     kotlin.call(kotlin.pick_rom, &.{});
+}
+
+fn vibrate() void {
+    kotlin.call(kotlin.haptic, &.{});
 }

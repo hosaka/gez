@@ -48,6 +48,9 @@ fast_forward: bool = false,
 pad_names: [input.max_pads][]const u8 = undefined,
 serial: SerialLog = .{},
 file_dialog: ?*const fn () void,
+haptic: ?*const fn () void,
+/// the joypad's buttons that fingers were pressing in the last frame
+touched: std.EnumSet(gez.Button) = .empty,
 
 pub const Options = struct {
     /// null when there's nowhere to keep it, gez goes with its defaults then
@@ -68,6 +71,8 @@ pub const Options = struct {
     /// The platform's own file dialog, which the picker opens for a ROM out of its reach. What's
     /// picked comes back in `Host.picked`.
     file_dialog: ?*const fn () void = null,
+    /// What a finger feels when it presses one of the joypad's buttons
+    haptic: ?*const fn () void = null,
     /// the picker doesn't go up out of it
     picker_top: ?[]const u8 = null,
     /// a page has nothing to quit
@@ -117,6 +122,7 @@ pub fn init(self: *App, gpa: std.mem.Allocator, io: std.Io, options: Options) !v
         .resources = undefined,
         .fonts = &.{},
         .file_dialog = options.file_dialog,
+        .haptic = options.haptic,
     };
     errdefer self.arena_state.deinit();
     const arena = self.arena_state.allocator();
@@ -335,9 +341,11 @@ pub fn frame(self: *App, host: Host) bool {
     }
 
     var finger_buffer: [10][2]f32 = undefined;
+    const touched = self.interface.touched(fingers(&finger_buffer));
     // the keyboard's the UI's while the picker's open
     const held: std.EnumSet(gez.Button) = if (self.interface.capturesKeys()) .empty else input.held(presses, self.interface.bindings, self.interface.pad_bindings)
-        .unionWith(self.interface.touched(fingers(&finger_buffer)));
+        .unionWith(touched);
+    self.feelPresses(held.intersectWith(touched));
 
     if (!self.paused) {
         self.gameboy.setButtons(held);
@@ -498,6 +506,14 @@ fn reset(self: *App) void {
 }
 
 /// raylib's touch points, in the layout's units
+/// A finger feels a button it's come down on, or slid onto
+fn feelPresses(self: *App, touched: std.EnumSet(gez.Button)) void {
+    if (!touched.subsetOf(self.touched)) {
+        if (self.haptic) |haptic| haptic();
+    }
+    self.touched = touched;
+}
+
 fn fingers(buffer: [][2]f32) []const [2]f32 {
     const count = @min(@as(usize, @intCast(rl.getTouchPointCount())), buffer.len);
     for (buffer[0..count], 0..) |*finger, i| {

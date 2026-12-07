@@ -7,6 +7,9 @@ import android.hardware.input.InputManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.provider.OpenableColumns
 import android.util.Log
 import android.view.InputDevice
@@ -26,6 +29,18 @@ class GezActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevice
     private lateinit var inputs: InputManager
     private val roms get() = File(filesDir, "roms")
     private var closing: OnBackInvokedCallback? = null
+    private val vibrator by lazy { getSystemService(Vibrator::class.java) }
+    private val click by lazy {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            vibrator.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_CLICK)
+        ) {
+            VibrationEffect.startComposition()
+                .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, HAPTIC_STRENGTH)
+                .compose()
+        } else {
+            VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -136,6 +151,15 @@ class GezActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevice
         }
     }
 
+    fun haptic() {
+        // as touch feedback, which the phone's setting for it turns down or off
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            vibrator.vibrate(click, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH))
+        } else {
+            vibrator.vibrate(click)
+        }
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> touch(event, event.actionIndex, true)
@@ -197,6 +221,7 @@ class GezActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevice
 
     private companion object {
         const val PICK_ROM = 1
+        const val HAPTIC_STRENGTH = 0.8f
     }
 }
 
@@ -249,5 +274,10 @@ private object Native {
     /** On gez's thread */
     fun pickRom() {
         activity?.pickRom()
+    }
+
+    /** On gez's thread */
+    fun haptic() {
+        activity?.haptic()
     }
 }
