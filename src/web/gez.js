@@ -15,7 +15,6 @@ addToLibrary({
     // reading it from IndexedDB leaves out whatever's made before then
     FS.syncfs(true, (err) => {
       if (err) console.error("gez can't read its files from IndexedDB", err);
-      FS.mkdirTree(gezStorage.roms);
       FS.symlink(gezStorage.roms, '/.glfw_dropped_files');
       gezStorage.ready = true;
     });

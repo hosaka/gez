@@ -13,3 +13,4 @@ roms/*
 !roms/oh.txt
 !roms/pocket.gb
 !roms/pocket.txt
+!roms/demos.zig

@@ -119,7 +119,7 @@ fn runApp(gpa: std.mem.Allocator, files: []const u8) !void {
     const arena = arena_state.allocator();
 
     const roms = try std.fs.path.join(arena, &.{ files, "roms" });
-    try std.Io.Dir.cwd().createDirPath(io, roms);
+    try frontend.makeRoms(io, roms);
 
     const app = try gpa.create(frontend.App);
     defer gpa.destroy(app);

@@ -89,6 +89,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "zclay", .module = zclay_dep.?.module("zclay") },
             .{ .name = "renderer_raylib", .module = renderer_raylib },
             .{ .name = "zaudio", .module = zaudio_dep.?.module("root") },
+            .{ .name = "demos", .module = b.createModule(.{ .root_source_file = b.path("roms/demos.zig") }) },
         },
     });
     frontend.linkLibrary(if (web or android) ownMiniaudio(b, target, optimize, zaudio_dep.?) else zaudio_dep.?.artifact("miniaudio"));

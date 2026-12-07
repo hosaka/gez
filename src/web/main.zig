@@ -81,6 +81,7 @@ fn frame() callconv(.c) void {
 }
 
 fn start() !void {
+    try frontend.makeRoms(threaded.io(), roms);
     try app.init(std.heap.c_allocator, threaded.io(), .{
         .config_path = home ++ "/config.zon",
         .state_path = home ++ "/state.zon",
