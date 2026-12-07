@@ -101,6 +101,7 @@ pub fn build(b: *std.Build) void {
 
     const clap_dep = b.lazyDependency("clap", .{}) orelse return;
 
+    if (target.result.os.tag == .linux) withAppId(b, raylib_dep.?.artifact("raylib"));
     const desktop_options = b.addOptions();
     desktop_options.addOption([]const u8, "version", @import("build.zig.zon").version);
     const desktop = b.createModule(.{
@@ -143,6 +144,21 @@ pub fn build(b: *std.Build) void {
     run_cmd.step.dependOn(b.getInstallStep());
     run_cmd.addPassthruArgs();
     b.step("run", "Run the app").dependOn(&run_cmd.step);
+}
+
+/// raylib's core is swapped for src/desktop/raylib_core.c, which includes it
+fn withAppId(b: *std.Build, raylib: *std.Build.Step.Compile) void {
+    for (raylib.root_module.link_objects.items) |object| {
+        if (object != .c_source_files) continue;
+        const sources = object.c_source_files;
+        const core = for (sources.files, 0..) |file, i| {
+            if (std.mem.eql(u8, file, "src/rcore.c")) break i;
+        } else continue;
+        sources.files = std.mem.concat(b.allocator, []const u8, &.{ sources.files[0..core], sources.files[core + 1 ..] }) catch @panic("OOM");
+        raylib.root_module.addCSourceFile(.{ .file = b.path("src/desktop/raylib_core.c"), .flags = sources.flags });
+        return;
+    }
+    @panic("raylib's build has no src/rcore.c to swap");
 }
 
 /// emcc links the web app with the C libraries it uses into a page, installed in zig-out/web
