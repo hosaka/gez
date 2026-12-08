@@ -1,7 +1,6 @@
 //! Whether the desktop prefers dark, for the System theme to follow.
 //!
 //! On Linux and the BSDs the preferences are fetched over D-Bus.
-//! TODO: macOS in NSApp's effectiveAppearance
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -13,6 +12,7 @@ const log = std.log.scoped(.desktop);
 pub const Appearance = switch (builtin.os.tag) {
     .linux, .freebsd, .netbsd, .openbsd, .dragonfly => Portal,
     .windows => Registry,
+    .macos => Cocoa,
     else => Unasked,
 };
 
@@ -67,6 +67,36 @@ const Registry = struct {
         var size: u32 = @sizeOf(u32);
         if (RegGetValueW(windows.HKEY_CURRENT_USER, personalize, apps_use_light_theme, rrf_rt_reg_dword, null, &light, &size) != 0) return false;
         return light == 0;
+    }
+};
+
+/// NSApp's appearance, which AppKit keeps up with the system's as GLFW handles the window's events
+const Cocoa = struct {
+    extern fn objc_getClass(name: [*:0]const u8) ?*anyopaque;
+    extern fn sel_registerName(name: [*:0]const u8) ?*anyopaque;
+    extern fn objc_msgSend() void;
+    extern fn objc_autoreleasePoolPush() ?*anyopaque;
+    extern fn objc_autoreleasePoolPop(pool: ?*anyopaque) void;
+
+    pub fn open(_: std.Io, _: *const std.process.Environ.Map) Cocoa {
+        return .{};
+    }
+
+    pub fn close(_: *Cocoa) void {}
+
+    pub fn prefersDark(_: *Cocoa) bool {
+        const pool = objc_autoreleasePoolPush();
+        defer objc_autoreleasePoolPop(pool);
+        const app = send(objc_getClass("NSApplication"), "sharedApplication");
+        const name = send(send(send(app, "effectiveAppearance"), "name"), "UTF8String") orelse return false;
+        // high contrast's dark ones too
+        return std.mem.indexOf(u8, std.mem.span(@as([*:0]const u8, @ptrCast(name))), "Dark") != null;
+    }
+
+    /// A message with no arguments, which nil answers with nil
+    fn send(receiver: ?*anyopaque, selector: [*:0]const u8) ?*anyopaque {
+        const msgSend: *const fn (?*anyopaque, ?*anyopaque) callconv(.c) ?*anyopaque = @ptrCast(&objc_msgSend);
+        return msgSend(receiver, sel_registerName(selector));
     }
 };
 

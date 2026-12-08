@@ -47,9 +47,29 @@ fn fileOn(os: Os, allocator: std.mem.Allocator, environ: *const std.process.Envi
 }
 
 /// The resources for the executable in `exe_dir`, installed the way zig-out has them:
-/// <prefix>/bin/gez and <prefix>/share/gez/resources
-pub fn resources(allocator: std.mem.Allocator, exe_dir: []const u8) ![]u8 {
+/// <prefix>/bin/gez and <prefix>/share/gez/resources. gez.app's are with its config, as nothing can
+/// be added to an app once it's signed.
+pub fn resources(allocator: std.mem.Allocator, environ: *const std.process.Environ.Map, exe_dir: []const u8) ![]u8 {
+    return resourcesOn(builtin.os.tag, allocator, environ, exe_dir);
+}
+
+fn resourcesOn(os: Os, allocator: std.mem.Allocator, environ: *const std.process.Environ.Map, exe_dir: []const u8) ![]u8 {
+    if (inApp(os, exe_dir)) if (try fileOn(os, allocator, environ, .config, "resources")) |dir| return dir;
     return std.fs.path.resolveAlloc(allocator, &.{ exe_dir, "..", "share", "gez", "resources" });
+}
+
+/// Where the ROM picker starts out: next to gez itself, or at home for gez.app, which it's inside of
+pub fn pickerStart(environ: *const std.process.Environ.Map, exe_dir: []const u8) []const u8 {
+    return pickerStartOn(builtin.os.tag, environ, exe_dir);
+}
+
+fn pickerStartOn(os: Os, environ: *const std.process.Environ.Map, exe_dir: []const u8) []const u8 {
+    if (inApp(os, exe_dir)) if (environ.get("HOME")) |home| return home;
+    return exe_dir;
+}
+
+fn inApp(os: Os, exe_dir: []const u8) bool {
+    return os == .macos and std.mem.endsWith(u8, exe_dir, ".app/Contents/MacOS");
 }
 
 /// `std.fs.path.join` only knows the separator of the OS it's built for
@@ -92,9 +112,24 @@ test "Windows keeps the config roaming and the state local, and macOS both in Ap
     try expectFile(.macos, "/Users/gb/Library/Application Support/gez/a.zon", &.{.{ "HOME", "/Users/gb" }}, .state);
 }
 
-test "the resources are in share/gez next to bin" {
+test "the resources are in share/gez next to bin, and gez.app's with its config" {
     if (builtin.os.tag == .windows) return error.SkipZigTest;
-    const dir = try resources(std.testing.allocator, "/usr/bin");
-    defer std.testing.allocator.free(dir);
-    try std.testing.expectEqualStrings("/usr/share/gez/resources", dir);
+    var environ: std.process.Environ.Map = .init(std.testing.allocator);
+    defer environ.deinit();
+    try environ.put("HOME", "/Users/gb");
+    const installed = try resourcesOn(.macos, std.testing.allocator, &environ, "/opt/homebrew/bin");
+    defer std.testing.allocator.free(installed);
+    try std.testing.expectEqualStrings("/opt/homebrew/share/gez/resources", installed);
+    const app = try resourcesOn(.macos, std.testing.allocator, &environ, "/Applications/gez.app/Contents/MacOS");
+    defer std.testing.allocator.free(app);
+    try std.testing.expectEqualStrings("/Users/gb/Library/Application Support/gez/resources", app);
+}
+
+test "the picker starts next to gez, or at home for gez.app" {
+    var environ: std.process.Environ.Map = .init(std.testing.allocator);
+    defer environ.deinit();
+    try environ.put("HOME", "/Users/gb");
+    try std.testing.expectEqualStrings("/usr/bin", pickerStartOn(.linux, &environ, "/usr/bin"));
+    try std.testing.expectEqualStrings("/Users/gb", pickerStartOn(.macos, &environ, "/Applications/gez.app/Contents/MacOS"));
+    try std.testing.expectEqualStrings("/home/gb/gez.app/Contents/MacOS", pickerStartOn(.linux, &environ, "/home/gb/gez.app/Contents/MacOS"));
 }

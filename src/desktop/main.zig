@@ -62,7 +62,6 @@ fn run(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.M
     const state_path = try dirs.file(arena, environ, .state, "state.zon");
     if (config_path == null) log.warn("there's no home directory for the config and state, gez goes with its defaults", .{});
 
-    // the ROM picker starts out next to gez itself, and its resources are there too
     const exe_dir = std.process.executableDirPathAlloc(io, arena) catch try arena.dupe(u8, ".");
 
     const app = try gpa.create(frontend.App);
@@ -71,8 +70,8 @@ fn run(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.M
         .config_path = config_path,
         .config_required = args.config != null,
         .state_path = state_path,
-        .start_directory = exe_dir,
-        .resources_dir = try dirs.resources(arena, exe_dir),
+        .start_directory = dirs.pickerStart(environ, exe_dir),
+        .resources_dir = try dirs.resources(arena, environ, exe_dir),
         .rom = options.rom,
         .bootrom = options.bootrom,
         .skip_bootrom = options.skip_bootrom,

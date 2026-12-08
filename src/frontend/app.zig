@@ -191,7 +191,7 @@ pub fn init(self: *App, gpa: std.mem.Allocator, io: std.Io, options: Options) !v
     cl.setMeasureTextFunction(void, {}, Renderer.measureText);
 
     Renderer.routeLogging(frontend.log_level);
-    rl.setConfigFlags(.{ .msaa_4x_hint = true, .window_resizable = true });
+    rl.setConfigFlags(.{ .msaa_4x_hint = true, .window_resizable = true, .window_highdpi = builtin.os.tag == .macos });
     rl.initWindow(window_width, window_height, "Gez");
     if (!rl.isWindowReady()) return error.StartFailed;
     errdefer rl.closeWindow();

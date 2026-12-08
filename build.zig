@@ -101,7 +101,11 @@ pub fn build(b: *std.Build) void {
 
     const clap_dep = b.lazyDependency("clap", .{}) orelse return;
 
-    if (target.result.os.tag == .linux) withAppId(b, raylib_dep.?.artifact("raylib"));
+    switch (target.result.os.tag) {
+        .linux => withAppId(b, raylib_dep.?.artifact("raylib")),
+        .macos => withFrameworks(frontend, raylib_dep.?.artifact("raylib")),
+        else => {},
+    }
     const desktop_options = b.addOptions();
     desktop_options.addOption([]const u8, "version", @import("build.zig.zon").version);
     const desktop = b.createModule(.{
@@ -159,6 +163,17 @@ fn withAppId(b: *std.Build, raylib: *std.Build.Step.Compile) void {
         return;
     }
     @panic("raylib's build has no src/rcore.c to swap");
+}
+
+/// raylib's built against the macOS SDK its build fetches, so it builds off a Mac too, and what
+/// links it has to find the frameworks there as well
+fn withFrameworks(module: *std.Build.Module, raylib: *std.Build.Step.Compile) void {
+    for (raylib.root_module.include_dirs.items) |dir| switch (dir) {
+        .framework_path_system => |path| module.addSystemFrameworkPath(path),
+        else => {},
+    };
+    // libobjc, which Foundation's re-exports
+    for (raylib.root_module.lib_paths.items) |path| module.addLibraryPath(path);
 }
 
 /// emcc links the web app with the C libraries it uses into a page, installed in zig-out/web
