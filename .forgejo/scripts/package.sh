@@ -1,6 +1,7 @@
 #!/bin/sh
-# Builds gez for Linux, Windows and the web at the version in build.zig.zon and
-# writes the archives a release attaches to <out dir>, with their SHA256SUMS:
+# Builds gez for Linux, Windows, the web and Android at the version in
+# build.zig.zon and writes the archives a release attaches to <out dir>, with
+# their SHA256SUMS:
 #
 #   gez-<version>-x86_64-linux.tar.gz   bin/ and share/, to unpack into a prefix
 #   gez-<version>-x86_64-windows.zip    the same layout, with gez.exe
@@ -8,6 +9,7 @@
 #   gez-<version>-android.apk           for arm64 and x86_64 phones and tablets
 #
 # build.yml runs it too, so a broken build or archive shows up before a release.
+# package-apple.sh has the Mac's and the iPhone's.
 #
 # Usage: package.sh <out dir>
 set -eu
@@ -24,17 +26,7 @@ out=$(cd "$out" && pwd)
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 
-# Besides gez's own, the licenses that ask to ship with what's built in: these
-# in every build, the arguments' only in some. zlib, MIT-0 and public domain
-# code (raylib, GLFW, clay, nanosvg, miniaudio, stb) doesn't ask to.
-licenses() {
-  dir="$1"
-  shift
-  install -Dm644 LICENSE "$dir/LICENSE"
-  for name in qoi raylib-zig roboto-mono sameboy zaudio zclay zig "$@"; do
-    install -Dm644 "licenses/$name.txt" "$dir/licenses/$name.txt"
-  done
-}
+. .forgejo/scripts/licenses.sh
 
 # x86-64-v3 (AVX2) rather than the runner's own CPU, whose features would
 # otherwise be built in.

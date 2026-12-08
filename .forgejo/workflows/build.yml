@@ -93,3 +93,7 @@ jobs:
 
       - name: Package
         run: sh .forgejo/scripts/package.sh dist
+
+      # The Mac packages it at release, if it's awake, and this catches a broken build before then
+      - name: Build for macOS
+        run: zig build -Doptimize=ReleaseSafe -Dtarget=aarch64-macos --prefix "$RUNNER_TEMP/macos"

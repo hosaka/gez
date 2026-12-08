@@ -23,6 +23,8 @@ jobs:
       image: code.hosaka.cc/hosaka/gez/ci:0.1.0@sha256:4913ebe359b162a94cf5dda3a399f40f4dfeaa984841ab0a12d3d82268ccbcc2
     env:
       MISE_ENV: ci
+    outputs:
+      tag: ${{ steps.next.outputs.tag }}
 
     steps:
       - name: Checkout repository
@@ -161,7 +163,67 @@ jobs:
           TOKEN: ${{ secrets.FORGEJO_TOKEN }}
         run: sh .forgejo/scripts/publish-release.sh forgejo "${{ steps.next.outputs.tag }}" dist
 
+  # The Mac may be asleep, so the release goes out without it, and this attaches to it once it
+  # wakes up.
+  apple:
+    needs: release
+    runs-on: macos-arm64
+    timeout-minutes: 60
+    env:
+      MISE_ENV: ci
+
+    steps:
+      - name: Checkout the release
+        uses: https://code.forgejo.org/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release.outputs.tag }}
+
+      - name: Install Zig
+        uses: https://github.com/jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          install_args: zig
+        env:
+          MISE_GITHUB_TOKEN: ${{ secrets.MISE_TOKEN }}
+
+      - name: Package
+        run: sh .forgejo/scripts/package-apple.sh dist
+
+      - name: Attach to the Forgejo release
+        env:
+          TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+        run: sh .forgejo/scripts/attach-release.sh "${{ needs.release.outputs.tag }}" dist
+
+  # After the Mac's, since a published GitHub release takes no more files
+  mirror:
+    needs: [release, apple]
+    runs-on: linux-amd64
+    timeout-minutes: 15
+    container:
+      image: code.hosaka.cc/hosaka/gez/ci:0.1.0@sha256:4913ebe359b162a94cf5dda3a399f40f4dfeaa984841ab0a12d3d82268ccbcc2
+
+    steps:
+      - name: Checkout the release
+        uses: https://code.forgejo.org/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Download the Forgejo release
+        env:
+          TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir dist
+          release=$(curl -sS --fail-with-body --header "Authorization: token $TOKEN" \
+            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/tags/$TAG")
+          printf '%s' "$release" | jq -r '.assets[] | .name + " " + .browser_download_url' |
+            while read -r name url; do
+              curl -sS --fail --location --header "Authorization: token $TOKEN" --output "dist/$name" "$url"
+            done
+          (cd dist && sha256sum -c SHA256SUMS)
+
       - name: Publish the GitHub release
         env:
           TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}
-        run: sh .forgejo/scripts/publish-release.sh github "${{ steps.next.outputs.tag }}" dist
+        run: sh .forgejo/scripts/publish-release.sh github "${{ needs.release.outputs.tag }}" dist
