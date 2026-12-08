@@ -1,16 +1,16 @@
 #!/bin/sh
 # Publishes the release for <tag> on one forge: that version's notes as the
 # body and every file in <dist dir> attached. release.yml calls it for Forgejo
-# and then for the GitHub mirror, so both ship identical archives. It also runs
-# locally to retry a failed publish or backfill the mirror for an old tag: put
-# that tag's archives in a directory of their own and pass that.
+# and then for the Codeberg and GitHub mirrors, so all ship identical archives.
+# It also runs locally to retry a failed publish or backfill a mirror for an old
+# tag: put that tag's archives in a directory of their own and pass that.
 #
-# Usage: TOKEN=... publish-release.sh forgejo|github <tag> <dist dir>
+# Usage: TOKEN=... publish-release.sh forgejo|codeberg|github <tag> <dist dir>
 #
-# Without a TOKEN the mirror warns and skips. Forgejo fails.
+# Without a TOKEN the mirrors warn and skip. Forgejo fails.
 set -eu
 
-forge="${1:?usage: $0 forgejo|github <tag> <dist dir>}"
+forge="${1:?usage: $0 forgejo|codeberg|github <tag> <dist dir>}"
 tag="${2:?missing tag}"
 dist="${3:?missing dist dir}"
 TOKEN="${TOKEN:-}"
@@ -23,6 +23,11 @@ forgejo)
   api="${GITHUB_SERVER_URL:-https://code.hosaka.cc}/api/v1/repos/$repo"
   # The tag lives here already: the release job pushed it.
   git_url=""
+  ;;
+codeberg)
+  name=Codeberg
+  api="https://codeberg.org/api/v1/repos/$repo"
+  git_url="https://x-access-token:$TOKEN@codeberg.org/$repo.git"
   ;;
 github)
   name=GitHub

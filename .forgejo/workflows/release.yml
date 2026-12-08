@@ -193,7 +193,8 @@ jobs:
           TOKEN: ${{ secrets.FORGEJO_TOKEN }}
         run: sh .forgejo/scripts/attach-release.sh "${{ needs.release.outputs.tag }}" dist
 
-  # After the Mac's, since a published GitHub release takes no more files
+  # After the Mac's, since a published GitHub release takes no more files, and Codeberg's along with
+  # it so the mirrors ship the same
   mirror:
     needs: [release, apple]
     runs-on: linux-amd64
@@ -222,6 +223,11 @@ jobs:
               curl -sS --fail --location --header "Authorization: token $TOKEN" --output "dist/$name" "$url"
             done
           (cd dist && sha256sum -c SHA256SUMS)
+
+      - name: Publish the Codeberg release
+        env:
+          TOKEN: ${{ secrets.CODEBERG_RELEASE_TOKEN }}
+        run: sh .forgejo/scripts/publish-release.sh codeberg "${{ needs.release.outputs.tag }}" dist
 
       - name: Publish the GitHub release
         env:
