@@ -42,10 +42,9 @@ xbps-install -Su libglvnd-devel libXrandr-devel libXinerama-devel libXi-devel li
 
 ### MacOS
 
-The Xcode Command Line Tools, for the system frameworks gez links against:
-```bash
-xcode-select --install
-```
+Needs nothing besides Zig, raylib's build fetches the macOS frameworks it links against. gez can be cross-compiled for Apple Silicon Macs from another platform as well, with `-Dtarget=aarch64-macos`.
+
+Releases are not signed. The first time macOS refuses to open it, allow it with **Open Anyway** in "System Settings -> Privacy & Security".
 
 ### Windows
 
@@ -74,6 +73,12 @@ Gradle finds the SDK with `ANDROID_HOME`, or `sdk.dir` in `src/mobile/android/lo
 ```
 
 `assembleRelease` and `installRelease` build a release version, which is signed with the debug key.
+
+## iOS
+
+The app is an Xcode project, which builds gez with Zig for iPhones and iPads running iOS 18 or later. It needs Xcode, and Zig on `PATH` or in Homebrew's `/opt/homebrew/bin`. Open `src/mobile/ios/gez.xcodeproj` and run it in a simulator, or on a device with your own team picked under Signing & Capabilities.
+
+Releases are not signed. Use [SideStore](https://sidestore.io) or [AltStore](https://altstore.io) to install and sign with your Apple ID.
 
 ## As a library
 
@@ -107,7 +112,7 @@ Config file is read from `config.zon` in gez config directory. When a config is 
 | macOS | `~/Library/Application Support/gez` | `~/Library/Application Support/gez` |
 
 ### Fonts
-Roboto Mono is built in. Additional fonts can be added to the `share/gez/resources/fonts` directory next to `bin/gez`. Any other `.ttf` or `.otf` font in the this dir can be picked in Settings.
+Roboto Mono is built in. Additional fonts can be added to the `share/gez/resources/fonts` directory next to `bin/gez`, or `resources/fonts` in the config directory for `gez.app`. Any other `.ttf` or `.otf` font in this dir can be picked in Settings.
 
 ### Themes
 Gez supports custom themes. They go in the `themes` directory in the config directory and can be picked under Theme in Settings. Variant then picks the theme Light or Dark variant while System following the desktop. In `config.zon` a theme is set by its file name, for example `.settings = .{ .theme = "noctalia" }` will pick `themes/noctalia.zon`.
