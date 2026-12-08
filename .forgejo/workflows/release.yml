@@ -23,6 +23,7 @@ jobs:
       image: code.hosaka.cc/hosaka/gez/ci:0.1.0@sha256:4913ebe359b162a94cf5dda3a399f40f4dfeaa984841ab0a12d3d82268ccbcc2
     env:
       MISE_ENV: ci
+      XCODE_PROJECT: src/mobile/ios/gez.xcodeproj/project.pbxproj
     outputs:
       tag: ${{ steps.next.outputs.tag }}
 
@@ -32,8 +33,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      # Outside the workspace, where no build or archive picks it up. Before anything else, rather
-      # than an APK with the debug key at the end.
       - name: Restore the release key
         env:
           KEYSTORE: ${{ secrets.GEZ_KEYSTORE_BASE64 }}
@@ -108,8 +107,8 @@ jobs:
           echo "Releasing $next (was v$current, $BUMP)"
 
       # batch writes .changes/vX.Y.Z.md and deletes the fragments; merge
-      # rebuilds CHANGELOG.md and applies the replacement in .changie.yaml
-      # that sets the version in build.zig.zon.
+      # rebuilds CHANGELOG.md and applies the replacements in .changie.yaml
+      # that set the version in build.zig.zon and the iOS app.
       - name: Batch the release notes
         env:
           BUMP: ${{ inputs.bump }}
@@ -120,6 +119,10 @@ jobs:
           changie merge
           if ! grep -q "^    \.version = \"${TAG#v}\",$" build.zig.zon; then
             echo "build.zig.zon was not bumped to ${TAG#v}" >&2
+            exit 1
+          fi
+          if grep "MARKETING_VERSION = " "$XCODE_PROJECT" | grep -qv "MARKETING_VERSION = ${TAG#v};"; then
+            echo "$XCODE_PROJECT was not bumped to ${TAG#v}" >&2
             exit 1
           fi
 
@@ -152,7 +155,7 @@ jobs:
           set -eu
           git config user.name "gez[bot]"
           git config user.email "noreply@code.hosaka.cc"
-          git add -A .changes CHANGELOG.md build.zig.zon
+          git add -A .changes CHANGELOG.md build.zig.zon "$XCODE_PROJECT"
           git commit -m "chore(release): $TAG"
           git tag -a "$TAG" -m "gez $TAG"
           # Atomic, so a rejected tag cannot leave the branch bumped without one.
@@ -163,8 +166,6 @@ jobs:
           TOKEN: ${{ secrets.FORGEJO_TOKEN }}
         run: sh .forgejo/scripts/publish-release.sh forgejo "${{ steps.next.outputs.tag }}" dist
 
-  # The Mac may be asleep, so the release goes out without it, and this attaches to it once it
-  # wakes up.
   apple:
     needs: release
     runs-on: macos-arm64
@@ -193,8 +194,6 @@ jobs:
           TOKEN: ${{ secrets.FORGEJO_TOKEN }}
         run: sh .forgejo/scripts/attach-release.sh "${{ needs.release.outputs.tag }}" dist
 
-  # After the Mac's, since a published GitHub release takes no more files, and Codeberg's along with
-  # it so the mirrors ship the same
   mirror:
     needs: [release, apple]
     runs-on: linux-amd64
