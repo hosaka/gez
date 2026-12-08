@@ -30,4 +30,7 @@ replacements:
   - path: build.zig.zon
     find: '^    \.version = ".*",'
     replace: '    .version = "{{.VersionNoPrefix}}",'
+  - path: src/mobile/ios/gez.xcodeproj/project.pbxproj
+    find: 'MARKETING_VERSION = .*;'
+    replace: 'MARKETING_VERSION = {{.VersionNoPrefix}};'
 envPrefix: CHANGIE_

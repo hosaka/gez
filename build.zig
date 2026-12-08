@@ -21,9 +21,10 @@ pub fn build(b: *std.Build) void {
 
     const web = target.result.os.tag == .emscripten;
     const android = target.result.abi.isAndroid();
+    const ios = target.result.os.tag == .ios;
     const test_step = b.step("test", "Run unit tests");
     // what's built for them doesn't run here
-    if (!web and !android) {
+    if (!web and !android and !ios) {
         // a module's built at the optimize mode of the program it's in, so the apps can't have it
         const core_optimize = b.option(
             std.builtin.OptimizeMode,
@@ -63,18 +64,27 @@ pub fn build(b: *std.Build) void {
         .platform = .android,
         .android_ndk = android_ndk.root,
         .android_api_version = b.fmt("{d}", .{android_ndk.api_level}),
-    }) else b.lazyDependency("raylib-zig", .{
-        .target = target,
-        .optimize = optimize,
-        .raudio = false,
-        .linux_display_backend = linux_display.raylibBackend(),
-    });
+    }) else if (ios)
+        // for its sources and bindings, raylib's build has nothing for iOS
+        b.lazyDependency("raylib-zig", .{ .raudio = false })
+    else
+        b.lazyDependency("raylib-zig", .{
+            .target = target,
+            .optimize = optimize,
+            .raudio = false,
+            .linux_display_backend = linux_display.raylibBackend(),
+        });
     const zclay_dep = b.lazyDependency("zclay", .{ .target = target, .optimize = optimize });
     const zaudio_dep = b.lazyDependency("zaudio", .{ .target = target, .optimize = optimize });
     const nanosvg_dep = b.lazyDependency("nanosvg", .{});
     if (raylib_dep == null or zclay_dep == null or zaudio_dep == null or nanosvg_dep == null) return;
 
-    const raylib = if (ndk) |android_ndk| androidRaylib(b, target, optimize, android_ndk, raylib_dep.?) else raylib_dep.?.module("raylib");
+    const raylib = if (ndk) |android_ndk|
+        androidRaylib(b, target, optimize, android_ndk, raylib_dep.?)
+    else if (ios)
+        iosRaylib(b, target, optimize, raylib_dep.?)
+    else
+        raylib_dep.?.module("raylib");
     // zclay's raylib renderer needs to share our raylib module's types and C library
     const renderer_raylib = zclay_dep.?.module("renderer_raylib");
     renderer_raylib.addImport("raylib", raylib);
@@ -92,11 +102,12 @@ pub fn build(b: *std.Build) void {
             .{ .name = "demos", .module = b.createModule(.{ .root_source_file = b.path("roms/demos.zig") }) },
         },
     });
-    frontend.linkLibrary(if (web or android) ownMiniaudio(b, target, optimize, zaudio_dep.?) else zaudio_dep.?.artifact("miniaudio"));
+    frontend.linkLibrary(if (web or android or ios) ownMiniaudio(b, target, optimize, zaudio_dep.?) else zaudio_dep.?.artifact("miniaudio"));
     frontend.addIncludePath(nanosvg_dep.?.path("src"));
     frontend.addCSourceFile(.{ .file = b.path("src/frontend/render/nanosvg.c") });
     if (web) return addWeb(b, target, optimize, gez, frontend, raylib_dep.?.artifact("raylib"));
     if (ndk) |android_ndk| return addAndroid(b, target, optimize, android_ndk, frontend);
+    if (ios) return addIos(b, target, optimize, frontend);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = frontend })).step);
 
     const clap_dep = b.lazyDependency("clap", .{}) orelse return;
@@ -286,6 +297,45 @@ fn addAndroid(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     b.installArtifact(lib);
 }
 
+/// libgez.a, with the C libraries it uses merged into it, installed in zig-out/lib for the app in
+/// src/mobile/ios to link
+fn addIos(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, frontend: *std.Build.Module) void {
+    const mobile = b.createModule(.{
+        .root_source_file = b.path("src/mobile/ios.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "frontend", .module = frontend }},
+        .link_libc = true,
+    });
+    const lib = b.addLibrary(.{ .name = "gez", .root_module = mobile });
+    // what zig links into its own programs, which Xcode's linker hasn't got
+    lib.bundle_compiler_rt = true;
+    lib.bundle_ubsan_rt = true;
+
+    // zig only finds the SDK for the Mac it's on by itself
+    const sdk = std.zig.system.darwin.getSdk(b.allocator, b.graph.io, &target.result) orelse {
+        b.getInstallStep().dependOn(&b.addFail("building for iOS needs Xcode's iOS SDK, which xcrun finds").step);
+        return;
+    };
+    const libc_file = b.addWriteFiles().add("libc.txt", b.fmt(
+        \\include_dir={0s}/usr/include
+        \\sys_include_dir={0s}/usr/include
+        \\crt_dir={0s}/usr/lib
+        \\msvc_lib_dir=
+        \\kernel32_lib_dir=
+        \\cc_dir=
+        \\darwin_sdk_dir={0s}
+        \\
+    , .{sdk}));
+    lib.setLibCFile(libc_file);
+    for (moduleGraph(b, mobile).libraries) |library| library.setLibCFile(libc_file);
+    const libtool = b.addSystemCommand(&.{ "libtool", "-static", "-o" });
+    const merged = libtool.addOutputFileArg("libgez.a");
+    libtool.addArtifactArg(lib);
+    for (moduleGraph(b, mobile).libraries) |library| libtool.addArtifactArg(library);
+    b.getInstallStep().dependOn(&b.addInstallLibFile(merged, "libgez.a").step);
+}
+
 /// raylib-zig's module links the raylib it builds, which always has one of raylib's platforms in it
 fn androidRaylib(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, ndk: Ndk, raylib_zig: *std.Build.Dependency) *std.Build.Module {
     const source = raylib_zig.builder.dependency("raylib", .{
@@ -295,19 +345,40 @@ fn androidRaylib(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.
         .android_ndk = ndk.root,
         .android_api_version = b.fmt("{d}", .{ndk.api_level}),
     }).path("src");
-    const raylib = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
+    const raylib = mobileRaylib(b, target, optimize, source);
     raylib.addCMacro("GRAPHICS_API_OPENGL_ES2", "");
     raylib.addCMacro("_GNU_SOURCE", "");
-    raylib.addCMacro("SUPPORT_MODULE_RAUDIO", "0");
-    raylib.addCMacro("SUPPORT_MODULE_RMODELS", "0");
-    raylib.addIncludePath(source);
-    const flags: []const []const u8 = &.{"-std=c99"};
-    raylib.addCSourceFiles(.{ .root = source, .files = &.{ "rshapes.c", "rtextures.c", "rtext.c" }, .flags = flags });
-    raylib.addCSourceFile(.{ .file = b.path("src/mobile/raylib_platform.c"), .flags = flags });
+    raylib.addCSourceFile(.{ .file = b.path("src/mobile/android_keys.c"), .flags = raylib_flags });
     raylib.addLibraryPath(.{ .cwd_relative = ndk.lib_dir });
     raylib.linkSystemLibrary("EGL", .{});
     raylib.linkSystemLibrary("GLESv2", .{});
+    return raylibBindings(b, target, optimize, raylib_zig, raylib);
+}
 
+/// OpenGL ES 3, which every device iOS 18 runs on has, and has all of in its headers
+fn iosRaylib(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, raylib_zig: *std.Build.Dependency) *std.Build.Module {
+    const raylib = mobileRaylib(b, target, optimize, raylib_zig.builder.dependency("raylib", .{}).path("src"));
+    raylib.addCMacro("GRAPHICS_API_OPENGL_ES3", "");
+    raylib.addCMacro("GLES_SILENCE_DEPRECATION", "");
+    raylib.addIncludePath(b.path("src/mobile/ios/gles"));
+    raylib.addCSourceFile(.{ .file = b.path("src/mobile/ios_keys.c"), .flags = raylib_flags });
+    return raylibBindings(b, target, optimize, raylib_zig, raylib);
+}
+
+/// raylib's drawing, with gez's own platform in src/mobile/raylib_platform.c
+fn mobileRaylib(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, source: std.Build.LazyPath) *std.Build.Module {
+    const raylib = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
+    raylib.addCMacro("SUPPORT_MODULE_RAUDIO", "0");
+    raylib.addCMacro("SUPPORT_MODULE_RMODELS", "0");
+    raylib.addIncludePath(source);
+    raylib.addCSourceFiles(.{ .root = source, .files = &.{ "rshapes.c", "rtextures.c", "rtext.c" }, .flags = raylib_flags });
+    raylib.addCSourceFile(.{ .file = b.path("src/mobile/raylib_platform.c"), .flags = raylib_flags });
+    return raylib;
+}
+
+const raylib_flags: []const []const u8 = &.{"-std=c99"};
+
+fn raylibBindings(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, raylib_zig: *std.Build.Dependency, raylib: *std.Build.Module) *std.Build.Module {
     const bindings = b.createModule(.{
         .root_source_file = raylib_zig.path("lib/raylib.zig"),
         .target = target,
@@ -429,15 +500,19 @@ fn addHeadless(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
 /// The one raylib's build installs
 const emscripten_version = "4.0.19";
 
-/// zaudio builds miniaudio without its Web Audio backend, and links it with a libpthread that's
-/// part of libc on Android
+/// zaudio builds miniaudio without its Web Audio backend, as C on iOS, where it's Objective-C to
+/// set up the app's audio session, and links it with a libpthread that's part of libc on Android
 fn ownMiniaudio(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, zaudio: *std.Build.Dependency) *std.Build.Step.Compile {
     const miniaudio = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
     miniaudio.addIncludePath(zaudio.path("libs/miniaudio"));
     // EM_ASM needs GNU C
     const flags: []const []const u8 = &.{ "-std=gnu99", "-fno-sanitize=undefined" };
     miniaudio.addCSourceFile(.{ .file = zaudio.path("src/zaudio.c"), .flags = flags });
-    miniaudio.addCSourceFile(.{ .file = zaudio.path("libs/miniaudio/miniaudio.c"), .flags = flags });
+    miniaudio.addCSourceFile(.{
+        .file = zaudio.path("libs/miniaudio/miniaudio.c"),
+        .flags = flags,
+        .language = if (target.result.os.tag == .ios) .objective_c else null,
+    });
     return b.addLibrary(.{ .name = "miniaudio", .root_module = miniaudio });
 }
 

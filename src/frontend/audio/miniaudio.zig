@@ -2,6 +2,7 @@
 //! https://miniaud.io/docs/manual/index.html
 
 const std = @import("std");
+const builtin = @import("builtin");
 const zaudio = @import("zaudio");
 
 const Frame = @import("gez").AudioFrame;
@@ -13,6 +14,7 @@ var ring: [RingSize]Frame = undefined;
 var queued = std.atomic.Value(usize).init(0); // ever added, only the emulator moves it on
 var played = std.atomic.Value(usize).init(0); // ever played, only the device moves it on
 
+var context: ?*zaudio.Context = null;
 var device: *zaudio.Device = undefined;
 var device_rate: u32 = 0;
 /// How many frames it tries to keep queued: 50 ms, enough to cover a late frame without lagging
@@ -31,7 +33,9 @@ pub fn init(allocator: std.mem.Allocator) !void {
     config.playback.channels = 2;
     config.sample_rate = 0; // the device's own, so miniaudio doesn't resample
     config.data_callback = play;
-    device = try zaudio.Device.create(null, config);
+    if (builtin.os.tag == .ios) context = try gameContext();
+    errdefer if (context) |made| made.destroy();
+    device = try zaudio.Device.create(context, config);
     errdefer device.destroy();
     device_rate = device.getSampleRate();
     target = device_rate / 20;
@@ -49,7 +53,16 @@ pub fn unpause() void {
 
 pub fn deinit() void {
     device.destroy();
+    if (context) |made| made.destroy();
     zaudio.deinit();
+}
+
+/// iOS plays music's sound through the silent switch and over what else is playing, and a game's
+/// with them
+fn gameContext() !*zaudio.Context {
+    var config = zaudio.Context.Config.init();
+    config.coreaudio.session_category = .ambient;
+    return zaudio.Context.create(&.{}, config);
 }
 
 /// The sample rate to make sound at. It's the device's, nudged by up to half a percent to keep the
