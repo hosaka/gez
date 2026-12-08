@@ -150,5 +150,6 @@ A theme uses raygui style colours as `0xRRGGBBAA` for its `.light` and `.dark` v
 
 # Mirrors
 This repository is hosted on <img src="https://codeberg.org/delightful-commons/delightful-humane-design/raw/branch/main/logo/forgejo.svg" width="16"/>[Forgejo](https://code.hosaka.cc/hosaka/gez) which mirrors to the following git forges:
+- [<img src="https://codeberg.org/delightful-commons/delightful-humane-design/raw/branch/main/logo/codeberg.svg" width="16"/>](https://codeberg.org/hosaka/gez) - https://codeberg.org/hosaka/gez
 - [<img src="https://codeberg.org/delightful-commons/delightful-humane-design/raw/branch/main/logo/github.svg" width="16"/>](https://github.com/hosaka/gez) - https://github.com/hosaka/gez
 
